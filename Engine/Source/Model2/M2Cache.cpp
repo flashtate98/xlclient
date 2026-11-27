@@ -19,6 +19,8 @@
 #include "Engine/Source/Tempest/CRandom.h"
 #include "WarcraftXL/Points.h"
 #include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's loading rows
+#include "SXC/Settings/Settings.h"  // FlashWOW: [Models] KeepUnusedSeconds, KeepUnusedMB
+#include "SXC/Log.h"
 
 // STATIC: 0x00D3FCE8
 CM2ModelHeap* g_modelPool;
@@ -177,13 +179,37 @@ int32_t CM2Cache::Initialize(uint32_t flags) {
 void CM2Cache::GarbageCollect(int32_t force) {
     uint32_t now = OsGetAsyncTimeMs();
 
+    // FlashWOW: a model nobody uses stays loaded for [Models] KeepUnusedSeconds (stock: 10 s), so a bot walking
+    // back into range doesn't load (and, for retail models, convert) it again; [Models] KeepUnusedMB caps what
+    // the unused ones may hold (their files' sizes), the oldest freed first past it. The free list is in the
+    // order models were let go, oldest first.
+    static SXC::Settings::Int s_keepSeconds("Models", "KeepUnusedSeconds", 120, 10, 600,
+        "Models: keep unused ones loaded (seconds; 10 is stock)",
+        "A model no one in view uses stays loaded this long, so it needn't be loaded (or converted) again when "
+        "something using it comes back into range. Longer uses more memory; see the cap below.");
+    static SXC::Settings::Int s_keepMB("Models", "KeepUnusedMB", 512, 32, 4096,
+        "Models: memory cap for unused ones (MB of model files)",
+        "Past this, the unused models let go longest ago are freed first, however recent. Counts the models' "
+        "files, not their textures.");
+    const int32_t keepMs = s_keepSeconds.Get() * 1000;
+    const uint64_t capBytes = static_cast<uint64_t>(s_keepMB.Get()) << 20;
+
+    uint64_t total = 0;
+    uint32_t count = 0;
+    for (CM2Shared* shared = this->m_freeList; shared; shared = shared->m_freeNext) {
+        total += shared->m_fileSize;
+        count++;
+    }
+
     while (this->m_freeList) {
         CM2Shared* shared = this->m_freeList;
 
-        if (!force && static_cast<int32_t>(now - shared->m_freeTime) < 10000) {
+        if (!force && static_cast<int32_t>(now - shared->m_freeTime) < keepMs && total <= capBytes) {
             break;
         }
 
+        total -= shared->m_fileSize < total ? shared->m_fileSize : total;
+        count--;
         this->m_freeList = shared->m_freeNext;
 
         if (shared->m_freeNext) {
@@ -195,6 +221,24 @@ void CM2Cache::GarbageCollect(int32_t force) {
         shared->m_freePrev = nullptr;
         shared->m_freeNext = nullptr;
         delete shared;
+    }
+
+    // FlashWOW: every 5 minutes, what the unused models held at most, to size the cap.
+    static uint32_t s_lastReport = now;
+    static uint64_t s_peakBytes = 0;
+    static uint32_t s_peakCount = 0;
+    if (total > s_peakBytes) {
+        s_peakBytes = total;
+        s_peakCount = count;
+    }
+    if (now - s_lastReport >= 300000u) {
+        if (s_peakBytes) {
+            SXC::Log("models: unused ones kept: %u now (%.1f MB); the most in the last 5 min: %u (%.1f MB of %d MB allowed)",
+                     count, total / 1048576.0, s_peakCount, s_peakBytes / 1048576.0, s_keepMB.Get());
+        }
+        s_lastReport = now;
+        s_peakBytes = total;
+        s_peakCount = count;
     }
 }
 
