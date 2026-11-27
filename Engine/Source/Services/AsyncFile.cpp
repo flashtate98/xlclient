@@ -7,6 +7,7 @@
 #include "Engine/Source/Gx/CGxDevice/CGxDevice.h"
 #include "Engine/Source/Os/TimeManager.h"
 #include "Engine/Source/Storm/H/storm.h"
+#include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's loading rows
 
 // STATIC: 0x00AC3438
 static const char* s_asyncQueueNames[3] = { "Disk Queue", "Net Geometry Queue", "Net Texture Queue" };
@@ -123,6 +124,9 @@ void AsyncFileReadUnloadPostList() {
 // VERIFY: acd49bbd manual
 // OFFSET: 0x004B9B20
 int32_t AsyncFileReadPollHandler(const void* data, void* param) {
+    // SXC: a profiler row (main thread only; nothing while the profiler is off)
+    static const int s_row = SXC::Profiler::Register("loading: finished reads handed over (the rest)", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcRow(s_row);
     uint32_t start = OsGetAsyncTimeMs();
 
     while (true) {

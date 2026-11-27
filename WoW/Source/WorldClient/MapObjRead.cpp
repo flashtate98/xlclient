@@ -17,6 +17,7 @@
 #include "WoW/Source/DB/DBClient/DBClient.h"  // SXC: retail liquid types checked against LiquidType.dbc
 #include "SXC/Wmo/Wmo.h"                       // SXC: our WMO shader's extra vertex data
 #include "WarcraftXL/Seams.h"
+#include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's loading rows
 
 // STATIC: 0x00ADFC4C
 TSList<CMapObj, TSGetExplicitLink<CMapObj> > CMapObj::s_asyncLoadQueue = TSExplicitList<CMapObj, offsetof(CMapObj, m_asyncLoadLink)>();
@@ -631,6 +632,9 @@ void CMapObjGroup::HandleAntiportal() {
 // VERIFY: 579978be manual
 // OFFSET: 0x007D82E0
 void CMapObjGroup::Create() {
+    // SXC: a profiler row (main thread only; nothing while the profiler is off)
+    static const int s_row = SXC::Profiler::Register("loading: WMO groups created", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcRow(s_row);
     if (wxl::seam::Listening(WXL_EV_MapObjectGroupLoad)) {
         wxl::seam::MapObj::CreateGroup::Before(this);
     }

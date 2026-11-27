@@ -18,6 +18,7 @@
 #include "Engine/Source/Storm/H/storm.h"
 #include "Engine/Source/Tempest/CRandom.h"
 #include "WarcraftXL/Points.h"
+#include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's loading rows
 
 // STATIC: 0x00D3FCE8
 CM2ModelHeap* g_modelPool;
@@ -232,6 +233,9 @@ void CM2Cache::Destroy() {
 // VERIFY: ac4bc72b manual
 // OFFSET: 0x0081C390
 CM2Shared* CM2Cache::CreateShared(const char* name, uint32_t flags) {
+    // SXC: a profiler row (main thread only; nothing while the profiler is off)
+    static const int s_row = SXC::Profiler::Register("loading: models (M2s created, finished)", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcRow(s_row);
     WXL_POINT_1(this, name, flags); // wxl.point
     char path[260];
     SStrCopy(path, name, sizeof(path));

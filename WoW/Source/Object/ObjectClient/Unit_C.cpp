@@ -170,6 +170,7 @@
 #include "SXC/Water/Ride.h"    // SXC: swimmers ride the waves
 #include "SXC/Water/Ripples.h" // SXC: units ripple our water
 #include "SXC/Units/NpcLook.h" // SXC: NPCs without their baked textures
+#include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's loading rows
 
 static const float UNDERWATER_BUBBLE_THRESHOLD = 5.0f;
 static const float MOUSE_LOOK_SEND_FACING_DELTA = 0.1f;
@@ -15569,6 +15570,9 @@ void CGUnit_C::ApplyComponentItemsFromEffects() {
 // VERIFY: e06874b6 manual
 // OFFSET: 0x00730100
 int32_t CGUnit_C::InitializeComponent() {
+    // SXC: a profiler row (main thread only; nothing while the profiler is off)
+    static const int s_row = SXC::Profiler::Register("characters: units' models built (items attached)", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcRow(s_row);
     if (!this->m_worldModel || !this->m_worldModel->IsLoaded(0, 0)) {
         return 0;
     }

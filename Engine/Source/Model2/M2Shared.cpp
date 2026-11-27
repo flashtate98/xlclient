@@ -36,6 +36,7 @@
 #endif
 #include "WarcraftXL/Seams.h"
 #include "WarcraftXL/Points.h"
+#include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's loading rows
 
 // STATIC: 0x00A45644
 static const uint32_t s_skinProfileBoneCounts[4] = { 256, 64, 53, 21 };
@@ -2003,6 +2004,9 @@ int32_t CM2Shared::Initialize() {
 
 // INLINED
 int32_t CM2Shared::FinishLoading() {
+    // SXC: a profiler row (main thread only; nothing while the profiler is off)
+    static const int s_row = SXC::Profiler::Register("loading: models (M2s created, finished)", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcRow(s_row);
     WXL_POINT_5(this); // wxl.point
     if (this->m_flags & 1) {
         return 1;

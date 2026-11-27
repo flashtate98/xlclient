@@ -84,7 +84,7 @@ namespace SXC::Profiler {
     };
 
     // Categories past the client's: registered by mods.
-    constexpr int kMaxCategories = 96;
+    constexpr int kMaxCategories = 128;  // FlashWOW: was 96 (the loading rows pushed past it); the Vulkan timings carry 128
 
     // A registered category's flags.
     enum Flags : uint32_t {

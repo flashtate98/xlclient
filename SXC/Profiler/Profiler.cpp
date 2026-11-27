@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include "SXC/Api/sxc_profiler.h"
 #include "SXC/Settings/Settings.h"
@@ -342,6 +343,10 @@ namespace SXC::Profiler {
         if (!name || !*name) {
             return -1;
         }
+
+        // FlashWOW: rows can be registered from any thread (the loading rows' first call can be on a loader)
+        static std::mutex s_registerMutex;
+        std::lock_guard<std::mutex> lock(s_registerMutex);
 
         for (int c = 0; c < s_count; c++) {
             if (std::strcmp(s_info[c].name, name) == 0) {

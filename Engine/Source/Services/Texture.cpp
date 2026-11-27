@@ -19,6 +19,7 @@
 #include "Engine/Source/Services/TextureInt.h"
 #include "Engine/Source/Storm/H/storm.h"
 #include "Engine/Source/Tempest/C2Vector.h"
+#include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's loading rows
 
 // STATIC: 0x009F1028
 static const uint16_t s_pixelFormatBytesPerBlock[NUM_PIXEL_FORMATS] = { 8, 16, 0, 0, 0, 0, 0, 16, 0, 0 };
@@ -1895,6 +1896,9 @@ static int32_t PumpBlpTextureSized(CTexture* texture, void* data, size_t size) {
 // VERIFY: 85a7ce70 manual
 // OFFSET: 0x004B7E80
 void AsyncTextureSuccessCallback(CTexture* texture) {
+    // SXC: a profiler row (main thread only; nothing while the profiler is off)
+    static const int s_row = SXC::Profiler::Register("loading: textures (BLPs created, finished)", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcRow(s_row);
     if (wxl::seam::Listening(WXL_EV_TextureDecode)) {
         wxl::seam::Texture::AsyncTextureSuccessCallback::Before(texture);
     }
@@ -2549,6 +2553,9 @@ CTexture* CreateTgaTexture(const char* fileName, char* extension, int32_t flags,
 // VERIFY: 8821b223 manual
 // OFFSET: 0x004B9760
 CTexture* TextureCreate(const char* fileName, CGxTexFlags texFlags, CStatus* status, uint32_t flags) {
+    // SXC: a profiler row (main thread only; nothing while the profiler is off)
+    static const int s_row = SXC::Profiler::Register("loading: textures (BLPs created, finished)", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcRow(s_row);
     if (wxl::seam::Listening(WXL_EV_TextureLoad)) {
         wxl::seam::Texture::Create::Before(fileName, WarcraftXL::Bits(texFlags), status, flags);
     }

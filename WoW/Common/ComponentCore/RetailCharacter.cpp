@@ -53,6 +53,7 @@ void UpdateModelForUI(const WOWGUID& guid, uint32_t flags);    // GameUI.h
 #ifdef _WIN32
 #include <windows.h>
 #endif
+#include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's loading rows
 
 namespace {
 
@@ -2053,6 +2054,9 @@ void FinishBody(BodyJob& job) {
 }
 
 void RetailCharacterPump() {
+    // SXC: a profiler row (main thread only; nothing while the profiler is off)
+    static const int s_row = SXC::Profiler::Register("characters: retail looks: finished ones applied", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcRow(s_row);
     // Diagnostics: a long gap between two updates means the main thread was held up (the screen froze).
     static Clock::time_point last;
     const auto now = Clock::now();
@@ -2181,6 +2185,9 @@ void RetailCharacterShutdown() {
 }
 
 void RetailCharacterBody(CCharacterComponent* character) {
+    // SXC: a profiler row (main thread only; nothing while the profiler is off)
+    static const int s_row = SXC::Profiler::Register("characters: retail looks: bodies started (item textures gathered)", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcRow(s_row);
     RetailCharacterFitHelmet(character);
     const auto found = RetailLook(character);
     if (found) ApplyEyeTint(character->m_data.m_model, *found);

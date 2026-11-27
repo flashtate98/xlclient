@@ -18,6 +18,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
+#include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's loading rows
 
 namespace Retail {
 namespace {
@@ -506,6 +507,9 @@ bool LocalSource::Handles(const char* name) {
             if (kind != m_impl->modelKinds.end()) return kind->second;
         }
     }
+    // SXC: a profiler row for the first-sight check
+    static const int s_rowFirstSight = SXC::Profiler::Register("loading: retail files: first sight (kind checked)", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcFirstSight(s_rowFirstSight);
     // First sight of this name: the file it reads (an alias reads its FileDataID's file first) is looked at
     // outside the lock, since that reads the archives.
     m_impl->EnsureTables();
@@ -599,6 +603,9 @@ bool LocalSource::Size(const char* name, uint32_t& size) {
 }
 
 bool LocalSource::Read(const char* name, std::vector<uint8_t>& bytes, std::string& error) {
+    // SXC: a profiler row (main thread only; nothing while the profiler is off)
+    static const int s_row = SXC::Profiler::Register("loading: retail files read, converted", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcRow(s_row);
     error.clear();
     bytes.clear();
     const auto key = Normalize(name);

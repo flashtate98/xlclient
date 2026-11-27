@@ -25,6 +25,7 @@
 #include <vector>
 #include "Engine/Source/Retail/LocalSource.h"
 #endif
+#include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's loading rows
 
 // STATIC: 0x00B32038
 static SFileStreamingStatus s_streamingStatus;
@@ -1112,6 +1113,9 @@ int32_t STORMAPI SFile::FileExistsEx(const char* name, uint32_t flags) {
 // VERIFY: 8c71c618 manual
 // OFFSET: 0x00424B50
 int32_t STORMAPI SFile::OpenEx(SArchive* archive, const char* name, uint32_t flags, SFileImpl** result) {
+    // SXC: a profiler row (main thread only; nothing while the profiler is off)
+    static const int s_row = SXC::Profiler::Register("loading: files opened (archives, disk)", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcRow(s_row);
     int32_t gated = 0;
     void* wxlArchive = archive;
     void** wxlResult = reinterpret_cast<void**>(result);
