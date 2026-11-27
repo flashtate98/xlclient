@@ -1557,7 +1557,9 @@ namespace {
         // The game objects that cast, for this frame's gatherings.
         s_objects.clear();
 
-        if (s_settings.shadow_doodads != WXL_FALSE) {
+        // FlashWOW: not once the object manager is gone (a disconnect destroys it before the world's scene, and
+        // ClntObjMgrEnumVisibleObjects doesn't check).
+        if (s_settings.shadow_doodads != WXL_FALSE && ClntObjMgrGetActivePlayer().m_guid) {
             SXC::Profiler::Scope p(SXC::Profiler::kShadowObjects);
             ClntObjMgrEnumVisibleObjects(&CollectObject, &s_objects);
         }
