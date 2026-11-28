@@ -355,17 +355,34 @@ bool CharacterCreationZoomCamera(CSimpleModel* frame, C3Vector& eye, C3Vector& t
     // The height eases, so breathing and idle animations do not rock the camera. Models without a Head
     // attachment use kZoomFocus of their bounds. While the model reloads (a new race or sex) the last point
     // is kept, so the camera does not jump back out.
+    // FlashWOW: the aim also follows the head across the view (s_side, eased the same way), so a model whose head
+    // isn't above its feet (the Blood Elf male's stance, hunched races) still has its face in the middle.
     static C3Vector s_face(0.0f, 0.0f, 0.0f);
     static float s_height = 0.0f;
+    static float s_side = 0.0f;
     static bool s_haveFace = false;
+    // Across the view: the scene camera's line of sight crossed with up.
+    C3Vector back(eye.x - target.x, eye.y - target.y, eye.z - target.z);
+    const float length = std::sqrt(back.x * back.x + back.y * back.y + back.z * back.z);
+    float rightX = -back.y;
+    float rightY = back.x;
+    const float rightLength = std::sqrt(rightX * rightX + rightY * rightY);
+    if (rightLength > 0.001f) {
+        rightX /= rightLength;
+        rightY /= rightLength;
+    } else {
+        rightX = rightY = 0.0f;
+    }
     CCharacterComponent* character = CCharacterCreation::m_character;
     CM2Model* model = character ? character->m_data.m_model : nullptr;
     if (model && model->m_scene && model->IsLoaded(0, 0)) {
         const C3Vector feet = C3Vector(0.0f, 0.0f, 0.0f) * model->m_matrixF4 * model->m_scene->m_viewInv;
         float headHeight = 0.0f;
+        float side = 0.0f;
         if (model->HasAttachment(kHeadAttachment)) {
             const C3Vector head = model->GetAttachmentPosition(kHeadAttachment);
             headHeight = head.z - feet.z;
+            side = (head.x - feet.x) * rightX + (head.y - feet.y) * rightY;
         }
         if (!(headHeight > 0.0f)) {
             const CAaBox box = model->GetBoundingBox();
@@ -378,6 +395,7 @@ bool CharacterCreationZoomCamera(CSimpleModel* frame, C3Vector& eye, C3Vector& t
             const float follow = s_haveFace ? std::min(1.0f, elapsed * kZoomSettle) : 1.0f;
             s_face = C3Vector(goal.x, goal.y, s_face.z + (goal.z - s_face.z) * follow);
             s_height += (height - s_height) * follow;
+            s_side += (side - s_side) * follow;
             s_haveFace = true;
         }
     }
@@ -385,8 +403,6 @@ bool CharacterCreationZoomCamera(CSimpleModel* frame, C3Vector& eye, C3Vector& t
     const C3Vector face = s_face;
 
     // Back from the face along the scene camera's own line of sight, far enough to frame kZoomFrame of the height.
-    C3Vector back(eye.x - target.x, eye.y - target.y, eye.z - target.z);
-    const float length = std::sqrt(back.x * back.x + back.y * back.y + back.z * back.z);
     const float half = std::tan(std::max(0.1f, fov) * 0.5f);
     if (!(length > 0.001f) || !(worldHeight > 0.0f)) {
         return false;
@@ -394,16 +410,12 @@ bool CharacterCreationZoomCamera(CSimpleModel* frame, C3Vector& eye, C3Vector& t
     // Never so close that the camera ends up inside the head (small and hunched bodies frame very tight).
     const float frameShare = s_zoomFrame > 0.0f ? s_zoomFrame : kZoomFrame;
     const float distance = std::max(std::max(s_zoomMinDistance, kZoomMinDistance), worldHeight * frameShare * 0.5f / half);
-    // The per-race nudge: up the world's Z, and right across the view (the line of sight crossed with up).
-    const float rightX = -back.y / length;
-    const float rightY = back.x / length;
-    const float rightLength = std::sqrt(rightX * rightX + rightY * rightY);
+    // The head across the view, then the per-race nudge: up the world's Z, and right across the view.
     C3Vector aim = face;
     aim.z += s_zoomUp * worldHeight;
-    if (rightLength > 0.001f) {
-        aim.x += rightX / rightLength * s_zoomRight * worldHeight;
-        aim.y += rightY / rightLength * s_zoomRight * worldHeight;
-    }
+    const float across = s_side + s_zoomRight * worldHeight;
+    aim.x += rightX * across;
+    aim.y += rightY * across;
     const C3Vector closeEye(aim.x + back.x / length * distance, aim.y + back.y / length * distance, aim.z + back.z / length * distance);
 
     // Smoothstep, so the move starts and ends gently.
