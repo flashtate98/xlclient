@@ -2004,10 +2004,10 @@ int32_t CM2Shared::Initialize() {
 
 // INLINED
 int32_t CM2Shared::FinishLoading() {
+    WXL_POINT_5(this); // wxl.point
     // SXC: a profiler row (main thread only; nothing while the profiler is off)
     static const int s_row = SXC::Profiler::Register("loading: models (M2s created, finished)", SXC::Profiler::kCpuOnly);
     SXC::Profiler::Scope sxcRow(s_row);
-    WXL_POINT_5(this); // wxl.point
     if (this->m_flags & 1) {
         return 1;
     }
