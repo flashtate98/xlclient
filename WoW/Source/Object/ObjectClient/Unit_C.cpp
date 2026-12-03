@@ -8918,6 +8918,11 @@ int32_t CGUnit_C::IsRunning() const {
 static std::unordered_map<uint64_t, uint32_t> s_chargingUnits;
 static const uint32_t kShortestChargeMs = 150;
 
+// Not in the original: FlashWOW racials. Bull Rush (Highmountain Tauren) moves like a charge, so it plays
+// CombatChargeLoop, but in Retail it ends without CombatChargeEnd. Its rush aura (mod-retail-racials, 1.5 sec)
+// is on the unit until it arrives.
+static const int32_t kBullRushRushSpell = 901021;
+
 // The unit whose animation just played to its end, while AnimEndHandler picks what follows. The stance asked
 // for then must not be held: the model has nothing else to play and stands frozen on the ended animation's
 // last frame until something else is asked for (seen as the warrior freezing for a second or two: an ability
@@ -8986,6 +8991,11 @@ static bool ChooseChargeEndAnim(CGUnit_C* unit, uint32_t* anim) {
 
     if (lasted < kShortestChargeMs) {
         ChargeLog(unit, "fast move over after %u ms: not a charge, no CombatChargeEnd", lasted);
+        return false;
+    }
+
+    if (unit->HasAuraBySpellId(kBullRushRushSpell)) {
+        ChargeLog(unit, "Bull Rush arrived: no CombatChargeEnd");
         return false;
     }
 
