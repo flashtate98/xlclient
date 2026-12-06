@@ -322,6 +322,8 @@ namespace gxvk::vk::view
         }
 
         if (draw.fragment == FP::Terrain) c.terrainFragment |= pipelines::terrain::kFragmentSecondView;
+        // SXC: a depth-faded model batch (Vulkan/SceneDepth) without the fade: the copy is the main view's depth.
+        if (draw.fragment == FP::ModelDepth) c.fragment = FP::Model;
         c.cull = draw.cull == 1u ? 2u : draw.cull == 2u ? 1u : 0u;   // a mirror turns the winding over
         c.viewport.x      *= s.scaleX;
         c.viewport.y      *= s.scaleY;
@@ -332,7 +334,10 @@ namespace gxvk::vk::view
         c.scissor.extent.width  = ScaledInt(static_cast<int32_t>(draw.scissor.offset.x + draw.scissor.extent.width), s.scaleX) - static_cast<uint32_t>(c.scissor.offset.x);
         c.scissor.extent.height = ScaledInt(static_cast<int32_t>(draw.scissor.offset.y + draw.scissor.extent.height), s.scaleY) - static_cast<uint32_t>(c.scissor.offset.y);
 
+        // SXC: as a second view's copy: it may not take the uniform ring's chunks kept for the frame's own draws.
+        pipelines::SetSecondView(true);
         if (pipelines::Record(s.cmd, frame::RenderPass(), frame::PassGeneration(), frame::Serial(), frame::Slot(), c)) ++s.counting.copied;
+        pipelines::SetSecondView(false);
     }
 
     void End()

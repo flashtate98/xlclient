@@ -13,6 +13,8 @@
 #include "Engine/Source/Model2/M2Model.h"
 #include "WoW/Source/WorldClient/MapLoad.h"
 #include "Engine/Source/Services/ParticleSystem2.h"
+#include "WoW/Source/DB/DBClient/DBClient.h"  // SXC: query faces' ground types checked against TerrainType.dbc
+#include <cmath>
 
 // VERIFY: 18be6c93 auto
 // OFFSET: 0x007B3990
@@ -97,12 +99,82 @@ int32_t CMapObjDef::GetGroundType(uint32_t groupNum, uint16_t faceIndex) {
     if (group && faceIndex < group->m_polyListSize) {
         SMOPoly* poly = &group->m_polyList[faceIndex];
 
-        if (poly) {
+        // SXC: a collision-only face (no material, 0xFFFF since SMOPoly widened) indexed past the list
+        if (poly && poly->m_materialId < static_cast<uint32_t>(this->m_owner->m_materialsCount)) {
             return this->m_owner->m_materialList[poly->m_materialId].m_groundType;
         }
     }
 
     return -1;
+}
+
+// SXC: retail's query faces (Dragonflight on): an invisible skin (MPY2 flag 0x100, no material, no other flags) over
+// spots that sound unlike their material - metal plates on a carpet, sand at a room's sides - each face with its
+// ground type in MOQG. 3.3.5's ground query takes render and detail faces only (BspQuery_SegmentLink), so the skin is
+// looked for here: straight down through `position` (world), the face nearest to it within a yard. The values are
+// TerrainType IDs (retail's TerrainType.db2: 0 dirt ... 129 coin, 131 carpet); one TerrainType.dbc lacks leaves the
+// material's.
+bool CMapObjDef::SxcQueryGroundType(uint32_t groupNum, const C3Vector& position, int32_t* groundType) {
+    CMapObjGroup* group = this->m_owner->GetGroup(groupNum, 0);
+
+    if (!group || !group->m_sxcQueryTypes || !group->m_polyList || !group->m_indices || !group->m_vertexList) {
+        return false;
+    }
+
+    const C3Vector local = position * this->m_invMat;
+    const uint32_t end = std::min<uint32_t>(group->m_sxcQueryStart + group->m_sxcQueryCount,
+                                            static_cast<uint32_t>(std::min(group->m_polyListSize, group->m_indicesCount / 3)));
+    float best = 1.0f;
+    int32_t found = -1;
+
+    for (uint32_t f = group->m_sxcQueryStart; f < end; f++) {
+        if (!(group->m_polyList[f].m_flagsHigh & 0x1)) {
+            continue;
+        }
+
+        const uint16_t* i = &group->m_indices[3 * f];
+
+        if (i[0] >= group->m_vertexListCount || i[1] >= group->m_vertexListCount || i[2] >= group->m_vertexListCount) {
+            continue;
+        }
+
+        const C3Vector& a = group->m_vertexList[i[0]];
+        const C3Vector& b = group->m_vertexList[i[1]];
+        const C3Vector& c = group->m_vertexList[i[2]];
+
+        // In the triangle seen from above (barycentric in x, y), its height there.
+        const float d = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
+
+        if (std::fabs(d) < 1e-6f) {
+            continue;
+        }
+
+        const float u = ((b.y - c.y) * (local.x - c.x) + (c.x - b.x) * (local.y - c.y)) / d;
+        const float v = ((c.y - a.y) * (local.x - c.x) + (a.x - c.x) * (local.y - c.y)) / d;
+
+        if (u < 0.0f || v < 0.0f || u + v > 1.0f) {
+            continue;
+        }
+
+        const float z = u * a.z + v * b.z + (1.0f - u - v) * c.z;
+        const float gap = std::fabs(z - local.z);
+
+        if (gap < best) {
+            const uint32_t type = group->m_sxcQueryTypes[f - group->m_sxcQueryStart];
+
+            if (g_terrainTypeDB.GetRecord(static_cast<int32_t>(type))) {
+                best = gap;
+                found = static_cast<int32_t>(type);
+            }
+        }
+    }
+
+    if (found < 0) {
+        return false;
+    }
+
+    *groundType = found;
+    return true;
 }
 
 // VERIFY: 14be0e9a manual

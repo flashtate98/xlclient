@@ -224,6 +224,44 @@ class CMapObjGroup {
     /* 01A6 */ uint16_t m_vertexMax;
     /* 01A8 */ TSExplicitList<CMapObjOccluder, offsetof(CMapObjOccluder, m_link)> m_occluderList;
     /* 01B4 */ TSLink<CMapObjGroup> m_asyncLoadLink;
+    // SXC: arrays we own where the file's layout isn't the one in memory (CreateDataPointers): a 3.3.5 MOPY widened
+    // to SMOPoly, and every group's batches (SMOBatch). Freed in Clear.
+    SMOPoly* m_sxcPolys = nullptr;
+    SMOBatch* m_sxcBatches = nullptr;
+    // SXC: retail's split groups (SMOGroupHeader's flags2, links), read in Create; the portal walk draws a parent's
+    // children with it and walks from the parent when the camera stands in a child (CMapObj::RenderThruPortals).
+    static constexpr uint32_t kSplitParent = 0x40;
+    static constexpr uint32_t kSplitChild = 0x80;
+    uint32_t m_sxcFlags2 = 0;
+    int32_t m_sxcSplitIndex = -1;
+    int32_t m_sxcNextSplitChild = -1;
+    // SXC: retail's query faces (MPY2 flag 0x100, from m_sxcQueryStart on) and their ground types, from the file
+    // (Retail::PrepareWmoGroup's SXQG: MOGX's start, MOQG); read by CMapObjDef::SxcQueryGroundType.
+    uint32_t m_sxcQueryStart = 0;
+    const uint32_t* m_sxcQueryTypes = nullptr;
+    uint32_t m_sxcQueryCount = 0;
+    // SXC: retail's shadow batches (MOBS, as Retail::PrepareWmoGroup's SXSB), into the file; the sun's shadow draws
+    // them instead of the batches (CMapObj::RenderMapObjGroupsShadowMap).
+    struct SxcShadowBatch {
+        uint32_t indexStart;
+        uint16_t indexCount;
+        uint16_t vertexStart;
+        uint16_t vertexEnd;
+        uint16_t material;
+    };
+    static_assert(sizeof(SxcShadowBatch) == 12, "SXSB entries are 12 bytes");
+    const SxcShadowBatch* m_sxcShadowBatches = nullptr;
+    uint32_t m_sxcShadowBatchCount = 0;
+    // SXC: retail's own ambient colour for the group (MDAL, as Retail::PrepareWmoGroup's SXAL: only real colours),
+    // and the ambient the group lights with: its own where it has one ([Wmo] GroupAmbient), else the root's.
+    bool m_sxcHasAmbient = false;
+    CImVector m_sxcAmbient = {};
+    const CImVector& SxcAmbient(bool inside = false) const;
+    // SXC: the root's ambient volumes this group lies in (MAVR / MBVR as SXAR / SXBR): indices into MAVD / MBVD.
+    const uint16_t* m_sxcSphereRefs = nullptr;
+    uint32_t m_sxcSphereRefCount = 0;
+    const uint16_t* m_sxcBoxRefs = nullptr;
+    uint32_t m_sxcBoxRefCount = 0;
 
     CMapObjGroup();
     ~CMapObjGroup();
@@ -285,8 +323,11 @@ struct SMOGroupHeader {
     /* 0030 */ uint8_t m_fogIds [4];
     /* 0034 */ uint32_t m_groupLiquid;
     /* 0038 */ uint32_t m_uniqueID;
-    /* 003C */ uint32_t unused_003C;
-    /* 0040 */ uint32_t unused_0040;
+    // SXC: retail's (unused in 3.3.5, zero in its files). Split groups (9.2+): a parent (flags2 0x40) is the room the
+    // portals know, its children (0x80, groups named <name>_cs<n>) carry parts of it and have no portals.
+    /* 003C */ uint32_t m_flags2;
+    /* 0040 */ int16_t m_splitGroupIndex;    // a parent: its first child; a child: its parent
+    /* 0042 */ uint16_t m_nextSplitChild;    // a child: the next child of the same parent (0xFFFF: the last)
 };
 
 struct SMOLTile {

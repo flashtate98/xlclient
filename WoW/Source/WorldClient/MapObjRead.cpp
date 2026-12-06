@@ -4,6 +4,7 @@
 #include "WoW/Common/AaBsp.h"
 #include "Engine/Source/Storm/H/storm.h"
 #include "Engine/Source/ShaderEffect/ShaderEffect.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include "WoW/Source/WorldClient/Types.h"
@@ -16,6 +17,7 @@
 #include "WoW/Source/WorldClient/MapObjGroup.h"
 #include "WoW/Source/DB/DBClient/DBClient.h"  // SXC: retail liquid types checked against LiquidType.dbc
 #include "SXC/Wmo/Wmo.h"                       // SXC: our WMO shader's extra vertex data
+#include "Engine/Source/Services/Texture.h"   // SXC: 21's black stand-in (TextureCreateSolid)
 #include "WarcraftXL/Seams.h"
 #include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's loading rows
 
@@ -179,7 +181,7 @@ static const uint32_t* ExtraTextureNames(const CMapObj* mapObj, uint32_t materia
 
 // VERIFY: 4e3ee2fd auto
 // OFFSET: 0x007D7710
-void CMapObj::CreateMaterial(uint8_t texture) {
+void CMapObj::CreateMaterial(uint16_t texture) {
     SMOMaterial& material = this->m_materialList[texture];
 
     if (material.Textures()[0]) {
@@ -266,7 +268,10 @@ void CMapObj::CreateMaterial(uint8_t texture) {
         const uint32_t ours = retail < sizeof kRetail ? kRetail[retail] : 0;
         char key[300];
         SStrPrintf(key, sizeof key, "wmo-shader %s %u", this->m_wmoName, material.m_shader);
-        fallback = material.m_shader == 10 || material.m_shader >= 14 ? "we don't have it yet"
+        // Our WMO shader draws most of these from the file's id (MapObjCata's note); the stock records' stand-in is only
+        // for Wmo/OurShader off (the log said "we don't have it yet" for those too, 2026-11-30).
+        fallback = SXC::Wmo::Covers(material.m_shader) && (this->m_header->m_flags & 0x2) ?"our WMO shader draws it; this stand-in only with Wmo/OurShader off"
+            : material.m_shader == 10 || material.m_shader >= 14 ? "we don't have it yet"
             : !(this->m_header->m_flags & 0x2) ? "Cataclysm's shaders draw in unified WMOs only"
             : "Cataclysm's WMO effects aren't deployed (Tools/VulkanShaders --cata)";
         SXC::LogOnce(key, "WMO %s: material shader %u (retail) drawn as %u: %s", this->m_wmoName, material.m_shader, ours, fallback);
@@ -291,8 +296,9 @@ void CMapObj::CreateMaterial(uint8_t texture) {
         case 2:
         case 4:
             // SXC: retail's Parallax (22) and Dragonflight's 23, drawn as 0 on the translated path, keep their
-            // second texture (the glass's shine; 23's first layer) for our WMO shader; 0 doesn't sample it.
-            if (fileShader != 22 && fileShader != 23) {
+            // second texture (the glass's shine; 23's first layer) for our WMO shader; 0 doesn't sample it. So does
+            // 21 (Lod: the lower detail's baked light, <group>_lodN_l.blp).
+            if (fileShader != 22 && fileShader != 23 && !(fileShader == 21 && *texture2)) {
                 texture2 = nullptr;
             }
             break;
@@ -316,6 +322,13 @@ void CMapObj::CreateMaterial(uint8_t texture) {
 
     if (texture2) {
         material.Textures()[1] = CMap::LoadTexture(texture2);
+    } else if (fileShader == 21) {
+        // SXC: 21 without its baked light (an exterior's lower detail, lit by the sun alone): a black one, as our WMO
+        // shader adds the second texture to the ambient and an empty slot is bound white.
+        CImVector black;
+        black.r = black.g = black.b = 0;
+        black.a = 0xFF;
+        material.Textures()[1] = TextureCreateSolid(black);
     } else {
         material.Textures()[1] = nullptr;
     }
@@ -514,8 +527,29 @@ void CMapObjGroup::CreateOptionalDataPointers(SIffChunk* dataChunk) {
 // OFFSET: 0x007D7F50
 void CMapObjGroup::CreateDataPointers(SIffChunk* dataChunk) {
     SIffChunk* chunk = dataChunk;
-    this->m_polyList = reinterpret_cast<SMOPoly*>(&chunk->m_data);
-    this->m_polyListSize = chunk->m_size >> 1;
+
+    // SXC: faces as SMOPoly (16-bit flags and material id): retail's MPY2 (Retail::PrepareWmoGroup keeps it) is that
+    // layout and used in place; a 3.3.5 MOPY is widened into an array we own, its 0xFF (no material) as 0xFFFF.
+    delete[] this->m_sxcPolys;
+    this->m_sxcPolys = nullptr;
+
+    if (chunk->m_token == 0x4D505932) {   // 'MPY2'
+        this->m_polyList = reinterpret_cast<SMOPoly*>(&chunk->m_data);
+        this->m_polyListSize = chunk->m_size >> 2;
+    } else {
+        const uint8_t* mopy = reinterpret_cast<const uint8_t*>(&chunk->m_data);
+        const uint32_t count = chunk->m_size >> 1;
+        this->m_sxcPolys = new SMOPoly[count ? count : 1];
+
+        for (uint32_t i = 0; i < count; i++) {
+            this->m_sxcPolys[i].m_flags = mopy[2 * i];
+            this->m_sxcPolys[i].m_flagsHigh = 0;
+            this->m_sxcPolys[i].m_materialId = mopy[2 * i + 1] == 0xFF ? SMOPoly::kNoMaterial : mopy[2 * i + 1];
+        }
+
+        this->m_polyList = this->m_sxcPolys;
+        this->m_polyListSize = count;
+    }
 
     chunk = reinterpret_cast<SIffChunk*>(reinterpret_cast<uint8_t*>(&chunk->m_data) + chunk->m_size);
     this->m_indices = reinterpret_cast<uint16_t*>(&chunk->m_data);
@@ -534,8 +568,61 @@ void CMapObjGroup::CreateDataPointers(SIffChunk* dataChunk) {
     this->m_textureVertexListCount = chunk->m_size >> 3;
 
     chunk = reinterpret_cast<SIffChunk*>(reinterpret_cast<uint8_t*>(&chunk->m_data) + chunk->m_size);
-    this->m_batchList = reinterpret_cast<SMOBatch*>(&chunk->m_data);
-    this->m_batchListCount = chunk->m_size / sizeof(SMOBatch);
+
+    // SXC: batches copied into SMOBatch (a 16-bit material). A batch with flag 0x2 has its material at bytes 10-11,
+    // where 3.3.5 keeps the box's top z: its box comes from its vertices, as Retail::PrepareWmoGroup computes the others.
+    // Only for a material past 255 in the root's list (SMOBatchFile::LargeMaterial): a 3.3.5 file's stray flag keeps
+    // its box and its own material byte.
+    {
+        const SMOBatchFile* file = reinterpret_cast<const SMOBatchFile*>(&chunk->m_data);
+        const uint32_t count = chunk->m_size / sizeof(SMOBatchFile);
+        const uint32_t materials = static_cast<uint32_t>(this->m_parent->m_materialsCount);
+        delete[] this->m_sxcBatches;
+        this->m_sxcBatches = new SMOBatch[count ? count : 1];
+
+        for (uint32_t i = 0; i < count; i++) {
+            const SMOBatchFile& in = file[i];
+            SMOBatch& out = this->m_sxcBatches[i];
+            int16_t box[6] = { in.m_box[0], in.m_box[1], in.m_box[2], in.m_box[3], in.m_box[4], in.m_box[5] };
+
+            if (in.StrayLargeFlag(materials)) {
+                char key[300];
+                SStrPrintf(key, sizeof key, "wmo-stray-large %s", this->m_parent->m_wmoName);
+                SXC::LogOnce(key, "WMO %s: a batch has flag 0x2 (retail's large material) without a material past 255 (bytes 10-11: %u, "
+                             "%u materials); a 3.3.5 file: its own material %u is used", this->m_parent->m_wmoName,
+                             static_cast<uint16_t>(in.m_box[5]), materials, in.m_material);
+            }
+
+            if (in.LargeMaterial(materials)) {
+                float lo[3] = { INFINITY, INFINITY, INFINITY };
+                float hi[3] = { -INFINITY, -INFINITY, -INFINITY };
+
+                for (uint32_t v = in.m_vertexStart; v <= in.m_vertexEnd && v < static_cast<uint32_t>(this->m_vertexListCount); v++) {
+                    const C3Vector& p = this->m_vertexList[v];
+                    lo[0] = std::min(lo[0], p.x); lo[1] = std::min(lo[1], p.y); lo[2] = std::min(lo[2], p.z);
+                    hi[0] = std::max(hi[0], p.x); hi[1] = std::max(hi[1], p.y); hi[2] = std::max(hi[2], p.z);
+                }
+
+                for (int k = 0; k < 3; k++) {
+                    const bool any = lo[k] <= hi[k];
+                    box[k] = static_cast<int16_t>(any ? std::max(-32768.0f, std::floor(lo[k])) : 0.0f);
+                    box[k + 3] = static_cast<int16_t>(any ? std::min(32767.0f, std::ceil(hi[k])) : 0.0f);
+                }
+            }
+
+            out.m_bx = box[0]; out.m_by = box[1]; out.m_bz = box[2];
+            out.m_tx = box[3]; out.m_ty = box[4]; out.m_tz = box[5];
+            out.m_indexStart = in.m_indexStart;
+            out.m_indexCount = in.m_indexCount;
+            out.m_vertexStart = in.m_vertexStart;
+            out.m_vertexEnd = in.m_vertexEnd;
+            out.m_flags = in.m_flags & ~SMOBatchFile::kLargeMaterial;
+            out.m_material = in.Material(materials);
+        }
+
+        this->m_batchList = this->m_sxcBatches;
+        this->m_batchListCount = count;
+    }
 
     this->CreateOptionalDataPointers(reinterpret_cast<SIffChunk*>(reinterpret_cast<uint8_t*>(&chunk->m_data) + chunk->m_size));
 }
@@ -659,6 +746,11 @@ void CMapObjGroup::Create() {
     memcpy(this->m_fogs, header->m_fogIds, sizeof(this->m_fogs));
     this->m_wmoGroupId = header->m_uniqueID;
 
+    // SXC: retail's split groups (zero in 3.3.5's files)
+    this->m_sxcFlags2 = header->m_flags2;
+    this->m_sxcSplitIndex = (header->m_flags2 & (kSplitParent | kSplitChild)) ? header->m_splitGroupIndex : -1;
+    this->m_sxcNextSplitChild = (header->m_flags2 & kSplitChild) && header->m_nextSplitChild != 0xFFFF ? header->m_nextSplitChild : -1;
+
     if (parent->m_header->m_flags & 0x4) {
         this->m_liquidType = this->GetLiquidType(header->m_groupLiquid);
     } else {
@@ -689,6 +781,15 @@ void CMapObjGroup::Create() {
         const float* uv4 = nullptr;
         const uint32_t* weights = nullptr;
         uint32_t uv3Count = 0, uv4Count = 0, weightCount = 0;
+        this->m_sxcQueryTypes = nullptr;
+        this->m_sxcQueryCount = 0;
+        this->m_sxcShadowBatches = nullptr;
+        this->m_sxcShadowBatchCount = 0;
+        this->m_sxcHasAmbient = false;
+        this->m_sxcSphereRefs = nullptr;
+        this->m_sxcSphereRefCount = 0;
+        this->m_sxcBoxRefs = nullptr;
+        this->m_sxcBoxRefCount = 0;
 
         while (at + 8 <= end) {
             const uint32_t token = *reinterpret_cast<const uint32_t*>(at);
@@ -707,6 +808,22 @@ void CMapObjGroup::Create() {
             } else if (token == 0x53584332) {   // 'SXC2'
                 weights = reinterpret_cast<const uint32_t*>(at + 8);
                 weightCount = size / 4;
+            } else if (token == 0x53585147 && size >= 8) {   // 'SXQG': query faces' start, their ground types
+                this->m_sxcQueryStart = *reinterpret_cast<const uint32_t*>(at + 8);
+                this->m_sxcQueryTypes = reinterpret_cast<const uint32_t*>(at + 12);
+                this->m_sxcQueryCount = (size - 4) / 4;
+            } else if (token == 0x53585342 && size >= 12) {   // 'SXSB': shadow batches (MOBS)
+                this->m_sxcShadowBatches = reinterpret_cast<const SxcShadowBatch*>(at + 8);
+                this->m_sxcShadowBatchCount = size / 12;
+            } else if (token == 0x5358414C && size >= 4) {   // 'SXAL': the group's own ambient (MDAL)
+                std::memcpy(&this->m_sxcAmbient, at + 8, 4);
+                this->m_sxcHasAmbient = true;
+            } else if (token == 0x53584152) {   // 'SXAR': the ambient spheres it lies in (MAVR)
+                this->m_sxcSphereRefs = reinterpret_cast<const uint16_t*>(at + 8);
+                this->m_sxcSphereRefCount = size / 2;
+            } else if (token == 0x53584252) {   // 'SXBR': the ambient boxes it lies in (MBVR)
+                this->m_sxcBoxRefs = reinterpret_cast<const uint16_t*>(at + 8);
+                this->m_sxcBoxRefCount = size / 2;
             }
 
             at += 8 + size;
@@ -718,7 +835,18 @@ void CMapObjGroup::Create() {
     CMapObj* mapObj = this->m_parent;
 
     for (uint32_t i = 0; i < static_cast<uint32_t>(this->m_batchListCount); i++) {
-        mapObj->CreateMaterial(this->m_batchList[i].m_texture);
+        // SXC: a batch's material past the root's list (a broken file) drawn with the first, named once, not read past it.
+        uint16_t& material = this->m_batchList[i].m_material;
+
+        if (material >= static_cast<uint32_t>(mapObj->m_materialsCount)) {
+            char key[300];
+            SStrPrintf(key, sizeof key, "wmo-bad-material %s", mapObj->m_wmoName);
+            SXC::LogOnce(key, "WMO %s: a batch's material %u is past the root's %d; drawn with material 0", mapObj->m_wmoName, material,
+                         mapObj->m_materialsCount);
+            material = 0;
+        }
+
+        mapObj->CreateMaterial(material);
     }
 
     this->m_unkLoadedFlag = (this->m_unkLoadedFlag & ~0x2) | 0x1;
@@ -749,7 +877,7 @@ void CMapObjGroup::Create() {
     for (uint32_t i = 0; i < batchCount; i++) {
         SMOBatch& batch = this->m_batchList[i];
 
-        if (mapObj->m_materialList[batch.m_texture].m_blendMode) {
+        if (mapObj->m_materialList[batch.m_material].m_blendMode) {
             this->m_unkLoadedFlag &= ~0x4;
             break;
         }
@@ -775,7 +903,7 @@ void CMapObjGroup::Create() {
 
     for (uint32_t i = 0; i < batchCount; i++) {
         // SXC: Cataclysm's two-layer shaders read the second colour and UV set too (6 alone in the original)
-        if (MapObjCata::SecondVertexSet(mapObj->m_materialList[this->m_batchList[i].m_texture].m_shader)) {
+        if (MapObjCata::SecondVertexSet(mapObj->m_materialList[this->m_batchList[i].m_material].m_shader)) {
             this->m_unkLoadedFlag |= 0x8;
             return;
         }

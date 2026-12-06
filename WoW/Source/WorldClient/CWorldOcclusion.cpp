@@ -18,6 +18,7 @@
 #include "Engine/Source/Gx/Gx.h"
 #include "Engine/Source/Gx/CGxBuf.h"
 #include "Engine/Source/Gx/CGxDevice/CGxDevice.h"
+#include "SXC/Ui/OcclusionView.h"   // SXC: the Ray panel's occlusion view
 
 static const float CBSCALE = 64.0f;
 
@@ -382,11 +383,19 @@ void CWorldOcclusion::UpdateBufferChunk(const C3Vector* verts, const float* heig
     }
 
     C3Vector* projected = s_clipBufferVerts;
+    // SXC: the edge in the world, for the Ray panel's occlusion view (SXC/Ui/OcclusionView).
+    const bool record = SXC::OcclusionView::Recording();
+    C3Vector world[32];
 
     for (int32_t i = 0; i < count; i++) {
         projected->x = verts[*indices].x + offset->x;
         projected->y = verts[*indices].y + offset->y;
         projected->z = heights[*indices] + offset->z;
+
+        if (record && i < 32) {
+            world[i] = *projected;
+        }
+
         *projected = *projected * CWorldScene::s_clipBufferMatrix;
 
         float inv = 1.0f / projected->z;
@@ -398,6 +407,10 @@ void CWorldOcclusion::UpdateBufferChunk(const C3Vector* verts, const float* heig
 
     if (holes) {
         for (int32_t i = 0; i < count - 1; i++) {
+            if (record && i + 1 < 32) {
+                SXC::OcclusionView::AddSegment(world[i], world[i + 1], SXC::OcclusionView::kTerrainHoles, false);
+            }
+
             int32_t x0 = CMath::fint_(s_clipBufferVerts[i].x * CBSCALE - 0.5f) + 192;
             int32_t x1 = CMath::fint_(s_clipBufferVerts[i + 1].x * CBSCALE - 0.5f) + 192;
 
@@ -451,7 +464,15 @@ void CWorldOcclusion::UpdateBufferChunk(const C3Vector* verts, const float* heig
             x1 = 383;
         }
 
+        // SXC: whether the edge raises any column, for the occlusion view, worked out before the columns are raised
+        const bool recorded = record && i + 1 < 32;
+        const bool raised = recorded && AboveAny(CWorldScene::s_clipBuffer, x0, x1, height);
+
         RaiseColumns(CWorldScene::s_clipBuffer, x0, x1, height);
+
+        if (recorded) {
+            SXC::OcclusionView::AddSegment(world[i], world[i + 1], SXC::OcclusionView::kTerrain, raised);
+        }
     }
 }
 
@@ -463,6 +484,7 @@ void CWorldOcclusion::UpdateBuffer(const C3Vector* points, int32_t count, uint32
     }
 
     C3Vector* projected = s_clipBufferVerts;
+    const C3Vector* const world = points;   // SXC: for the occlusion view
 
     for (int32_t i = 0; i < count; i++) {
         *projected = *points * CWorldScene::s_clipBufferMatrix;
@@ -504,6 +526,8 @@ void CWorldOcclusion::UpdateBuffer(const C3Vector* points, int32_t count, uint32
             x1 = 383;
         }
 
+        bool raised = false;
+
         if (flags & 1) {
             if (x0 <= x1) {
                 memset(&CWorldScene::s_clipBufferMask[x0], 1, x1 - x0 + 1);
@@ -511,6 +535,7 @@ void CWorldOcclusion::UpdateBuffer(const C3Vector* points, int32_t count, uint32
                 for (int32_t x = x0; x <= x1; x++) {
                     if (height > CWorldScene::s_clipBuffer[x]) {
                         CWorldScene::s_clipBuffer[x] = height;
+                        raised = true;
                     }
                 }
             }
@@ -518,9 +543,12 @@ void CWorldOcclusion::UpdateBuffer(const C3Vector* points, int32_t count, uint32
             for (int32_t x = x0; x <= x1; x++) {
                 if (height > CWorldScene::s_clipBuffer[x]) {
                     CWorldScene::s_clipBuffer[x] = height;
+                    raised = true;
                 }
             }
         }
+
+        SXC::OcclusionView::AddSegment(world[i], world[i + 1], SXC::OcclusionView::kOccluder, raised);
     }
 }
 
@@ -563,6 +591,7 @@ uint32_t CWorldOcclusion::QueryBuffer(const C3Vector& center, float radius, uint
         return 0;
     }
 
+    SXC::OcclusionView::AddCulled(center, radius, false);   // SXC: for the occlusion view
     return 2;
 }
 
@@ -620,6 +649,12 @@ uint32_t CWorldOcclusion::QueryBuffer(CAaBox* box, uint8_t flags) {
 
     if (AboveAny(CWorldScene::s_clipBuffer, first, last, maxY)) {
         return 0;
+    }
+
+    if (SXC::OcclusionView::Recording()) {   // SXC: for the occlusion view
+        const C3Vector half((box->t.x - box->b.x) * 0.5f, (box->t.y - box->b.y) * 0.5f, (box->t.z - box->b.z) * 0.5f);
+        SXC::OcclusionView::AddCulled(C3Vector(box->b.x + half.x, box->b.y + half.y, box->b.z + half.z),
+                                      std::sqrt(half.x * half.x + half.y * half.y + half.z * half.z), true);
     }
 
     return 2;

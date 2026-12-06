@@ -25,6 +25,9 @@
 #include "Engine/Source/Tempest/CAaSphere.h"
 #include "Engine/Source/Tempest/CMath.h"
 #include "Engine/Source/Tempest/CRange.h"
+#include "SXC/Grass/Grass.h"                  // SXC: our wind for retail emitters' dynamic wind
+#include "SXC/ModelShader/ParticleShader.h"   // SXC: its strength
+#include "SXC/Log.h"                          // SXC: what the dynamic wind reads
 
 const float CParticleEmitter2::VEL_UPDATE_TIME = 0.033333335f;
 const float CParticleEmitter2::MIN_ZSOURCE = 0.001f;
@@ -196,6 +199,12 @@ static uint32_t PopIndex(TSGrowableArray<uint32_t>& array) {
     return value;
 }
 
+// Not in the original: SXC. The particle BuildVertex is writing, for a retail emitter our particle shader draws
+// (ParticleVertex::m_sxcLayers): its second and third textures' offsets, their UV scale, and its alpha cutoff.
+static const CParticle2* s_sxcParticle = nullptr;
+static const CParticleEmitter2::SxcRetail* s_sxcRetail = nullptr;
+static float s_sxcCutoff = 0.0f;
+
 // INLINED
 static inline void AddVertex(CAaBox& bounds, CParticleEmitter2::ParticleVertex& vertex, const C3Vector& position, const CImVector& color, const C2Vector& texCoord) {
     *reinterpret_cast<C3Vector*>(vertex.m_position) = position;
@@ -224,11 +233,27 @@ static inline void AddVertex(CAaBox& bounds, CParticleEmitter2::ParticleVertex& 
         bounds.t.z = position.z;
     }
 
-    *reinterpret_cast<C3Vector*>(vertex.m_normal) = s_particleNormal;
     *reinterpret_cast<CImVector*>(vertex.m_color) = color;
     *reinterpret_cast<C2Vector*>(vertex.m_texCoord) = texCoord;
 
-    if (vertex.m_texCoord1) {   // FlashWOW: the second layer samples the same spot
+    if (vertex.m_sxcLayers && s_sxcParticle && s_sxcRetail) {
+        // SXC: retail's second and third textures at the quad's corner (the corners come in s_cornerTexCoords' order, four
+        // a quad) x their UV scale + the particle's scrolling offset (WebWowViewerCpp's BuildQuadT3); the normal carries the
+        // third's coordinates and the particle's alpha cutoff (Shaders/Particle.vert).
+        const float* corner = s_cornerTexCoords[vertex.m_count & 3];
+        float* second = reinterpret_cast<float*>(vertex.m_texCoord1);
+        float* third = reinterpret_cast<float*>(vertex.m_normal);
+        second[0] = corner[0] * s_sxcRetail->texScale[0] + s_sxcParticle->m_sxcTexPos[0][0];
+        second[1] = corner[1] * s_sxcRetail->texScale[0] + s_sxcParticle->m_sxcTexPos[0][1];
+        third[0] = corner[0] * s_sxcRetail->texScale[1] + s_sxcParticle->m_sxcTexPos[1][0];
+        third[1] = corner[1] * s_sxcRetail->texScale[1] + s_sxcParticle->m_sxcTexPos[1][1];
+        third[2] = s_sxcCutoff;
+        vertex.m_texCoord1 += vertex.m_texCoord1Stride;
+    } else {
+        *reinterpret_cast<C3Vector*>(vertex.m_normal) = s_particleNormal;
+    }
+
+    if (vertex.m_texCoord1 && !vertex.m_sxcLayers) {   // FlashWOW: the second layer samples the same spot
         *reinterpret_cast<C2Vector*>(vertex.m_texCoord1) = texCoord;
         vertex.m_texCoord1 += vertex.m_texCoord1Stride;
     }
@@ -439,10 +464,18 @@ CImVector CParticleEmitter2::InterpolateColorTrack(float t) {
     const M2PartTrack<C3Vector>* track = this->m_params.m_colorTrack;
     CImVector color;
 
+    // Not in the original: SXC, a retail emitter's EXP2 colorMult (1 otherwise), clamped to the byte; stock cast
+    // the float straight to it, which a value past 255 would wrap. Our particle shader applies it itself, past 1.
+    const float mult = this->m_sxcRetail.shader ? 1.0f : this->m_sxcColorMult;
+    auto channel = [mult](float value) {
+        const float scaled = value * mult;
+        return static_cast<uint8_t>(CMath::fint_(scaled < 0.0f ? 0.0f : (scaled > 255.0f ? 255.0f : scaled)));
+    };
+
     if (track->m_values.m_count == 1) {
-        color.b = static_cast<uint8_t>(CMath::fint_(track->m_values[0].z));
-        color.g = static_cast<uint8_t>(CMath::fint_(track->m_values[0].y));
-        color.r = static_cast<uint8_t>(CMath::fint_(track->m_values[0].x));
+        color.b = channel(track->m_values[0].z);
+        color.g = channel(track->m_values[0].y);
+        color.r = channel(track->m_values[0].x);
         color.a = 0xFF;
         return color;
     }
@@ -467,10 +500,10 @@ CImVector CParticleEmitter2::InterpolateColorTrack(float t) {
         b = blend * (value1.z - value0.z) + value0.z;
     }
 
-    color.b = static_cast<uint8_t>(CMath::fint_(b));
+    color.b = channel(b);
     color.a = 0xFF;
-    color.r = static_cast<uint8_t>(CMath::fint_(r));
-    color.g = static_cast<uint8_t>(CMath::fint_(g));
+    color.r = channel(r);
+    color.g = channel(g);
 
     return color;
 }
@@ -599,12 +632,51 @@ int32_t CParticleEmitter2::MoveParticle(CParticle2& particle, float deltaTime) {
     float moveY = particle.m_velocity.y * deltaTime;
     float moveZ = particle.m_velocity.z * deltaTime;
 
+    // Not in the original: SXC. A retail multi-texture particle's layers scroll (s = frac(s + v dt)).
+    if (this->m_sxcRetail.multi) {
+        for (uint32_t layer = 0; layer < 2; layer++) {
+            for (uint32_t axis = 0; axis < 2; axis++) {
+                const float s = particle.m_sxcTexPos[layer][axis] + particle.m_sxcTexVel[layer][axis] * deltaTime;
+                particle.m_sxcTexPos[layer][axis] = s - std::floor(s);
+            }
+        }
+    }
+
+    // Not in the original: SXC. A retail emitter's sideways gravity: the track's magnitude along its direction.
+    if (this->m_sxcRetail.gravityVector) {
+        const float* dir = this->m_sxcRetail.gravityDir;
+        const float g = this->m_params.m_gravity;
+        particle.m_position.x = moveX + particle.m_position.x + dir[0] * g * deltaTime * deltaTime * 0.5f;
+        particle.m_position.y = moveY + particle.m_position.y + dir[1] * g * deltaTime * deltaTime * 0.5f;
+        particle.m_position.z = moveZ + particle.m_position.z + dir[2] * g * deltaTime * deltaTime * 0.5f;
+        particle.m_velocity.x = particle.m_velocity.x + dir[0] * g * deltaTime;
+        particle.m_velocity.y = particle.m_velocity.y + dir[1] * g * deltaTime;
+        particle.m_velocity.z = particle.m_velocity.z + dir[2] * g * deltaTime;
+    } else {
     particle.m_position.x = moveX + particle.m_position.x;
     particle.m_position.y = moveY + particle.m_position.y;
     particle.m_position.z = moveZ + particle.m_position.z - this->m_params.m_gravity * deltaTime * deltaTime * 0.5f;
     particle.m_velocity.z = particle.m_velocity.z - this->m_params.m_gravity * deltaTime;
+    }
 
-    if (0.0f != this->m_drag) {
+    // Not in the original: SXC. The particle editor's air wind and current: the drag pulls towards the air's (plus the
+    // water's) velocity, not towards rest.
+    const CParticleEmitter2::SxcOverride& sxc = this->m_sxcOverride;
+
+    if (sxc.airWind || sxc.current) {
+        const float own = this->m_drag > 0.0f ? this->m_drag : 1.0f;
+        const float rate = sxc.airWind ? (sxc.airDrag > 0.0f ? sxc.airDrag : own) : (sxc.currentDrag > 0.0f ? sxc.currentDrag : own);
+        const float drag = std::min(1.0f, deltaTime * rate);
+        float target[3] = { 0.0f, 0.0f, 0.0f };
+
+        for (int k = 0; k < 3; k++) {
+            target[k] = (sxc.airWind ? sxc.air[k] : 0.0f) + (sxc.current ? sxc.water[k] : 0.0f);
+        }
+
+        particle.m_velocity.x = particle.m_velocity.x + (target[0] - particle.m_velocity.x) * drag;
+        particle.m_velocity.y = particle.m_velocity.y + (target[1] - particle.m_velocity.y) * drag;
+        particle.m_velocity.z = particle.m_velocity.z + (target[2] - particle.m_velocity.z) * drag;
+    } else if (0.0f != this->m_drag) {
         float drag = deltaTime * this->m_drag;
 
         if (drag > 1.0f) {
@@ -685,7 +757,9 @@ void CParticleEmitter2::InterpolateAllTracks(const CParticle2& particle, CImVect
     CRndSeed seed(particle.m_randomSeed);
 
     *color = this->InterpolateColorTrack(t);
-    color->a = static_cast<uint8_t>(CMath::fint_(PartTrackSample(*this->m_params.m_alphaTrack, t) * this->m_alphaScale * 255.0f));
+    // SXC: times a retail emitter's EXP2 alphaMult (1 otherwise), clamped to the byte.
+    const float alpha = PartTrackSample(*this->m_params.m_alphaTrack, t) * this->m_alphaScale * this->m_sxcAlphaMult * 255.0f;
+    color->a = static_cast<uint8_t>(CMath::fint_(alpha < 0.0f ? 0.0f : (alpha > 255.0f ? 255.0f : alpha)));
     *scale = PartTrackSample(*this->m_params.m_scaleTrack, t);
 
     *headCell = 0;
@@ -786,7 +860,11 @@ void CParticleEmitter2::FillOutParticleVertex(void* buffer, EGxVertexBufferForma
     // SXC: only where the format has a normal. A lit emitter with a second texture (FlashWOW's two layers) takes
     // PCT2, which has none: the normal's offset there is -1, and the first vertex wrote 4 GB past the buffer
     // (Seyri, 2026-11-18, the Zuldazar swamp trees). Lit two-layer particles go without the normal.
-    if ((this->m_params.m_materialFlags & 0x1) && format != GxVBF_PCT2) {
+    // SXC: a retail emitter our particle shader draws (PNCT2): the normal carries the third texture's coordinates and the
+    // alpha cutoff, texcoord1 the second texture's (AddVertex).
+    vertex->m_sxcLayers = format == GxVBF_PNCT2 && this->m_sxcRetail.shader;
+
+    if (vertex->m_sxcLayers || ((this->m_params.m_materialFlags & 0x1) && format != GxVBF_PCT2)) {
         vertex->m_normalStride = stride;
         vertex->m_normal = static_cast<uint8_t*>(buffer) + GxVertexAttribOffset(format, GxVA_Normal);
     } else {
@@ -800,7 +878,7 @@ void CParticleEmitter2::FillOutParticleVertex(void* buffer, EGxVertexBufferForma
     vertex->m_texCoordStride = stride;
     vertex->m_texCoord = static_cast<uint8_t*>(buffer) + GxVertexAttribOffset(format, GxVA_TexCoord0);
 
-    if (format == GxVBF_PCT2) {   // FlashWOW: a two-layer emitter
+    if (format == GxVBF_PCT2 || vertex->m_sxcLayers) {   // FlashWOW: a two-layer emitter; SXC: ours
         vertex->m_texCoord1 = static_cast<uint8_t*>(buffer) + GxVertexAttribOffset(format, GxVA_TexCoord1);
         vertex->m_texCoord1Stride = stride;
     }
@@ -812,6 +890,14 @@ void CParticleEmitter2::SetTexture2(CTexture* texture) {
     }
 
     this->m_texture2 = texture ? reinterpret_cast<CTexture*>(HandleDuplicate(reinterpret_cast<HOBJECT>(texture))) : nullptr;
+}
+
+void CParticleEmitter2::SetTexture3(CTexture* texture) {
+    if (this->m_texture3) {
+        HandleClose(reinterpret_cast<HOBJECT>(this->m_texture3));
+    }
+
+    this->m_texture3 = texture ? reinterpret_cast<CTexture*>(HandleDuplicate(reinterpret_cast<HOBJECT>(texture))) : nullptr;
 }
 
 // VERIFY: 5ce9bae8 manual
@@ -931,8 +1017,9 @@ int32_t CParticleEmitter2::RenderParticle(CParticle2_Model& particle, const C44M
 
     float t = particle.m_age / life;
     CImVector color = this->InterpolateColorTrack(t);
-    float alpha = PartTrackSample(*this->m_params.m_alphaTrack, t) * this->m_alphaScale * 255.0f;
-    uint8_t alphaByte = static_cast<uint8_t>(CMath::fint_(alpha));
+    // SXC: times a retail emitter's EXP2 alphaMult (1 otherwise), clamped to the byte.
+    float alpha = PartTrackSample(*this->m_params.m_alphaTrack, t) * this->m_alphaScale * this->m_sxcAlphaMult * 255.0f;
+    uint8_t alphaByte = static_cast<uint8_t>(CMath::fint_(alpha < 0.0f ? 0.0f : (alpha > 255.0f ? 255.0f : alpha)));
     C2Vector scale = PartTrackSample(*this->m_params.m_scaleTrack, t);
 
     float twinkleScale = CParticleEmitter2::s_rndTable[twinkle] * this->m_twinkleScaleSpan + this->m_twinkleScaleBase;
@@ -1509,6 +1596,7 @@ uint32_t CParticleEmitter2::GetNumPrimitives() {
 // OFFSET: [0x0097BCC0, 0x0097D890]
 CParticleEmitter2::~CParticleEmitter2() {
     this->SetTexture2(nullptr);
+    this->SetTexture3(nullptr);   // SXC
 
     if (this->m_texture) {
         HandleClose(reinterpret_cast<HOBJECT>(this->m_texture));
@@ -1587,6 +1675,44 @@ int32_t CParticleEmitter2::BuildVertex(const CParticle2& particle, ParticleVerte
         this->InterpolateAllTracksSimple(particle, &color, &scale, &headCell, &tailCell);
     } else {
         this->InterpolateAllTracks(particle, &color, &scale, &headCell, &tailCell);
+    }
+
+    // Not in the original: SXC. The particle editor's size, colour and opacity on the lifetime tracks (kb: particle-editor).
+    {
+        const SxcOverride& o = this->m_sxcOverride;
+
+        if (o.size != 1.0f) {
+            scale.x *= o.size;
+            scale.y *= o.size;
+        }
+
+        if (o.colour[0] != 1.0f || o.colour[1] != 1.0f || o.colour[2] != 1.0f || o.opacity != 1.0f) {
+            const auto times = [](uint8_t channel, float k) {
+                const float v = channel * k;
+                return static_cast<uint8_t>(v <= 0.0f ? 0.0f : (v >= 255.0f ? 255.0f : v + 0.5f));
+            };
+            color.r = times(color.r, o.colour[0]);
+            color.g = times(color.g, o.colour[1]);
+            color.b = times(color.b, o.colour[2]);
+            color.a = times(color.a, o.opacity);
+        }
+    }
+
+    // Not in the original: SXC. A retail emitter our particle shader draws: its layers' offsets and the alpha cutoff (EXP2,
+    // by the particle's life as the alpha track) for AddVertex.
+    s_sxcParticle = nullptr;
+    s_sxcRetail = nullptr;
+
+    if (this->m_sxcRetail.shader) {
+        s_sxcParticle = &particle;
+        s_sxcRetail = &this->m_sxcRetail;
+        s_sxcCutoff = 0.0f;
+
+        if (this->m_sxcAlphaCutoff && this->m_sxcAlphaCutoff->m_times.m_count) {
+            float life = particle.m_lifeSeed.m_value * this->m_params.m_lifeVariation * 0.000030518509f + this->m_params.m_life;
+            life = life <= 0.001f ? 0.001f : life;
+            s_sxcCutoff = PartTrackSample(*this->m_sxcAlphaCutoff, particle.m_age / life);
+        }
     }
 
     // Not in the original: FlashWOW. Blend add (Retail's mode 7: one, one minus source alpha) adds the color whole:
@@ -1924,6 +2050,18 @@ void CParticleEmitter2::EmitParticle(float time, const C44Matrix& transform) {
         this->CreateParticle(this->m_particleModels[index], time, transform);
     } else {
         this->CreateParticle(this->m_particles[index], time, transform);
+
+        // Not in the original: SXC. A retail multi-texture particle's second and third textures start at a random offset
+        // and scroll at mid + range x a random -1..1 (WebWowViewerCpp's CreateParticle); zero for the others.
+        CParticle2& particle = this->m_particles[index];
+
+        for (uint32_t layer = 0; layer < 2; layer++) {
+            const bool multi = this->m_sxcRetail.multi;
+            particle.m_sxcTexPos[layer][0] = multi ? CRandom::ufloat_(this->m_random) : 0.0f;
+            particle.m_sxcTexPos[layer][1] = multi ? CRandom::ufloat_(this->m_random) : 0.0f;
+            particle.m_sxcTexVel[layer][0] = multi ? this->m_sxcRetail.scrollMid[layer][0] + this->m_sxcRetail.scrollRange[layer][0] * CRandom::sfloat_(this->m_random) : 0.0f;
+            particle.m_sxcTexVel[layer][1] = multi ? this->m_sxcRetail.scrollMid[layer][1] + this->m_sxcRetail.scrollRange[layer][1] * CRandom::sfloat_(this->m_random) : 0.0f;
+        }
     }
 }
 
@@ -1947,6 +2085,7 @@ void CParticleEmitter2::EmitNewParticles(float deltaTime, const C44Matrix& trans
 
     if ((this->m_flags & 0x40) && (this->m_flags & 0x2)) {
         int32_t burst = static_cast<int32_t>(rate);
+        burst = burst < 0 ? 0 : burst;   // SXC: a negative rate emptied the free list (below)
 
         while (this->m_freeList.Count() && burst--) {
             this->EmitParticle(0.0f, transform);
@@ -1967,6 +2106,7 @@ void CParticleEmitter2::EmitNewParticles(float deltaTime, const C44Matrix& trans
         C3Vector position(xform.d0, xform.d1, xform.d2);
         C3Vector delta(position.x - this->m_parentPosition.x, position.y - this->m_parentPosition.y, position.z - this->m_parentPosition.z);
         int32_t count = static_cast<int32_t>(this->m_emitAccumulator + 0.5f);
+        count = count < 0 ? 0 : count;   // SXC: see below
 
         if (this->m_freeList.Count()) {
             while (count--) {
@@ -1989,6 +2129,10 @@ void CParticleEmitter2::EmitNewParticles(float deltaTime, const C44Matrix& trans
         xform.d2 = position.z;
     } else {
         int32_t count = static_cast<int32_t>(this->m_emitAccumulator + 0.5f);
+        // SXC: a negative count (a rate variation past the rate makes the rate, and the accumulator, go below zero: 8dru_
+        // fallingleaves_b01's 1 +- 20 a second) ran `while (count--)` until the free list was empty, every particle at once
+        // - a wall of leaves (Seyri 2026-11-30). None then, as retail (WebWowViewerCpp emits while the sum is above 1).
+        count = count < 0 ? 0 : count;
 
         if (this->m_freeList.Count()) {
             while (count--) {
@@ -2405,7 +2549,9 @@ void CParticleEmitter2::RenderParticles(const C44Matrix* frameOfReference, void*
         count = this->m_liveList.Count();
     }
 
-    EGxVertexBufferFormat format = this->m_texture2 ? GxVBF_PCT2 : (this->m_params.m_materialFlags & 0x1) ? GxVBF_PNCT : GxVBF_PCT;
+    // SXC: a retail emitter our particle shader draws takes PNCT2 (its layers' coordinates and the cutoff; AddVertex).
+    EGxVertexBufferFormat format = this->m_sxcRetail.shader ? GxVBF_PNCT2
+                                   : this->m_texture2 ? GxVBF_PCT2 : (this->m_params.m_materialFlags & 0x1) ? GxVBF_PNCT : GxVBF_PCT;
 
     if (!buffer) {
         buf = g_theGxDevicePtr->BufStream(GxPoolTarget_Vertex, GxVertexSize(format), count * this->m_vertsPerParticle);
@@ -2510,6 +2656,86 @@ void CParticleEmitter2::Update(float deltaTime, const C44Matrix& transform, cons
 
     this->m_parentPosition = C3Vector(this->m_xform.d0, this->m_xform.d1, this->m_xform.d2);
     this->UpdateXform(transform, viewPos, frameOfReference);
+
+    // Not in the original: SXC. A retail emitter's dynamic wind (flag 0x80000000: retail's wind callback instead of the
+    // static windVector): our wind where the emitter stands (SXC::Grass::WindAt; Model/ParticleWind), as the drift the
+    // stock MoveParticle adds, turned into the space the particles live in. The particle editor's dynamic wind
+    // (m_sxcOverride.wind) does the same for any emitter, x its own scale.
+    //
+    // The particles' space: the emitter's own with flag 0x200 (the model's 0x10: they move with it, rendered through
+    // m_xform), else its frame of reference's (m_xform is transform x inverse(frameOfReference)), else the world's. A world
+    // vector into it by the inverse's 3x3 - which carries 1 / the emitter's scale too, as the particles' units do. (Until
+    // 2026-12-02 the wind was turned into the emitter's space exactly where the particles *didn't* live in it: reversed or
+    // sideways on emitters whose bone is turned, such as the falling leaves.)
+    const auto toParticles = [&](const C3Vector& v) {
+        if (!(this->m_flags & 0x200) && !frameOfReference) {
+            return v;
+        }
+
+        const C44Matrix inverse = (this->m_flags & 0x200) ? this->m_xform.AffineInverse() : frameOfReference->AffineInverse();
+        return C3Vector(v.x * inverse.a0 + v.y * inverse.b0 + v.z * inverse.c0, v.x * inverse.a1 + v.y * inverse.b1 + v.z * inverse.c1,
+                        v.x * inverse.a2 + v.y * inverse.b2 + v.z * inverse.c2);
+    };
+
+    // The particle editor's gravity, given in the world's axes (down is down whatever the bone does): into the particles'
+    // space, as the sideways-gravity direction MoveParticle reads (its length carries the space's scale).
+    if (this->m_sxcOverride.worldGravity) {
+        const C3Vector g = toParticles(C3Vector(this->m_sxcOverride.worldGravityDir[0], this->m_sxcOverride.worldGravityDir[1], this->m_sxcOverride.worldGravityDir[2]));
+        this->m_sxcRetail.gravityVector = true;
+        this->m_sxcRetail.gravityDir[0] = g.x;
+        this->m_sxcRetail.gravityDir[1] = g.y;
+        this->m_sxcRetail.gravityDir[2] = g.z;
+    }
+
+    // The editor's air wind: the wind's velocity in the particles' space, which MoveParticle's drag pulls towards; the
+    // retail-style acceleration off (it wins over both the model's flag and the editor's retail-style row).
+    if (this->m_sxcOverride.airWind) {
+        float x = 0.0f, y = 0.0f, gust = 0.0f;
+        const float speed = SXC::ParticleShader::ParticleAirWind() * this->m_sxcOverride.airScale;
+        C3Vector air(0.0f, 0.0f, 0.0f);
+
+        if (speed > 0.0f && SXC::Grass::WindAt(transform.d0, transform.d1, x, y, gust)) {
+            air = toParticles(C3Vector(x * speed * (1.0f + gust), y * speed * (1.0f + gust), 0.0f));
+        }
+
+        this->m_sxcOverride.air[0] = air.x;
+        this->m_sxcOverride.air[1] = air.y;
+        this->m_sxcOverride.air[2] = air.z;
+        this->m_windVectorX = this->m_windVectorY = this->m_windVectorZ = 0.0f;
+        this->m_windTime = 0.0f;
+    } else if ((this->m_sxcRetail.retail && (this->m_sxcRetail.flags & 0x80000000u)) || this->m_sxcOverride.wind) {
+        float x, y, gust;
+        const float scale = SXC::ParticleShader::ParticleWind();
+        C3Vector wind(0.0f, 0.0f, 0.0f);
+
+        const bool sampled = scale > 0.0f && SXC::Grass::WindAt(transform.d0, transform.d1, x, y, gust);
+
+        // What the first sample read, and again when the grid comes or goes (the grid runs while the mod sends grass motion).
+        static int s_logged = -1;
+        if (static_cast<int>(sampled) != s_logged) {
+            s_logged = static_cast<int>(sampled);
+            SXC::Log("particles: dynamic wind %s at (%.0f, %.0f): wind (%.2f, %.2f), gust %.2f, x %.1f", sampled ? "from the wind grid" : "off (no wind grid: the mod sends no grass motion here, or Model/ParticleWind is 0)",
+                     transform.d0, transform.d1, x, y, gust, scale);
+        }
+
+        if (sampled) {
+            const float own = this->m_sxcOverride.wind ? this->m_sxcOverride.windScale : 1.0f;
+            wind = toParticles(C3Vector(x * scale * own * (1.0f + gust), y * scale * own * (1.0f + gust), 0.0f));
+        }
+
+        this->m_windVectorX = wind.x;
+        this->m_windVectorY = wind.y;
+        this->m_windVectorZ = wind.z;
+        this->m_windTime = 3.4e38f;   // all its life (the static wind's windTime limits it)
+    }
+
+    // The editor's current: the river's flow (world axes, from the overrides) in the particles' space.
+    if (this->m_sxcOverride.current) {
+        const C3Vector water = toParticles(C3Vector(this->m_sxcOverride.flow[0], this->m_sxcOverride.flow[1], this->m_sxcOverride.flow[2]));
+        this->m_sxcOverride.water[0] = water.x;
+        this->m_sxcOverride.water[1] = water.y;
+        this->m_sxcOverride.water[2] = water.z;
+    }
 
     for (uint32_t i = 0; i < this->m_childEmitterCount; i++) {
         this->m_childEmitters[i]->UpdateXform(transform, viewPos, frameOfReference);
@@ -2664,6 +2890,12 @@ CParticleEmitter2::CParticleEmitter2(const CParticleEmitter2& source, int32_t co
 
     this->m_texture = reinterpret_cast<CTexture*>(HandleDuplicate(reinterpret_cast<HOBJECT>(source.m_texture)));
     this->SetTexture2(source.m_texture2);
+    // SXC: a retail emitter's own data and EXP2 (a clone lost them before 2026-11-30).
+    this->SetTexture3(source.m_texture3);
+    this->m_sxcRetail = source.m_sxcRetail;
+    this->m_sxcColorMult = source.m_sxcColorMult;
+    this->m_sxcAlphaMult = source.m_sxcAlphaMult;
+    this->m_sxcAlphaCutoff = source.m_sxcAlphaCutoff;
     this->m_flags &= ~0x80;
 
     if (!copyParticles || (!source.m_freeList.m_count && !source.m_liveList.m_count)) {

@@ -34,6 +34,16 @@ static CM2Cache s_cache;
 // STATIC: 0x00DCE690
 static float s_randomTable[128];
 
+// Not in the original: SXC. Every shared model in the cache's hash (kb: physics-editor - an edit rebuilds the physics of
+// the models it names). Main thread, outside the scene's animation.
+void M2ForEachShared(void (*fn)(CM2Shared* shared, void* user), void* user) {
+    for (uint32_t i = 0; i < sizeof(s_cache.m_shared) / sizeof(s_cache.m_shared[0]); i++) {
+        for (CM2Shared* shared = s_cache.m_shared[i]; shared; shared = shared->m_next) {
+            fn(shared, user);
+        }
+    }
+}
+
 // VERIFY: d79458b6 auto
 // OFFSET: 0x0081BF50
 void CM2Cache::ClearSharedHash() {

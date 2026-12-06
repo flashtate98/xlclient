@@ -33,6 +33,8 @@
 #include "SXC/Profiler/Profiler.h"  // SXC: the animation's stages
 #include "Engine/Source/Model2/M2AnimatePool.h"  // SXC: the bones over more threads
 #include "SXC/Lights/Lights.h"  // SXC: the world's lights only on the world's scene
+#include "SXC/ModelShader/ModelShader.h"  // SXC: our model shader keeps a batch's shadow
+#include "SXC/Physics/PhysicsWorld.h"  // SXC: the floors under simulated bodies (kb: item-physics)
 
 // SXC: the mesh IntersectHitTestTriangles is testing, for its out-of-range check and report: set by
 // HitTestGeometry (a skin section) and HitTestCollision (the collision mesh, section -1).
@@ -341,6 +343,11 @@ uint32_t CM2Scene::SphereTestModels(const C3Vector& start, const C3Vector& dir, 
         model->m_hitTestPrev = nullptr;
 
         if (!(model->m_fFlags & 1) || model->m_frameStamp == 0xFFFFFFFF) {
+            continue;
+        }
+
+        // SXC: a simulated body's floor ray leaves out its own model's collision mesh (a frozen copy of its rest pose).
+        if (model == SXC::PhysicsWorld::IgnoredModel()) {
             continue;
         }
 
@@ -697,7 +704,7 @@ M2HitRec* CM2Scene::HitTestGeometry(const CM2Model* model, uint32_t pass, const 
             alpha *= model->m_colors[batch->m_colorIndex].m_alphaTrack.m_currentValue;
         }
 
-        if (batch->m_textureCount) {
+        if (model->m_shared->SxcAlphaTakesWeight(batch)) {  // SXC: not a retail batch's per-texture weights (flag 0x40)
             alpha *= model->m_textureWeights[data->m_textureWeightCombos[batch->m_textureWeightComboIndex]].m_currentValue;
         }
 
@@ -1572,14 +1579,22 @@ void __stdcall CM2Scene::ComputeElementShaders(M2Element* element) {
 #if defined(WOWDECOMP_RETAIL_MODELS)
     // Not in the original: Cataclysm's shaders (repacked, Tools/VulkanShaders bls/cata.py) have no
     // permutation for 3.3.5's shadow constants, so their vertex permutations write no shadow coordinates;
-    // a shadowed pixel permutation would read them, and the draw is refused. Such a batch gets no shadow.
-    if (shadow && Retail::IsRetailPacked(element->m_batch->m_shader)) {
+    // a shadowed pixel permutation would read them, and the draw is refused. Such a batch gets no shadow
+    // (packed or not: a retail model's non-packed batches decode to Cata's Diffuse_T1_T1 and Diffuse_Env_T1 too).
+    // A batch our model shader draws (SXC::ModelShader; kb: model-uber-shader) keeps its shadow: our pair reads the stock
+    // shadow constants itself. TODO: retail shadows every model batch but material flag 0x100.
+    if (shadow && (Retail::IsRetailPacked(element->m_batch->m_shader) || element->m_model->m_shared->m_sxcRetail)) {
         const char* vertex;
         const char* pixel;
         bool cataFiles = false;
-        M2RetailBatchShaders(element->m_batch, &vertex, &pixel, nullptr, 0, &cataFiles);
+        M2RetailShaders(element->m_batch, &vertex, &pixel, &cataFiles);
+        SXC::ModelShader::Batch ours;
+        const char* ownVertex = nullptr;
+        const char* ownPixel = nullptr;
+        const bool oursDraws = element->m_model->m_shared->m_sxcRetail && SXC::ModelShader::OurShader() &&
+                               M2RetailOwnShaders(element->m_batch, &ownVertex, &ownPixel) && SXC::ModelShader::Decode(ownVertex, ownPixel, ours);
 
-        if (cataFiles) {
+        if (cataFiles && !oursDraws) {
             shadow = 0;
         }
     }
@@ -1809,6 +1824,11 @@ int32_t CM2Scene::Animate(const C3Vector& cameraPos) {
         CM2Scene::s_optFlags = optFlags;
     }
 
+    // SXC: the world's triangles around the simulated models, gathered here on the main thread before the bone update splits
+    // over two - and before the new view, in case a query reaches the hit test, whose sphere test takes the ray into the
+    // scene's view and the models' bounds from their m_matrixF4, which hold the view of their last animate.
+    SXC::PhysicsWorld::GatherWorld(this);
+
     CGxMatrixStack& viewStack = g_theGxDevicePtr->m_xforms[GxXform_View];
     this->m_view = viewStack.m_mtx[viewStack.m_level];
     C3Vector move(-cameraPos.x, -cameraPos.y, -cameraPos.z);
@@ -1997,7 +2017,7 @@ int32_t CM2Scene::Animate(const C3Vector& cameraPos) {
                 alpha *= model->m_colors[batch->m_colorIndex].m_alphaTrack.m_currentValue;
             }
 
-            if (batch->m_textureCount) {
+            if (model->m_shared->SxcAlphaTakesWeight(batch)) {  // SXC: not a retail batch's per-texture weights (flag 0x40)
                 alpha *= model->m_textureWeights[data->m_textureWeightCombos[batch->m_textureWeightComboIndex]].m_currentValue;
             }
 

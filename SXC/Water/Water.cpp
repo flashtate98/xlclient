@@ -5,6 +5,7 @@
 // constants, then ours.
 #include "SXC/Water/Water.h"
 #include "SXC/Water/Medium.h"
+#include "SXC/Water/Portals.h"
 #include "SXC/Water/Ride.h"
 #include "SXC/Water/Ripples.h"
 #include "SXC/Water/Flow.h"
@@ -345,6 +346,17 @@ namespace SXC::Water {
         SXC::Water::FillRipples(waves, cameraPos, true);   // the frame's stamps: the device steps the field with this call
         waves.prepareOnly = true;
         s_capture(waves, nullptr);
+    }
+
+    bool FreshScene(const C3Vector& cameraPos) {
+        if (!Active() || !s_capture || !Shaders()) {
+            return false;
+        }
+
+        SXC::Water::Waves waves;
+        FillWaves(waves, cameraPos);
+        waves.fresh = true;
+        return s_capture(waves, nullptr);
     }
 
     bool DrawOurs(Liquid::CInstance* instance, const C3Vector& cameraPos, Reason& why);
@@ -775,6 +787,9 @@ namespace SXC::Water {
         std::memcpy(waves.queryLook, &packed[16], sizeof waves.queryLook);
         SXC::Water::RideAsk(waves);
         SXC::Water::FillRipples(waves, cameraPos, false);
+        SXC::Water::Portals::Fill(waves);   // the viewer's exterior portals: no world water inside a dry hull
+        static_assert(sizeof waves.lightTable / sizeof waves.lightTable[0] == SXC::Water::kLightDepths, "the light per surface's samples");
+        SXC::Water::MediumLightTable(s_typeHere, waves.lightInfo, waves.lightTable);   // the light per surface, by depth
 
         return sea;
     }
@@ -892,6 +907,10 @@ namespace SXC::Water {
         ImGui::TextDisabled("  stock by material: 0: %u  1: %u  2: %u  3: %u  4+: %u", c.stockMaterials[0], c.stockMaterials[1], c.stockMaterials[2],
                             c.stockMaterials[3], c.stockMaterials[4] + c.stockMaterials[5] + c.stockMaterials[6] + c.stockMaterials[7]);
         ImGui::Checkbox("Hide everything not drawn by us (test)", &s_hideStock);
+
+        if (ImGui::CollapsingHeader("Dry interiors")) {
+            SXC::Water::Portals::DrawPanel();
+        }
 
         if (ImGui::Button("Rebuild waves")) {
             s_rebuildWaves = true;

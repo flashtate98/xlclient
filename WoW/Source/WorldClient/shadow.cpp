@@ -25,6 +25,7 @@
 #include "Engine/Source/Tempest/C44Matrix.h"
 #include "Engine/Source/Tempest/C33Matrix.h"
 #include "SXC/Cover/Cover.h"
+#include "SXC/ModelShader/ProjectedShader.h"  // SXC: our projected-texture shader
 #include <vector>
 #include "Engine/Source/ShaderEffect/Types.h"
 
@@ -570,8 +571,12 @@ void ProjectTex2dDrawShaderEffect(const CAaBox& box, const CImVector& color, uin
     }
 
     CGxAppRenderState* states = g_theGxDevicePtr->m_appRenderStates.m_data;
+    SXC::ProjectedShader::Batch sxcProjected;
 
-    if (states[GxRs_BlendingMode].m_value.m_data.i[0] == GxBlend_Mod) {
+    // SXC: our projected-texture shader keeps the batch's own second texture (retail's proj_* programs fade by the height
+    // themselves); the falloff here took its place under Mod, and its fade was lost otherwise.
+    if (SXC::ProjectedShader::Drawing(sxcProjected)) {
+    } else if (states[GxRs_BlendingMode].m_value.m_data.i[0] == GxBlend_Mod) {
         g_theGxDevicePtr->RsSet(GxRs_Texture1, TextureGetGxTex(s_shadowModTexture, 1, nullptr));
     } else if (!states[GxRs_Texture1].m_value.m_data.i[0]) {
         g_theGxDevicePtr->RsSet(GxRs_Texture1, TextureGetGxTex(s_shadowAddTexture, 1, nullptr));

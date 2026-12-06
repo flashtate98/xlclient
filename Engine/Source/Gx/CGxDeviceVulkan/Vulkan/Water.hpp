@@ -36,6 +36,10 @@ namespace gxvk::vk::water
         bool  mirror  = false;    ///< the mirror (Vulkan/View.cpp) is drawn at this plane (world z) this frame,
         float mirrorZ = 0.0f;
         float mirrorFade = 1.0f;  ///< this much of it (fading in while the water is far off)
+        /// The water and the liquid windows (SXC/Water/Portals.h): (1 inside a dry hull with liquid windows, 0, bit 0
+        /// an Underwater Map + bit 1 the handling on, 0) and the hull's box (world to a unit cube, rows).
+        float portalInfo[4] = {};
+        float hullBox[3][4] = {};
     };
 
     /// The look grid (SXC/Water/Surface.h): per terrain chunk around the player an index into a palette of
@@ -79,6 +83,8 @@ namespace gxvk::vk::water
         float           sunColour[3] = { 1.0f, 1.0f, 1.0f };   ///< the sun's direct light (the models' caustics)
         float           underGlow[4] = {};   ///< the underwater medium's glow (rgb), w 1 while it draws: the deep the surface mirrors from below
         int             causticDebug = 0;     ///< the terrain's caustics debug view (0 off)
+        float           lightInfo[4] = {};    ///< the light per surface (SXC/Water/Medium.h): 1 on, the deepest depth, the samples, 0
+        float           lightTable[24][4] = {};   ///< the light at each depth (r, g, b, 0)
     };
 
     /// The shore field as the terrain reads it (Vulkan/Cover.cpp binds it to set 2: the swash on the
@@ -105,6 +111,8 @@ namespace gxvk::vk::water
         float       sunColour[4] = {}; ///< the sun's direct light (rgb), 0
         /// The short waves' slopes (cascade 2 alone, a 2D view; GENERAL): the caustics follow them.
         VkImageView ripples = VK_NULL_HANDLE;
+        float       lightInfo[4] = {};        ///< the light per surface: 1 on, the deepest depth, the samples, 0
+        float       lightTable[24][4] = {};   ///< the light at each depth (r, g, b, 0)
     };
 
     ShoreShared Shore();
@@ -141,6 +149,7 @@ namespace gxvk::vk::water
         float      rippleStrength = 1.0f;  ///< x the field's slopes on the water
         float      rippleDistance = 45.0f; ///< yd from the camera the ripples show (fading over the last 30%)
         bool       prepareOnly = false;   ///< the frame's water work without the scene copy (no water drawn yet)
+        bool       fresh = false;         ///< copy again even if the frame has its copy (the liquid windows: after all water)
     };
 
     /// The copy, once per frame (later calls the same frame answer as the first). False: nothing to copy

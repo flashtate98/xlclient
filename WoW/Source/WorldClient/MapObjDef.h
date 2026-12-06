@@ -94,6 +94,7 @@ class CMapObjDef : public CMapBaseObj, public TSHashObject<CMapObjDef, HASHKEY_N
     bool IsAllDrawable();
     bool IsAllLoaded();
     int32_t GetGroundType(uint32_t groupNum, uint16_t faceIndex);
+    bool SxcQueryGroundType(uint32_t groupNum, const C3Vector& position, int32_t* groundType);
     void RenderWithCallback(TSGrowableArray<uint32_t>* groups);
     void CullMapObjDefGroupFromExterior(CMapObjDefGroup* mapObjDefGroup, CRect* rect, uint32_t skipOcclusion);
     void SetSequence(uint32_t sequence, int32_t a3, uint16_t doodadSet);

@@ -95,6 +95,32 @@ float LightShadow(Light l, vec3 p, vec3 n, float d)
     return lit * 0.25;
 }
 
+// How much of a light reaches distance `d` (`d2` its square), before the surface's angle, the cone and shadow. Ours
+// (a falloff power >= 0): WXL's ~1 yd source, 1 / (0.7 s + 0.03 s^2) on s = sqrt(d^2 + 1), windowed to 0 at the
+// radius. Retail's (a WMO's MNLD lights; the falloff -(1 + start / radius)): full to the attenuation start, then a
+// smooth fade to nothing at the radius, no source curve (fires lit the doodads around them too weakly with ours,
+// Seyri 2026-11-26). Water.frag and FogLights.comp keep copies.
+float LightsFalloff(Light l, float d, float d2)
+{
+    float t = clamp(d * l.posInvRadius.w, 0.0, 1.0);
+
+    if (l.colorFalloff.w < 0.0)
+    {
+        float start = min(-l.colorFalloff.w - 1.0, 0.999);
+        return 1.0 - smoothstep(start, 1.0, t);
+    }
+
+    float window = (1.0 - t * t) * (1.0 - t * t);
+
+    if (window <= 0.0)
+    {
+        return 0.0;
+    }
+
+    float s = sqrt(d2 + 1.0);
+    return pow(window, max(l.colorFalloff.w, 0.01)) / ((0.7 + 0.03 * s) * s);
+}
+
 // The first entry of a world point's cell (clamped to the grid: a light past its radius adds nothing).
 int LightCellFirst(vec2 xy)
 {
@@ -146,20 +172,17 @@ vec3 LightsAt(vec3 p, vec3 n, out int count)
         vec3 toLight = l.posInvRadius.xyz - p;
         float d2 = dot(toLight, toLight);
         float d = sqrt(d2);
-        float t = clamp(d * l.posInvRadius.w, 0.0, 1.0);
-        float window = (1.0 - t * t) * (1.0 - t * t);
+        float window = LightsFalloff(l, d, d2);
 
         if (window <= 0.0)
         {
             continue;
         }
 
-        window = pow(window, max(l.colorFalloff.w, 0.01));
         vec3 dir = toLight * inversesqrt(max(d2, 1e-8));
         float lambert = clamp((dot(n, dir) + 0.5) * (1.0 / 1.5), 0.0, 1.0);
         float spot = clamp((dot(-dir, l.spotDirCos.xyz) - l.spotDirCos.w) * l.extra.x, 0.0, 1.0);
-        float s = sqrt(d2 + 1.0);
-        float strength = window * lambert * spot / ((0.7 + 0.03 * s) * s);
+        float strength = window * lambert * spot;
 
         if (shadowed && strength > 0.0)
         {
@@ -391,6 +414,11 @@ layout(std140, set = 3, binding = 4) uniform LightShore {
     vec4 sunColour;   // the sun's direct light (the day's diffuse)
     vec4 wave;
     vec4 camera;
+    // The light per surface (SXC/Water/Medium.h's MediumLightTable): (1 on, the deepest depth (yd), the samples, 0)
+    // and the light at depths spaced as (i / (n - 1))^2 of the deepest (rgb); w of the first two: 1 and the surface of
+    // the water the camera is under (world z), for surfaces past the shore field.
+    vec4 depthInfo;
+    vec4 depthLight[24];
 } lightShore;
 layout(set = 3, binding = 5) uniform sampler2D lightShoreField;
 layout(set = 3, binding = 6) uniform sampler2D lightShoreCells;
@@ -401,6 +429,63 @@ float LightsCaustics(vec3 world, float pixel)
 {
     CausticInput c = CausticInput(lightShore.grid, lightShore.caustic, lightShore.sun, lightShore.wave, lightShore.camera);
     return CausticsAt(c, lightShoreField, lightShoreCells, lightShoreWaves, lightShoreRipples, world, pixel);
+}
+
+// The light per surface (kb: underwater, Next 4 step 2): how much of the stock light (the sun and the ambient, as
+// the air's light set gives them) reaches a world point under the terrain water's surface, by its depth there (the
+// shore field's surface, as the caustics read it): the medium's curve where the player is (LightFromAbove x the
+// light's tint, no lower than DarkFloor). Past the field, the depth below the surface of the water the camera is
+// under (one sea, one level), blended in at the field's edge. 1 above the water, for indoor WMO surfaces (they keep
+// the air's light: a dry hull, a cave), and while it's off (the frame lit the stock way).
+vec3 LightsAtDepth(float depth)
+{
+    if (depth <= 0.0)
+    {
+        return vec3(1.0);
+    }
+
+    float last = lightShore.depthInfo.z - 1.0;
+    float u = sqrt(clamp(depth / lightShore.depthInfo.y, 0.0, 1.0)) * last;
+    int i = int(floor(u));
+    int j = min(i + 1, int(last));
+    vec3 light = mix(lightShore.depthLight[i].rgb, lightShore.depthLight[j].rgb, u - float(i));
+    return mix(vec3(1.0), light, smoothstep(0.0, 0.5, depth));
+}
+
+vec3 LightsUnderwater(vec3 world)
+{
+    if (lightShore.depthInfo.x < 0.5 || lightSurface.x > 1.5)
+    {
+        return vec3(1.0);
+    }
+
+    vec3 far = lightShore.depthLight[0].w > 0.5 ? LightsAtDepth(lightShore.depthLight[1].w - world.z) : vec3(1.0);
+
+    if (lightShore.grid.z < 0.5 || lightShore.grid.w <= 0.0)
+    {
+        return far;
+    }
+
+    CausticInput c = CausticInput(lightShore.grid, lightShore.caustic, lightShore.sun, lightShore.wave, lightShore.camera);
+    vec2 g = CausticCell(c, world.xy);
+    vec2 inside = g - c.grid.xy;
+    vec2 edge = min(inside, vec2(256.0) - inside);
+    float weight = clamp((min(edge.x, edge.y) - 2.0) / 14.0, 0.0, 1.0);   // the field fading out at its edge
+
+    if (weight <= 0.0)
+    {
+        return far;
+    }
+
+    vec3 near = vec3(1.0);   // not under water, no water, lava and slime
+    vec4 cell = texelFetch(lightShoreCells, ivec2(floor(g)) & 255, 0);
+
+    if (textureLod(lightShoreField, g / 256.0, 0.0).x >= -1.0 && cell.z >= 0.5 && fract(cell.z) <= 0.1)
+    {
+        near = LightsAtDepth(cell.x - world.z);
+    }
+
+    return mix(far, near, weight);
 }
 
 #ifndef LIGHTS_COMPUTE // the fog's light volume (FogLights.comp): no screen-space derivatives in compute
@@ -416,6 +501,13 @@ vec4 LightsModelColor(vec4 stock, vec4 viewPos, vec4 viewNormal)
     vec3 faceted = cross(dFdx(viewPos.xyz), dFdy(viewPos.xyz));
     vec3 worldPos = LightsViewToWorld(viewPos.xyz);
     float pixel = length(fwidth(worldPos.xy));   // yd per pixel: the caustics' fine lines
+
+    // The light per surface under the water: the stock light (the sun, the ambient) for this point's depth, before
+    // our lamps join it (they shine where they are). Also with our lights off: the frame keeps the air's light set.
+    if (viewPos.w > 0.5)
+    {
+        stock.rgb *= LightsUnderwater(worldPos);
+    }
 
     if (!LightsOn() || viewPos.w < 0.5)
     {

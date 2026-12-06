@@ -1,7 +1,7 @@
 // SXC: the underwater medium (Vulkan/Medium.cpp; kb: underwater). With the camera in water, over the opaque
 // world and the water's surface: each pixel loses its colour channels by the distance the view travels
 // through the water (each channel halved every `1 / loss` yd: red goes first), goes grey towards
-// `glow.w` yd, and fades into the water's glow (`misc.y` per yd: 95% at the visibility). Pixels with
+// `glow.w` yd, and fades into the water's glow (linearly from `misc.y` to `misc.w` yd, stock's fog ramp). Pixels with
 // nothing drawn are the glow. Our lamps light the water itself (a halo round each, brighter looking toward
 // it): their light at points along the view, from the fog's light volume (FogLights.comp), scattered
 // towards the camera and lost on the way like the rest. The waterline: with the camera at the surface, only
@@ -28,15 +28,21 @@ layout(std140, set = 0, binding = 0) uniform MediumParams
     vec4 depth;        // the viewport's min and max depth, 0, 0
     vec4 loss;         // rgb: per yd, log2 of each channel's loss (0: none); w 0
     vec4 glow;         // rgb: the water's glow; w: yd until grey (0: never)
-    vec4 misc;         // x: the debug view (1 the fade, 2 the distance, 3 the lamps alone, 4 the waterline), y: the fade per yd, zw 0
+    vec4 misc;         // x: the debug view (1 the fade, 2 the distance, 3 the lamps alone, 4 the waterline), y: where the fade
+                       // starts (yd, may be negative), z: the far clip (yd: where a view with nothing drawn ends), w: where it
+                       // ends, all glow (0 off)
     vec4 halo;         // our lamps in the water: x per yd scattered (0 off), y the light volume's near, z its reach (yd),
                        // w 1 = the volume filled this frame
     vec4 line;         // the waterline: x the moving surface at the camera relative to it (yd), y z its slopes (dz/dx, dz/dy),
                        // w 1 = on (else every pixel is under)
-    vec4 lens;         // x seconds, y how wet the lens is (1 just surfaced), zw 0
+    vec4 lens;         // x seconds, y how wet the lens is (1 just surfaced), z the fade's curve (1 stock's line), w the
+                       // lamps' light dimmed per yd on its way to the camera (exponential)
     vec4 origin;       // the camera's world position, w 0
     vec4 move;         // x the still surface at the camera (world z), y the water's clock (s), z 1 = its movement readable (WAVES), w 0
     vec4 moveLook;     // the movement row without a look grid (WaterMove.glsl)
+    vec4 glowDepth;    // SXC: the glow by depth: x the still surface (world z), y the deepest sample (yd), z the samples
+                       // (0 off), w the lowest share of the glow
+    vec4 glowByDepth[24];   // per sample (depths (i / (n - 1))^2 x the deepest): rgb its share of the glow, w 0
 } mp;
 
 layout(set = 0, binding = 1) uniform sampler2D targetColour;
@@ -67,6 +73,13 @@ float RiseAt(vec3 world)
 }
 #endif
 
+// How far a view of `distance` yd (stock's measure: the depth straight ahead) has faded into the glow: stock's fog
+// ramp, linear from the start to the end, as ramp^curve.
+float Fade(float distance)
+{
+    return mp.misc.w > 0.0 ? pow(clamp((distance - mp.misc.y) / max(mp.misc.w - mp.misc.y, 1.0), 0.0, 1.0), max(mp.lens.z, 1.0)) : 0.0;
+}
+
 // The lamps' light scattered towards the camera along the view, out to `distance`: steps growing with the
 // distance (the volume's slices do too), each lit by the volume's froxel, dimmed by what lies between it
 // and the camera (the fade into the glow and the channels' loss).
@@ -90,7 +103,8 @@ vec3 LampsInWater(vec2 uv, float distance)
         float mid = 0.5 * (t + next);
         float slice = log(max(mid, near) / near) / log(reach / near) * float(kLightSlices);
         vec3 light = textureLod(lightVolume, vec3(uv, slice / float(kLightSlices)), 0.0).rgb;
-        vec3 kept = exp2(-mp.loss.rgb * mid) * exp(-mp.misc.y * mid);
+        // Dimmed exponentially, not by the view's ramp: clear up to its start, the halo's light added up undimmed.
+        vec3 kept = exp2(-mp.loss.rgb * mid) * exp(-mp.lens.w * mid);
         sum += light * kept * (next - t);
         t = next;
     }
@@ -103,6 +117,22 @@ vec3 Unproject(vec2 ndc, float z)
 {
     vec4 q = mp.invViewProj * vec4(ndc, z, 1.0);
     return q.xyz / q.w;
+}
+
+// The glow by depth: what a view ending at `end` (camera-relative) fades into, the glow of the water at that depth
+// (the light per surface's light there against the camera's); off: the glow.
+vec3 GlowAt(vec3 end)
+{
+    if (mp.glowDepth.z < 1.5)
+    {
+        return mp.glow.rgb;
+    }
+
+    float depth = clamp(mp.glowDepth.x - (mp.origin.z + end.z), 0.0, mp.glowDepth.y);
+    float x = sqrt(depth / max(mp.glowDepth.y, 1.0)) * (mp.glowDepth.z - 1.0);
+    int i = min(int(x), int(mp.glowDepth.z) - 2);
+    vec3 share = mix(mp.glowByDepth[i].rgb, mp.glowByDepth[i + 1].rgb, x - float(i));
+    return mp.glow.rgb * max(share, vec3(mp.glowDepth.w));
 }
 
 float LensHash(vec2 c)
@@ -185,16 +215,24 @@ void main()
         return;
     }
 
-    // The view's distance through the water; nothing drawn: very far.
+    // The view's distance through the water and where it ends (camera-relative); nothing drawn: very far, ending
+    // where the far clip cuts it.
     float d = texelFetch(targetDepth, p, 0).r;
     float distance = 1e6;
+    vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    vec3 end;
 
-    if (d < mp.depth.y * 0.99999)
+    // Only the cleared depth itself is "nothing": the depth near the far plane is squeezed so tight that a margin
+    // (0.99999 once) took the last 5-20% of the far clip's terrain for the background (all glow, a hard line).
+    if (d < mp.depth.y)
     {
         float z = (d - mp.depth.x) / max(mp.depth.y - mp.depth.x, 1e-6);
-        vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-        vec4 q = mp.invViewProj * vec4(ndc, z, 1.0);
-        distance = length(q.xyz / q.w);
+        end = Unproject(ndc, z);
+        distance = length(end);
+    }
+    else
+    {
+        end = normalize(Unproject(ndc, 1.0) - Unproject(ndc, 0.0)) * mp.misc.z;
     }
 
     // The waterline: is this pixel's point on the near plane under the surface (as the water moves it this
@@ -236,8 +274,15 @@ void main()
         colour = mix(colour, vec3(grey), smoothstep(0.0, mp.glow.w, distance));
     }
 
-    float fade = 1.0 - exp(-mp.misc.y * distance);
-    colour = mix(colour, mp.glow.rgb, fade) + LampsInWater(uv, distance);
+    // The glow by depth: the floor fades into its own depth's water, so it blends with the light per surface there,
+    // and both sides of the far clip end at one depth.
+    vec3 glow = GlowAt(end);
+
+    // By the depth straight ahead, as the stock fog measures (view z): along the view it faded earlier toward the
+    // view's edges. (The end is no further than the far clip: the terrain's far edge meets the background in one colour.)
+    vec3 ahead = normalize(Unproject(vec2(0.0), 1.0) - Unproject(vec2(0.0), 0.0));
+    float fade = distance < 1e5 ? Fade(dot(end, ahead)) : Fade(distance);
+    colour = mix(colour, glow, fade) + LampsInWater(uv, distance);
     colour = mix(dry, colour, under);
 
     if (mp.misc.x > 0.5 && mp.misc.x < 1.5)

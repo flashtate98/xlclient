@@ -20,6 +20,7 @@
 #include "SXC/Api/sxc_grass.h"
 #include "SXC/Api/sxc_profiler.h"
 #include "SXC/Api/sxc_water.h"
+#include "SXC/Api/sxc_conditions.h"
 #include "wxl/mod.h"
 
 namespace {
@@ -42,6 +43,7 @@ namespace {
         { SXC_GRASS_SERVICE, SXC_GRASS_SERVICE_VERSION },
         { SXC_PROFILER_SERVICE, SXC_PROFILER_SERVICE_VERSION },
         { SXC_WATER_SERVICE, SXC_WATER_SERVICE_VERSION },
+        { SXC_CONDITIONS_SERVICE, SXC_CONDITIONS_SERVICE_VERSION },
     };
 
     void Log(const wxl_host* host, wxl_log_level level, const std::string& line) {

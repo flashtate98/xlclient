@@ -112,10 +112,17 @@ struct SMLayer {
     /* 000C */ uint32_t m_offectId;
 };
 
+// SXC: widened to retail's MPY2 layout (16-bit flags and material id), which CMapObjGroup::CreateDataPointers uses
+// in place; a 3.3.5 MOPY (8 bits each, 0xFF no material) is copied into it. The engine's face tests read the low
+// flag byte only, as 3.3.5 did: m_flagsHigh must not meet the BSP queries' 0x100 / 0x200 ignore masks.
 struct SMOPoly {
+    static constexpr uint16_t kNoMaterial = 0xFFFF;   // collision only, not drawn (MOPY's 0xFF)
+
     /* 0000 */ uint8_t m_flags;
-    /* 0001 */ uint8_t m_materialId;
+    /* 0001 */ uint8_t m_flagsHigh;   // TODO(modern-wmos): retail's flags past 0xFF (0x100 seen in Kul Tiras and the casino raid), not used yet
+    /* 0002 */ uint16_t m_materialId;
 };
+static_assert(sizeof(SMOPoly) == 4, "SMOPoly is MPY2's layout");
 
 struct SMOPortalRef {
     /* 0000 */ uint16_t m_portalIndex;

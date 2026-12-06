@@ -12,7 +12,7 @@ class CM2Scene;
 // flickered, faded toward the range and listed per cell of a world grid around the camera; the Vulkan
 // device pulls the result at its first terrain draw and every pixel adds its cell's lights.
 namespace SXC::Lights {
-    constexpr uint32_t kMaxPool = 512;
+    constexpr uint32_t kMaxPool = 2048;   // 512 until 2026-11-27: the casino raid has ~1,500 in range
     constexpr uint32_t kMaxPerCell = 32;
     constexpr uint32_t kMaxCells = 64;
     constexpr uint32_t kNoLight = 0xFFFFFFFFu;

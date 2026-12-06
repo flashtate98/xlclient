@@ -12,6 +12,8 @@
 #include "SXC/Api/sxc_grass.h"
 #include "SXC/Api/sxc_profiler.h"
 #include "SXC/Api/sxc_water.h"
+#include "SXC/Api/sxc_conditions.h"
+#include "SXC/Conditions/Curves.h"
 
 #include <cstdio>
 #include <cstring>
@@ -524,6 +526,10 @@ extern "C" __declspec(dllexport) const void* WXL_CALL sxc_get_service(const char
 
     if (strcmp(name, SXC_WATER_SERVICE) == 0 && version == SXC_WATER_SERVICE_VERSION) {
         return SXC::Water::Api();
+    }
+
+    if (strcmp(name, SXC_CONDITIONS_SERVICE) == 0 && version == SXC_CONDITIONS_SERVICE_VERSION) {
+        return SXC::Curves::Api();
     }
 
     return nullptr;

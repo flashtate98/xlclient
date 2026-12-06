@@ -160,6 +160,8 @@ namespace SXC::Data {
         std::vector<std::vector<RowData>> undo;
         std::vector<std::vector<RowData>> redo;
         DWORD lastEdit = 0;
+        int group = 0;               // BeginGroup depth
+        bool groupStep = false;      // the group's undo step is taken
 
         Impl(Table* table, Schema&& from) : self(table), schema(std::move(from)) {
             for (size_t i = 0; i < schema.FieldCount(); i++) {
@@ -487,8 +489,11 @@ namespace SXC::Data {
         // join the current one.
         void Edited(bool step = false) {
             const DWORD now = GetTickCount();
+            // In a group: the first edit takes the step, the rest join it.
+            const bool newStep = group > 0 ? !groupStep : (step || now - lastEdit > kUndoGroupMs);
+            if (group > 0) groupStep = true;
 
-            if (step || now - lastEdit > kUndoGroupMs) {
+            if (newStep) {
                 undo.push_back(committed);
                 redo.clear();
 
@@ -775,6 +780,19 @@ namespace SXC::Data {
         impl.indexDirty = true;
         impl.generation++;
         impl.Notify(Change::Edited);
+    }
+
+    void Table::BeginGroup() {
+        if (m_impl->group++ == 0) {
+            m_impl->groupStep = false;
+        }
+    }
+
+    void Table::EndGroup() {
+        if (m_impl->group > 0 && --m_impl->group == 0) {
+            m_impl->groupStep = false;
+            m_impl->lastEdit = 0;   // the next edit is a step of its own
+        }
     }
 
     void Table::Touch() {

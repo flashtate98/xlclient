@@ -3,14 +3,20 @@
 
 #include <windows.h>
 #include <algorithm>
+#include <cstdarg>
+#include <cstdio>
 #include <string>
 #include <vector>
 #include "SXC/Data/Data.h"
 #include "SXC/Grass/Grass.h"
 #include "SXC/Log.h"
 #include "SXC/Models/Geosets.h"  // the Geosets panel
+#include "SXC/Physics/PhysicsView.h"  // the Physics panel
+#include "SXC/Particles/ParticleView.h"  // the Particles panel (the particle editor)
+#include "SXC/Web/Web.h"                // the Web panel (the web tools' server)
 #include "SXC/Profiler/Profiler.h"
 #include "SXC/Ui/RayTool.h"
+#include "SXC/Ui/SpawnTool.h"
 #include "SXC/Water/Medium.h"  // the Underwater panel
 #include "SXC/Water/Water.h"  // the Water panel
 #include "SXC/Settings/Settings.h"
@@ -53,6 +59,12 @@ namespace {
     int s_generalModule = -1;
     int s_view = kViewModule;
     int s_selected = -1;
+
+    struct Markers {
+        bool (*active)();
+        SXC::Ui::DrawFn draw;
+    };
+    std::vector<Markers> s_markers;
 
     // Overlay state.
     HWND s_hwnd;
@@ -178,6 +190,8 @@ namespace {
         SXC::Ui::AddPanel(client, "Info", DrawClientInfo);
         SXC::Ui::AddPanel(client, "Profiler", SXC::Profiler::DrawPanel);
         SXC::Ui::AddPanel(client, "Ray", SXC::RayTool::DrawPanel);
+        SXC::Ui::AddPanel(client, "Spawn", SXC::SpawnTool::DrawPanel);
+        SXC::Ui::AddPanel(client, "Web", SXC::Web::DrawPanel);
         SXC::Ui::AddQuick(client, "Frame rate", DrawClientQuick);
         const int water = SXC::Ui::AddModule("Water", "Our water (kb: water-shader): the look's live values and debug views.");
         SXC::Ui::AddPanel(water, "Look", SXC::Water::DrawPanel);
@@ -185,6 +199,8 @@ namespace {
         const int models = SXC::Ui::AddModule("Models", "Models (kb: modern-models): geosets and what the client shows of them.");
         SXC::Ui::AddPanel(models, "Geosets", SXC::Geosets::DrawPanel);
         SXC::Ui::AddPanel(models, "Batches", SXC::Geosets::DrawBatchesPanel);
+        SXC::Ui::AddPanel(models, "Physics", SXC::PhysicsView::DrawPanel);
+        SXC::Ui::AddPanel(models, "Particles", SXC::ParticleView::DrawPanel);
     }
 
     PFN_vkVoidFunction LoadVulkan(const char* name, void* user) {
@@ -272,6 +288,8 @@ namespace {
                 s_view = s_view == kViewSettings ? kViewModule : kViewSettings;
             }
 
+            ImGui::Separator();
+            SXC::Web::DrawSidebar();   // every view's web page is a click away
             ImGui::Separator();
             SettingCheckbox("Quick strip", GetOptions().showQuick);
 
@@ -577,6 +595,22 @@ namespace SXC::Ui {
         return s_visible;
     }
 
+    void ItemTooltip(const char* format, ...) {
+        if (!ImGui::BeginItemTooltip()) {
+            return;
+        }
+
+        char text[2048];
+        va_list args;
+        va_start(args, format);
+        std::vsnprintf(text, sizeof(text), format, args);
+        va_end(args);
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 35.0f);
+        ImGui::TextUnformatted(text);
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+
     bool WndProc(void* hwnd, uint32_t message, uintptr_t wparam, intptr_t lparam) {
         // A new window: the device makes one for a new format (CGxDeviceVulkan::DeviceSetFormat, some
         // graphics settings), the old one gone. ImGui's Win32 side follows it (it kept reading the old
@@ -618,8 +652,18 @@ namespace SXC::Ui {
         return false;
     }
 
+    void AddMarkers(bool (*active)(), DrawFn draw) {
+        s_markers.push_back(Markers{ active, draw });
+    }
+
     void RenderVulkan(VkCommandBuffer cmd, const VulkanTarget& target) {
-        if (!s_visible || !s_hwnd || !cmd) {
+        bool markers = false;
+
+        for (const Markers& m : s_markers) {
+            markers |= m.active();
+        }
+
+        if ((!s_visible && !markers) || !s_hwnd || !cmd) {
             return;
         }
 
@@ -644,9 +688,17 @@ namespace SXC::Ui {
         ImGui::NewFrame();
 
         ImGuiIO& io = ImGui::GetIO();
-        io.MouseDrawCursor = io.WantCaptureMouse;
+        io.MouseDrawCursor = s_visible && io.WantCaptureMouse;
 
-        DrawOverlay();
+        if (s_visible) {
+            DrawOverlay();
+        }
+
+        for (const Markers& m : s_markers) {
+            if (m.active()) {
+                m.draw(nullptr);
+            }
+        }
 
         ImGui::Render();
         ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);

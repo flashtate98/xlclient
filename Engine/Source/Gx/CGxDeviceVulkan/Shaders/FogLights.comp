@@ -87,19 +87,16 @@ vec3 LampsInFog(vec3 p, vec3 view)
         vec3 toLight = l.posInvRadius.xyz - p;
         float d2 = dot(toLight, toLight);
         float d = sqrt(d2);
-        float t = clamp(d * l.posInvRadius.w, 0.0, 1.0);
-        float window = (1.0 - t * t) * (1.0 - t * t);
+        float window = LightsFalloff(l, d, d2);   // ours or retail's (Lights.glsl)
 
         if (window <= 0.0)
         {
             continue;
         }
 
-        window = pow(window, max(l.colorFalloff.w, 0.01));
         vec3 dir = toLight * inversesqrt(max(d2, 1e-8));
         float spot = clamp((dot(-dir, l.spotDirCos.xyz) - l.spotDirCos.w) * l.extra.x, 0.0, 1.0);
-        float s = sqrt(d2 + 1.0);
-        float strength = window * spot / ((0.7 + 0.03 * s) * s);
+        float strength = window * spot;
 
         if (strength <= 0.0)
         {

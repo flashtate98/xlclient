@@ -10,9 +10,12 @@ class TerrainTypeRec {
     public:
     static const int32_t s_numColumns = 6;
     static const int32_t s_rowSize = 24;
-    static const bool s_generatedID = true;
+    // SXC: looked up by the TerrainID column, as retail's TerrainType.db2 (its ID); 3.3.5 took the row's position (the
+    // same numbers in the stock file, 0 Dirt to 11 Water), so retail's types 12-26, 129 (coin) and 131 (carpet) can be
+    // added without filler rows. The ground types WMO query faces carry (MOQG) are these.
+    static const bool s_generatedID = false;
 
-    /* 0000 */ int32_t m_terrainID;
+    /* 0000 */ int32_t m_id;   // TerrainID
     /* 0004 */ const char* m_terrainDesc;
     /* 0008 */ int32_t m_footstepSprayRun;
     /* 000C */ int32_t m_footstepSprayWalk;

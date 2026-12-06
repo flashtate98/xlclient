@@ -113,14 +113,17 @@ std::string ArchiveName(std::string path) {
 }
 
 // Chunks of retail roots and groups 3.3.5 has no use for yet, named so the log says what isn't drawn.
-// TODO(modern-wmos): MNLD/MNLR dynamic lights (our point lights), MAVG/MAVD/MAVR ambient volumes, MOLV,
-// MFED, MGI2, MDDI/MDDL, MOUV (UV animation), MOMX, MOPE, MPVD/MBVD and their group refs, MOBS, MDAL,
-// MOGX/MOQG (query faces), MOLP/MOLS/MLSS/MLSP/MLSK (light points and shadows), MOTA, MFVR, MOP2.
+// (MNLD, the dynamic lights, goes on to our point lights; MNLR, a group's references into it, isn't needed.)
+// TODO(modern-wmos): MNLR's use (which group a light lights), MOLV,
+// MFED, MGI2 (lower-detail counts, a density: nothing to use), MDDL, MOMX, MOPE, MPVD/MBVD and their group refs,
+// MOLP/MOLS/MLSS/MLSP/MLSK (light points and shadows), MOTA, MFVR, MOP2.
 const std::set<uint32_t> kRootCarried = {Tag("MVER"), Tag("MOHD"), Tag("MOTX"), Tag("MOMT"), Tag("MOGN"), Tag("MOGI"), Tag("MOSB"),
     Tag("MOSI"), Tag("MOPV"), Tag("MOPT"), Tag("MOPR"), Tag("MOVV"), Tag("MOVB"), Tag("MOLT"), Tag("MODS"), Tag("MODN"), Tag("MODI"),
-    Tag("MODD"), Tag("MFOG"), Tag("MCVP"), Tag("GFID")};
+    Tag("MODD"), Tag("MFOG"), Tag("MCVP"), Tag("GFID"), Tag("MNLD"), Tag("MOUV"), Tag("MDDI"), Tag("MAVG"), Tag("MAVD"),
+    Tag("MBVD")};
 const std::set<uint32_t> kGroupCarried = {Tag("MOPY"), Tag("MPY2"), Tag("MOVI"), Tag("MOVX"), Tag("MOVT"), Tag("MONR"), Tag("MOTV"),
-    Tag("MOBA"), Tag("MOLR"), Tag("MODR"), Tag("MOBN"), Tag("MOBR"), Tag("MOCV"), Tag("MLIQ"), Tag("MORI"), Tag("MORB")};
+    Tag("MOBA"), Tag("MOLR"), Tag("MODR"), Tag("MOBN"), Tag("MOBR"), Tag("MOCV"), Tag("MLIQ"), Tag("MORI"), Tag("MORB"), Tag("MOGX"),
+    Tag("MOQG"), Tag("MOBS"), Tag("MDAL"), Tag("MAVR"), Tag("MBVR")};
 
 void NoteLeftOut(const std::vector<Chunk>& chunks, const std::set<uint32_t>& carried, std::vector<std::string>& notes) {
     std::set<std::string> left;
@@ -195,9 +198,6 @@ bool PrepareWmoRoot(const std::vector<uint8_t>& raw, const PathOfFileDataId& pat
         }
         textureNames = std::move(names.bytes);
     }
-    if (materials.size() / 64 > 255) {
-        root.notes.push_back(std::to_string(materials.size() / 64) + " materials; 3.3.5 batches and faces address 255");
-    }
 
     // Doodads: retail names them by FileDataID (MODI), and MODD's name field is an index into it.
     std::vector<uint8_t> doodadNames, doodadDefs;
@@ -230,9 +230,17 @@ bool PrepareWmoRoot(const std::vector<uint8_t>& raw, const PathOfFileDataId& pat
     }
 
     if (const Chunk* gfid = Find(chunks, Tag("GFID"))) {
-        // One entry per group, per LOD set after the first; the first set is the groups 3.3.5 draws.
+        // One entry per group, per LOD set after the first; the first set is the groups 3.3.5 draws. The sets: one
+        // without MOHD's flag 0x10 (lod), else numLod (the base counted), 3 where it's 0 (wowdev).
         const size_t groups = mogi->size / 32;
         for (size_t i = 0; i < groups && (i + 1) * 4 <= gfid->size; i++) root.groupFiles.push_back(U32(gfid->data + i * 4));
+        const uint16_t mohdFlags = U16(mohd->data + 0x3C), numLod = U16(mohd->data + 0x3E);
+        const size_t sets = (mohdFlags & 0x10) ? (numLod ? numLod : 3) : 1;
+        for (size_t level = 1; level < sets && (level + 1) * groups * 4 <= gfid->size; level++) {
+            std::vector<uint32_t> ids;
+            for (size_t i = 0; i < groups; i++) ids.push_back(U32(gfid->data + (level * groups + i) * 4));
+            root.lodGroupFiles.push_back(std::move(ids));
+        }
     }
 
     Writer w{root.bytes};
@@ -257,6 +265,23 @@ bool PrepareWmoRoot(const std::vector<uint8_t>& raw, const PathOfFileDataId& pat
     w.Copy(Find(chunks, Tag("MFOG")), Tag("MFOG"));
     if (const Chunk* mcvp = Find(chunks, Tag("MCVP"))) w.Copy(mcvp, Tag("MCVP"));
     if (anyExtra) w.Chunk(Tag("SXMT"), extraNames.data(), extraNames.size() * 4);
+    // The dynamic lights (MNLD), as they are, for our point lights (SXC/Lights' VisitWmos). MNLR (the groups'
+    // references) isn't needed: each light is placed by its own position.
+    if (const Chunk* mnld = Find(chunks, Tag("MNLD"))) w.Copy(mnld, Tag("MNLD"));
+    // The materials' UV animation (MOUV: per material two UV speeds, the first and second set, per second), for our WMO
+    // shader (CMapObj's SxcUvScroll; the casino's roulette floor glow, conveyor belts).
+    if (const Chunk* mouv = Find(chunks, Tag("MOUV"))) w.Copy(mouv, Tag("MOUV"));
+    // The doodads' colour brightness (MDDI: a float per MODD entry), for CMapObj's retail doodad light. Only with data:
+    // its presence says the doodad colours hold just the local light (an empty one, as in 106 roots, says nothing).
+    if (const Chunk* mddi = Find(chunks, Tag("MDDI")); mddi && mddi->size) w.Copy(mddi, Tag("MDDI"));
+    // The ambient volumes (kb: modern-wmos 5): the WMO-wide one (MAVG), spheres (MAVD), boxes (MBVD), for CMapObj's
+    // retail doodad light. Most are empty (all black) and read as none.
+    for (const uint32_t tag : {Tag("MAVG"), Tag("MAVD"), Tag("MBVD")}) {
+        if (const Chunk* volumes = Find(chunks, tag); volumes && volumes->size) w.Copy(volumes, tag);
+    }
+    // A marker: this root was retail's, for the rules that differ (CMapObj::SxcRetail: antiportals). By the root, not the
+    // groups' MPY2: antiportal groups keep a MOPY.
+    w.Chunk(Tag("SXRT"), nullptr, 0);
     return true;
 }
 
@@ -284,23 +309,20 @@ bool PrepareWmoGroup(const std::vector<uint8_t>& raw, WmoGroup& group, std::stri
     std::vector<uint8_t> header(mogp->data, mogp->data + 0x44);
     uint32_t flags = U32(header.data() + 8);
 
-    // Faces: MPY2 (since Dragonflight) has 16-bit flags and material ids; 3.3.5 reads 8 bits of each.
+    // Faces: MOPY (8-bit flags and material ids) or MPY2 (since Dragonflight, 16 bits each), written as they are: the
+    // client reads either (CMapObjGroup::CreateDataPointers, SMOPoly). TODO(modern-wmos): MPY2's flags past 0xFF.
     std::vector<uint8_t> faces;
+    uint32_t facesTag = Tag("MOPY");
+    size_t faceSize = 2;
     if (const Chunk* mopy = Find(chunks, Tag("MOPY"))) {
         faces.assign(mopy->data, mopy->data + mopy->size);
     } else if (const Chunk* mpy2 = Find(chunks, Tag("MPY2"))) {
-        size_t clamped = 0;
-        for (size_t i = 0; i + 4 <= mpy2->size; i += 4) {
-            const uint16_t faceFlags = U16(mpy2->data + i), material = U16(mpy2->data + i + 2);
-            faces.push_back(uint8_t(faceFlags));
-            if (material != 0xFFFF && material > 0xFE) clamped++;
-            faces.push_back(material == 0xFFFF ? 0xFF : material > 0xFE ? 0 : uint8_t(material));
-        }
-        if (clamped) group.notes.push_back(std::to_string(clamped) + " faces with a material past 254 drawn with material 0");
-    } else {
-        // A group without geometry (only portals, MOPL): written with empty geometry chunks.
-        group.notes.push_back("no faces (a group without geometry)");
+        faces.assign(mpy2->data, mpy2->data + mpy2->size);
+        facesTag = Tag("MPY2");
+        faceSize = 4;
     }
+    // Neither: a group without geometry (only portals, MOPL: written with empty geometry chunks), or a lower detail
+    // (below, once the indices are read).
 
     // Indices: MOVX (32-bit) where a group has more than 65,536 vertices; 3.3.5 indexes with 16 bits.
     std::vector<uint8_t> indices;
@@ -315,17 +337,41 @@ bool PrepareWmoGroup(const std::vector<uint8_t>& raw, WmoGroup& group, std::stri
         }
     }
 
+    // A lower detail (<root>_NNN_lodN.wmo) has triangles but no faces (no collision of its own): one face per
+    // triangle, its batch's material, no flags (3.3.5 draws by batch; the faces are for collision and picking).
+    // MPY2, since a lower detail's materials sit at the end of the root's list, past 255 in a large WMO (the
+    // seawall's 510).
+    if (faces.empty() && !indices.empty()) {
+        facesTag = Tag("MPY2");
+        faceSize = 4;
+        faces.assign(indices.size() / 6 * 4, 0);
+        if (const Chunk* moba = Find(chunks, Tag("MOBA"))) {
+            for (size_t b = 0; b + 24 <= moba->size; b += 24) {
+                const uint8_t* batch = moba->data + b;
+                const uint32_t first = U32(batch + 12) / 3, count = U16(batch + 16) / 3;
+                const uint16_t material = (batch[22] & 0x2) ? U16(batch + 10) : batch[23];
+                for (uint32_t t = first; t < first + count && t * 4 + 3 < faces.size(); t++) {
+                    Put16(faces.data() + t * 4 + 2, material);
+                }
+            }
+        }
+        group.notes.push_back("no faces (a lower detail): one per triangle, from its batches");
+    } else if (faces.empty()) {
+        group.notes.push_back("no faces (a group without geometry)");
+    }
+
     const Chunk* movt = Find(chunks, Tag("MOVT"));
     if (movt && movt->size % 12) return Fail(error, "MOVT is not 12-byte vertices");
     const size_t vertexCount = movt ? movt->size / 12 : 0;
-    if (faces.size() / 2 != indices.size() / 6) return Fail(error, std::to_string(faces.size() / 2) + " faces for " + std::to_string(indices.size() / 6) + " triangles");
+    if (faces.size() / faceSize != indices.size() / 6) return Fail(error, std::to_string(faces.size() / faceSize) + " faces for " + std::to_string(indices.size() / 6) + " triangles");
     if (vertexCount > 0x10000) return Fail(error, std::to_string(vertexCount) + " vertices; 3.3.5 groups index with 16 bits");
 
     // Batches: since Legion the first 10 bytes are no bounding box and a material past 255 sits at byte 10
-    // (batch flag 0x2). 3.3.5 culls batches by their box: computed from the batch's vertices.
+    // (batch flag 0x2). 3.3.5 culls batches by their box: computed from the batch's vertices. A material past 255
+    // stays at byte 10 with the flag, over the box's top z, which the client then computes itself
+    // (CMapObjGroup::CreateDataPointers, SMOBatchFile).
     std::vector<uint8_t> batches;
     if (const Chunk* moba = Find(chunks, Tag("MOBA"))) batches.assign(moba->data, moba->data + moba->size);
-    size_t largeMaterials = 0;
     for (size_t b = 0; b + 24 <= batches.size(); b += 24) {
         uint8_t* batch = batches.data() + b;
         const uint16_t first = U16(batch + 18), last = U16(batch + 20);
@@ -345,11 +391,15 @@ bool PrepareWmoGroup(const std::vector<uint8_t>& raw, WmoGroup& group, std::stri
             Put16(batch + k * 2, uint16_t(int16_t(any ? std::max(-32768.0f, std::floor(lo[k])) : 0)));
             Put16(batch + 6 + k * 2, uint16_t(int16_t(any ? std::min(32767.0f, std::ceil(hi[k])) : 0)));
         }
-        if (material > 0xFF) largeMaterials++;
-        batch[23] = material > 0xFF ? 0 : uint8_t(material);
-        batch[22] = batchFlags & ~0x2;
+        if (material > 0xFF) {
+            Put16(batch + 10, material);
+            batch[23] = 0;
+            batch[22] = batchFlags | 0x2;
+        } else {
+            batch[23] = uint8_t(material);
+            batch[22] = batchFlags & ~0x2;
+        }
     }
-    if (largeMaterials) group.notes.push_back(std::to_string(largeMaterials) + " batches with a material past 255 drawn with material 0");
 
     // The optional chunks, written only where both the flag and the chunk are there (3.3.5 reads by flag).
     const auto keep = [&](uint32_t flag, bool present) { if (!present) flags &= ~flag; return present && (flags & flag); };
@@ -361,7 +411,7 @@ bool PrepareWmoGroup(const std::vector<uint8_t>& raw, WmoGroup& group, std::stri
 
     std::vector<uint8_t> body;
     Writer w{body};
-    w.Chunk(Tag("MOPY"), faces);
+    w.Chunk(facesTag, faces);
     w.Chunk(Tag("MOVI"), indices);
     w.Copy(movt, Tag("MOVT"));
     w.Copy(Find(chunks, Tag("MONR")), Tag("MONR"));
@@ -387,6 +437,9 @@ bool PrepareWmoGroup(const std::vector<uint8_t>& raw, WmoGroup& group, std::stri
         w.Copy(Find(chunks, Tag("MORI")), Tag("MORI"));
         w.Copy(Find(chunks, Tag("MORB")), Tag("MORB"));
     }
+    // The second UV set by the chunk, not the flag: retail groups carry their MOTVs without flags 0x2000000 /
+    // 0x40000000 (the casino's group 27, flags 0x83002805, has four), and 3.3.5 reads the second by the flag.
+    if (Find(chunks, Tag("MOTV"), 1)) flags |= kHasUv2;
     if (keep(kHasUv2, Find(chunks, Tag("MOTV"), 1) != nullptr)) w.Copy(Find(chunks, Tag("MOTV"), 1), Tag("MOTV"));
     if (keep(kHasColors2, colors2 != nullptr)) w.Copy(colors2, Tag("MOCV"));
 
@@ -394,9 +447,59 @@ bool PrepareWmoGroup(const std::vector<uint8_t>& raw, WmoGroup& group, std::stri
     // optional chunks by flag and stops, so these are never seen there. The third UV set (shaders 18, 20,
     // 23) as SXT3, the fourth (23's fourth layer) as SXT4, Dragonflight's MOC2 (23's weights) as SXC2;
     // CMapObjGroup::Create hands them to SXC::Wmo.
-    if ((U32(mogp->data + 8) & kHasUv3) && Find(chunks, Tag("MOTV"), 2)) w.Copy(Find(chunks, Tag("MOTV"), 2), Tag("SXT3"));
+    // (By the chunk alone: with the flag only, 23's third layer had no UVs and drew one texel, a flat grey.)
+    if (const Chunk* motv3 = Find(chunks, Tag("MOTV"), 2)) w.Copy(motv3, Tag("SXT3"));
     if (const Chunk* motv4 = Find(chunks, Tag("MOTV"), 3)) w.Copy(motv4, Tag("SXT4"));
     if (const Chunk* moc2 = Find(chunks, Tag("MOC2"))) w.Copy(moc2, Tag("SXC2"));
+    // Query faces (Dragonflight on): an invisible skin of faces with MPY2 flag 0x100, a block from MOGX's first value
+    // on, each with its ground type in MOQG (face - start). As SXQG: the start, then the ground types; the footstep
+    // lookup reads them (CMapObjDef::SxcQueryGroundType).
+    const Chunk* mogx = Find(chunks, Tag("MOGX"));
+    const Chunk* moqg = Find(chunks, Tag("MOQG"));
+    if (mogx && mogx->size >= 4 && moqg && moqg->size >= 4) {
+        std::vector<uint8_t> query(mogx->data, mogx->data + 4);
+        query.insert(query.end(), moqg->data, moqg->data + (moqg->size & ~size_t(3)));
+        w.Chunk(Tag("SXQG"), query);
+    }
+    // Shadow batches (MOBS, 24 bytes as MOBA): the group's opaque batches merged into one draw (the first one's
+    // material, split past 65,535 indices), each alpha-keyed batch kept with its own material for the alpha test,
+    // alpha-blended batches and materials with flag 0x100 left out [confirmed over patch-V's 1,927 groups that carry
+    // it, 2026-11-27]. Same indices as MOBA. As SXSB, 12 bytes each: index start (32), count, first and last vertex,
+    // material (16 each; the large-material flag resolved); the sun's shadow draws them (RenderMapObjGroupsShadowMap).
+    if (const Chunk* mobs = Find(chunks, Tag("MOBS"))) {
+        std::vector<uint8_t> shadow;
+        uint32_t dropped = 0;
+        for (size_t b = 0; b + 24 <= mobs->size; b += 24) {
+            const uint8_t* e = mobs->data + b;
+            const uint32_t start = U32(e + 12);
+            const uint16_t count = U16(e + 16), first = U16(e + 18), last = U16(e + 20);
+            const uint16_t material = (e[22] & 0x2) ? U16(e + 10) : e[23];
+            if (!count || uint64_t(start) + count > indices.size() / 2 || first > last || last >= vertexCount) {
+                ++dropped;
+                continue;
+            }
+            const size_t at = shadow.size();
+            shadow.resize(at + 12);
+            Put32(shadow.data() + at, start);
+            Put16(shadow.data() + at + 4, count);
+            Put16(shadow.data() + at + 6, first);
+            Put16(shadow.data() + at + 8, last);
+            Put16(shadow.data() + at + 10, material);
+        }
+        if (dropped) group.notes.push_back(std::to_string(dropped) + " shadow batches (MOBS) outside the group's indices or vertices, dropped");
+        if (!shadow.empty()) w.Chunk(Tag("SXSB"), shadow);
+    }
+    // The group's own ambient colour (MDAL, BGRA as MOHD's), in place of the root's for this group; alpha 255 reads as
+    // "the root's" (Seyri's reading). In patch-V [confirmed, 2026-11-28] 699 of 714 are white with alpha 255 (likely
+    // the exporter's default; a white ambient would wash every room out), the 15 set ones (caves, mines, the Kul Tiras
+    // ship, the garrison inn) alpha 0 - one equal to its root's colour, so a replacement, not a multiplier - and no
+    // flag of their own (flags2 0). As SXAL, the set ones only.
+    if (const Chunk* mdal = Find(chunks, Tag("MDAL")); mdal && mdal->size >= 4 && mdal->data[3] != 0xFF) {
+        w.Chunk(Tag("SXAL"), mdal->data, 4);
+    }
+    // The ambient volumes this group lies in (u16 indices into the root's MAVD / MBVD), as SXAR / SXBR.
+    if (const Chunk* mavr = Find(chunks, Tag("MAVR")); mavr && mavr->size >= 2) w.Copy(mavr, Tag("SXAR"));
+    if (const Chunk* mbvr = Find(chunks, Tag("MBVR")); mbvr && mbvr->size >= 2) w.Copy(mbvr, Tag("SXBR"));
     Put32(header.data() + 8, flags);
 
     group.bytes.clear();

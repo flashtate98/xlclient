@@ -209,6 +209,7 @@ namespace gxvk::vk::frame::detail
             d.EndCommandBuffer(slot.second);
             slot.secondOpen = false;
         }
+        slot.secondsUsed = 0;   // SXC: free again once this slot's fence is waited for
 
         VkResult r = d.EndCommandBuffer(slot.pre);
         if (r == VK_SUCCESS) r = d.EndCommandBuffer(slot.cmd);
@@ -421,18 +422,27 @@ namespace gxvk::vk::frame
         if (fbi == UINT32_MAX || !passes) return nullptr;
 
         FrameSlot& slot = s.slots[s.fi];
-        if (!slot.second)
+        // A begun buffer never run is begun again (it was ended unrun); else the next one this frame hasn't used.
+        if (!slot.secondOpen)
         {
-            VkCommandBufferAllocateInfo alloc = {};
-            alloc.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-            alloc.commandPool        = s.pool;
-            alloc.level              = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
-            alloc.commandBufferCount = 1;
-            if (s.dapi->AllocateCommandBuffers(s.device, &alloc, &slot.second) != VK_SUCCESS)
+            constexpr uint32_t kSeconds = sizeof slot.seconds / sizeof slot.seconds[0];
+            if (slot.secondsUsed >= kSeconds) return nullptr;
+            VkCommandBuffer& next = slot.seconds[slot.secondsUsed];
+            if (!next)
             {
-                slot.second = nullptr;
-                return nullptr;
+                VkCommandBufferAllocateInfo alloc = {};
+                alloc.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+                alloc.commandPool        = s.pool;
+                alloc.level              = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+                alloc.commandBufferCount = 1;
+                if (s.dapi->AllocateCommandBuffers(s.device, &alloc, &next) != VK_SUCCESS)
+                {
+                    next = nullptr;
+                    return nullptr;
+                }
             }
+            ++slot.secondsUsed;
+            slot.second = next;
         }
 
         VkCommandBufferInheritanceInfo inherit = {};
@@ -536,6 +546,11 @@ namespace gxvk::vk::frame
     {
         if (s.target.image) return s.target.image->extent;
         return s.scene.handle != VK_NULL_HANDLE ? s.scene.extent : s.extent;
+    }
+
+    bool OnScene()
+    {
+        return s.target.image == nullptr;
     }
 
     void PixelWritesToReads(VkCommandBuffer cmd)

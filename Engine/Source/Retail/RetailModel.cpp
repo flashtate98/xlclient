@@ -81,6 +81,56 @@ bool Parse(const std::vector<uint8_t>& b, Chunks& out, std::string& error) {
                     for (size_t i = 0; i < size; i += 8)
                         out.files.animations.push_back({U16(b, p + i), U16(b, p + i + 2), U32(b, p + i + 4)});
                     break;
+                case 0x32505845: { // EXP2: M2ExtendedParticle per emitter, offsets relative to the chunk
+                    if (size < 8) break;
+                    const uint32_t count = U32(b, p), at = U32(b, p + 4);
+                    if (count > 4096 || size_t(at) + size_t(count) * 28 > size) break;
+                    auto readShorts = [&](size_t array, std::vector<int16_t>& into) {
+                        const uint32_t n = U32(b, array), o = U32(b, array + 4);
+                        if (!n || n > 1024 || size_t(o) + size_t(n) * 2 > size) return;
+                        for (uint32_t k = 0; k < n; ++k) into.push_back(int16_t(U16(b, p + o + size_t(k) * 2)));
+                    };
+                    for (uint32_t i = 0; i < count; ++i) {
+                        const size_t r = p + at + size_t(i) * 28;
+                        ParticleExtra extra;
+                        extra.exp2 = true;
+                        std::memcpy(&extra.zSource, b.data() + r, 4);
+                        std::memcpy(&extra.colorMult, b.data() + r + 4, 4);
+                        std::memcpy(&extra.alphaMult, b.data() + r + 8, 4);
+                        readShorts(r + 12, extra.cutoffTimes);
+                        readShorts(r + 20, extra.cutoffValues);
+                        if (extra.cutoffTimes.size() != extra.cutoffValues.size()) extra.cutoffTimes.clear(), extra.cutoffValues.clear();
+                        out.files.particles.push_back(std::move(extra));
+                    }
+                    break;
+                }
+                case 0x46474445: { // EDGF: 24-byte entries (x, y, z, a 16-bit material at +14), the chunk padded to 16
+                    for (size_t r = 0; r + 24 <= size && out.files.edgeFades.size() < 4096; r += 24) {
+                        EdgeFade fade;
+                        std::memcpy(&fade.x, b.data() + p + r, 4);
+                        std::memcpy(&fade.y, b.data() + p + r + 4, 4);
+                        std::memcpy(&fade.z, b.data() + p + r + 8, 4);
+                        fade.material = U16(b, p + r + 14);
+                        out.files.edgeFades.push_back(fade);
+                    }
+                    break;
+                }
+                case 0x434F4244: { // DBOC: 16-byte entries (scale, power, a 32-bit material, 0)
+                    for (size_t r = 0; r + 16 <= size && out.files.depthOpacities.size() < 4096; r += 16) {
+                        DepthOpacity entry;
+                        std::memcpy(&entry.scale, b.data() + p + r, 4);
+                        std::memcpy(&entry.power, b.data() + p + r + 4, 4);
+                        entry.material = U32(b, p + r + 8);
+                        out.files.depthOpacities.push_back(entry);
+                    }
+                    break;
+                }
+                case 0x43444650: // PFDC: the model's .phys inline (SXC, kb: item-physics)
+                    out.files.physics.assign(b.begin() + p, b.begin() + p + size);
+                    break;
+                case 0x44494650: // PFID: the FileDataID of the model's .phys
+                    if (size >= 4) out.files.physicsFile = U32(b, p);
+                    break;
                 default:
                     break; // Unknown optional chunks are retained in the original CDN cache.
             }
@@ -398,35 +448,101 @@ size_t AppendAligned(std::vector<uint8_t>& out, const std::vector<uint8_t>& byte
 }
 // FlashWOW: Retail's particle emitter is the 3.3.5 one (476 bytes) with 16 bytes of multi-texture scroll
 // parameters after it (492), and three fields read differently. Each emitter is moved down into the legacy
-// stride and made readable by the legacy emitter:
+// stride and made readable by the legacy emitter; what the legacy layout can't carry goes to the emitter's
+// ParticleExtra (SXC, 2026-11-30; kb: modern-model-shaders, Particles):
 //   - flag 0x10000000 (multi-texture): the texture field packs three 5-bit indices; the first stays the
-//     texture, the second goes to the unused field at 0x2c as 0x8000 | index (CParticleEmitter2::m_texture2);
+//     texture, all three go to `textures` (our particle shader draws them; CParticleEmitter2::m_texture2 / 3);
+//   - 0x2c / 0x2d are the second and third textures' UV scale (multiTexScale, 5.5 fixed point), the 16 bytes after
+//     the legacy record their UV speed (multiTexScrollMid / Range, fp 6.9); both to the extra, 0x2c / 0x2d zeroed;
 //   - flag 0x00800000: gravity keys are compressed vectors (x, y as int8 / 128, z as int16 * 0.04238648);
-//     each becomes the float the legacy emitter reads (positive pulls down): minus the vector's vertical part;
+//     each becomes the float the legacy emitter reads (positive pulls down): minus the vector's vertical part. An
+//     emitter whose gravity points sideways (122 in Seyri's export) keeps the magnitude in the track instead and
+//     the direction (its first key's) in the extra (`gravityVector`);
 //   - blend modes past blend add (7) draw additive; emitter types past spline become a sphere.
-// Left out for now: the third texture, the layers' scrolling, sideways gravity, and the EXP2
-// chunk (alpha cutoff, color and alpha multipliers). False when the array does not fit the file.
-bool LegacyParticles(std::vector<uint8_t>& b) {
+//   - the emitter's own flags go to the extra whole; the legacy copy keeps the low 23 bits.
+//   - SXC: zSource comes from EXP2 where the model has one. Retail's exporter writes 255 into the emitter's own
+//     zSource track as a placeholder (all 2,470 such emitters in Seyri's export carry flag 0x800000 and an EXP2
+//     entry, 2,465 of them with zSource 0 there). Read from the track, 255 puts the source point 255 units above
+//     the emitter, so particles flew almost straight down: the retroporters' "255 -> 0" was EXP2's value by hand.
+//     The track's keys get EXP2's value (keys in an .anim file aren't in this buffer; models with a .skel lose
+//     their particles anyway, see PrepareModel).
+//   - The rest of EXP2 (colorMult, alphaMult, alphaCutoff) reaches the emitter through ModelFiles::particles
+//     (LocalSource::ParticleExtras, CM2Model::InitializeLoaded).
+// Left out for now (TODO): the layers' texture transforms (TXAC, the _UV pixel program), refraction. False when the
+// array does not fit the file.
+namespace {
+// fp 6.9: a sign bit, six integer bits, nine fraction bits (WebWowViewerCpp's fp69ToFloat lets the sign bit into the
+// integer part; masked here).
+float Fp69(uint16_t v) {
+    const float value = float(v & 0x1ff) / 512.0f + float((v >> 9) & 0x3f);
+    return (v & 0x8000) ? -value : value;
+}
+
+// multiTexScale: 5.5 fixed point in a byte (low five bits / 32 + the rest; WebWowViewerCpp's paramXTransform).
+float TexScale(uint8_t v) {
+    return float(v & 0x1f) / 32.0f + float(v >> 5);
+}
+
+// A compressed gravity key as the vector it stands for (wowdev's M2, Compressed Particle Gravity).
+void GravityVector(const uint8_t* key, float out[3]) {
+    const float x = int8_t(key[0]) / 128.0f, y = int8_t(key[1]) / 128.0f;
+    float z = std::sqrt(std::max(0.0f, 1.0f - x * x - y * y));
+    int16_t packed;
+    std::memcpy(&packed, key + 2, 2);
+    float magnitude = packed * 0.04238648f;
+    if (magnitude < 0.0f) {
+        z = -z;
+        magnitude = -magnitude;
+    }
+    out[0] = x * magnitude;
+    out[1] = y * magnitude;
+    out[2] = z * magnitude;
+}
+}
+
+bool LegacyParticles(std::vector<uint8_t>& b, std::vector<ParticleExtra>& extras) {
     const uint32_t count = U32(b, 0x128), first = U32(b, 0x12c);
     if (!count) return true;
     if (count > 4096 || !Range(b, first, size_t(count) * 492)) return false;
     const uint32_t sequences = Array(b, 0x1c, 64) ? U32(b, 0x1c) : 0;
     const uint32_t sequenceAt = U32(b, 0x20);
     const uint32_t textures = U32(b, 0x50);
+    // One extra per emitter: EXP2's where the model has the chunk, the rest from the emitter itself.
+    if (extras.size() < count) extras.resize(count);
 
     for (uint32_t i = 0; i < count; ++i) {
         const size_t p = first + size_t(i) * 476;
-        if (i) std::memmove(&b[p], &b[first + size_t(i) * 492], 476);
-        uint32_t flags = U32(b, p + 4);
+        const size_t retail = first + size_t(i) * 492;
+        ParticleExtra& extra = extras[i];
 
-        uint16_t second = 0;                                  // FlashWOW marker for the renderer: 0x8000 | index
+        // The 16 bytes past the legacy record (the scroll speeds), read before the move overwrites them.
+        for (uint32_t layer = 0; layer < 2; ++layer) {
+            extra.scrollMid[layer][0] = Fp69(U16(b, retail + 476 + layer * 4));
+            extra.scrollMid[layer][1] = Fp69(U16(b, retail + 476 + layer * 4 + 2));
+            extra.scrollRange[layer][0] = Fp69(U16(b, retail + 484 + layer * 4));
+            extra.scrollRange[layer][1] = Fp69(U16(b, retail + 484 + layer * 4 + 2));
+        }
+
+        if (i) std::memmove(&b[p], &b[retail], 476);
+        uint32_t flags = U32(b, p + 4);
+        extra.flags = flags;
+
+        const uint16_t packed = U16(b, p + 0x16);
         if (flags & 0x10000000) {
-            const uint16_t packed = U16(b, p + 0x16), layer = (packed >> 5) & 0x1f;
+            extra.textures[0] = packed & 0x1f;
+            extra.textures[1] = (packed >> 5) & 0x1f;
+            extra.textures[2] = (packed >> 10) & 0x1f;
             Put16(b, p + 0x16, packed & 0x1f);
-            if (layer != (packed & 0x1f) && (!textures || layer < textures)) second = uint16_t(0x8000 | layer);
+        } else {
+            extra.textures[0] = extra.textures[1] = extra.textures[2] = packed;
+        }
+        for (uint16_t& texture : extra.textures) {
+            if (textures && texture >= textures) texture = 0;
         }
         if (textures && U16(b, p + 0x16) >= textures) Put16(b, p + 0x16, 0);
-        Put16(b, p + 0x2c, second);                           // was unused: the second layer's texture
+        extra.texScale[0] = TexScale(b[p + 0x2c]);
+        extra.texScale[1] = TexScale(b[p + 0x2d]);
+        Put16(b, p + 0x2c, 0);                                // 3.3.5's particleType / headOrTail (unused by its emitter)
         if (b[p + 0x28] > 7) b[p + 0x28] = 4;                 // 7, blend add, is drawn as such
         if (b[p + 0x29] > 3) b[p + 0x29] = 2;
 
@@ -435,20 +551,57 @@ bool LegacyParticles(std::vector<uint8_t>& b) {
             const bool global = U16(b, track + 2) != 0xffff;
             const uint32_t lists = U32(b, track + 12), listAt = U32(b, track + 16);
             if (Range(b, listAt, size_t(lists) * 8)) {
+                // Sideways anywhere: the track keeps the magnitude along the first non-zero key's direction.
+                bool sideways = false;
+                for (uint32_t pass = 0; pass < 2; ++pass) {
+                    for (uint32_t s = 0; s < lists; ++s) {
+                        // Keys of a sequence kept in an .anim file are not in this buffer.
+                        if (!global && (s >= sequences || !(U32(b, sequenceAt + size_t(s) * 64 + 12) & 0x20))) continue;
+                        const uint32_t keys = U32(b, listAt + size_t(s) * 8), keyAt = U32(b, listAt + size_t(s) * 8 + 4);
+                        if (!Range(b, keyAt, size_t(keys) * 4)) continue;
+                        for (uint32_t k = 0; k < keys; ++k) {
+                            const size_t at = keyAt + size_t(k) * 4;
+                            float vector[3];
+                            GravityVector(&b[at], vector);
+                            const float length = std::sqrt(vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]);
+                            if (pass == 0) {
+                                if (b[at] || b[at + 1]) sideways = true;
+                                if (!extra.gravityVector && length > 0.0f) {
+                                    extra.gravityDir[0] = vector[0] / length;
+                                    extra.gravityDir[1] = vector[1] / length;
+                                    extra.gravityDir[2] = vector[2] / length;
+                                    extra.gravityVector = true;   // a direction found; kept only when sideways (below)
+                                }
+                                continue;
+                            }
+                            // The vector points where particles are pulled; the legacy float is positive downward.
+                            const float gravity = sideways ? length : -vector[2];
+                            uint32_t bits;
+                            std::memcpy(&bits, &gravity, 4);
+                            Put(b, at, bits);
+                        }
+                    }
+                    if (pass == 0 && !sideways) {
+                        extra.gravityVector = false;
+                        extra.gravityDir[0] = extra.gravityDir[1] = 0.0f;
+                        extra.gravityDir[2] = -1.0f;
+                    }
+                }
+            }
+        }
+
+        if (extra.exp2) {
+            const size_t track = p + 0xf0;                    // zSource: interpolation, global sequence, times, keys
+            const bool global = U16(b, track + 2) != 0xffff;
+            const uint32_t lists = U32(b, track + 12), listAt = U32(b, track + 16);
+            uint32_t bits;
+            std::memcpy(&bits, &extras[i].zSource, 4);
+            if (Range(b, listAt, size_t(lists) * 8)) {
                 for (uint32_t s = 0; s < lists; ++s) {
-                    // Keys of a sequence kept in an .anim file are not in this buffer.
                     if (!global && (s >= sequences || !(U32(b, sequenceAt + size_t(s) * 64 + 12) & 0x20))) continue;
                     const uint32_t keys = U32(b, listAt + size_t(s) * 8), keyAt = U32(b, listAt + size_t(s) * 8 + 4);
                     if (!Range(b, keyAt, size_t(keys) * 4)) continue;
-                    for (uint32_t k = 0; k < keys; ++k) {
-                        const size_t at = keyAt + size_t(k) * 4;
-                        const float x = int8_t(b[at]) / 128.0f, y = int8_t(b[at + 1]) / 128.0f;
-                        const float up = std::sqrt(std::max(0.0f, 1.0f - x * x - y * y));
-                        const float gravity = -up * int16_t(U16(b, at + 2)) * 0.04238648f;   // the vector points where particles are pulled; the legacy float is positive downward
-                        uint32_t bits;
-                        std::memcpy(&bits, &gravity, 4);
-                        Put(b, at, bits);
-                    }
+                    for (uint32_t k = 0; k < keys; ++k) Put(b, keyAt + size_t(k) * 4, bits);
                 }
             }
         }
@@ -919,7 +1072,8 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
     // FlashWOW: Retail particle emitters were all left out. A model without a .skel (spell effects, doodads,
     // totems) now has them rewritten into the legacy layout (LegacyParticles); a model with one (characters)
     // still loses them until they have been looked at on their own.
-    if (files.skeleton || !LegacyParticles(b)) Put(b, 0x128, 0);
+    // SXC: the emitters' extras go out with `files` (LocalSource keeps them; CM2Shared::Initialize reads them).
+    if (files.skeleton || !LegacyParticles(b, files.particles)) Put(b, 0x128, 0);
     if (!Cameras(b, error)) return false;
     if ((U32(b, 0x10) & 8) && !Array(b, 0x130, 2)) return Fail(error, "Invalid texture combiner array");
     // Retail added blend modes 7-14 beyond the legacy 7-entry table. Map each onto the closest legacy mode
@@ -955,6 +1109,28 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
         for (uint32_t i = 0; i < U32(b, 0x98); ++i) {
             const size_t p = U32(b, 0x9c) + size_t(i) * 2;
             if (U16(b, p) != 0xffff && U16(b, p) >= U32(b, 0x60)) { b[p] = 0xff; b[p + 1] = 0xff; }
+        }
+    }
+    // SXC: Retail stores some events' times out of order (Lorthemar's $CST in animation 508: 267, then 0), which
+    // failed the whole model. An event track has times only, no values, so sorting them in place changes nothing
+    // but their order, which the legacy code expects ascending. Times in an external .anim are left to Validate.
+    if (Array(b, 0x100, 36) && Array(b, 0x1c, 64)) {
+        std::vector<uint32_t> times;
+        for (uint32_t i = 0; i < U32(b, 0x100); ++i) {
+            const size_t t = U32(b, 0x104) + size_t(i) * 36 + 24;
+            if (!Array(b, t + 4, 8)) continue;
+            const bool global = U16(b, t + 2) != 0xffff;
+            for (uint32_t s = 0; s < U32(b, t + 4); ++s) {
+                if (!global && (s >= U32(b, 0x1c) || !(U32(b, U32(b, 0x20) + size_t(s) * 64 + 12) & 0x20))) continue;
+                const size_t pair = U32(b, t + 8) + size_t(s) * 8;
+                if (!Array(b, pair, 4) || U32(b, pair) < 2) continue;
+                const size_t start = U32(b, pair + 4);
+                times.resize(U32(b, pair));
+                for (size_t j = 0; j < times.size(); ++j) times[j] = U32(b, start + j * 4);
+                if (std::is_sorted(times.begin(), times.end())) continue;
+                std::sort(times.begin(), times.end());
+                for (size_t j = 0; j < times.size(); ++j) Put(b, start + j * 4, times[j]);
+            }
         }
     }
     if (!Validate(b, files, error)) return false;
@@ -1164,7 +1340,9 @@ bool ValidateSkin(const std::vector<uint8_t>& b, const std::vector<uint8_t>& m, 
         uint16_t shader = U16(b, p + 2);
         // Packed ids must carry the retail tag (PrepareSkin); three or four textures only with a packed
         // retail shader, since the stock decoder of non-packed ids knows two stages.
-        if (!n || n > 4 || ((shader & 0x8000) && !IsRetailPacked(shader)) || (n >= 3 && !IsRetailPacked(shader)))
+        // SXC: a projected batch (flag 0x04) with a non-packed id may keep three (PrepareSkin; our projected shader).
+        const bool projected = (b[p] & 0x04) != 0;
+        if (!n || n > 4 || ((shader & 0x8000) && !IsRetailPacked(shader)) || (n >= 3 && !IsRetailPacked(shader) && !(projected && n == 3)))
             return Fail(error, "Retail shader or texture count is not supported yet");
         // The batch geoset index (+6) is unused by the legacy renderer and may exceed the section count in newer models.
         const bool section = U16(b, p + 4) < U32(b, 28);
@@ -1258,12 +1436,19 @@ std::string HexWord(uint16_t v) {
 }
 
 namespace {
-// Retail's packed shader table by index, as far as Cataclysm's 4.3.4 client knows it (M2Shader.cpp's
-// s_shaderEffects; kb: cata-decomp-reference-2026-11-16): retail's shaders, the stages they sample, and
-// the stand-in for when they can't be used. Later indices come from wowdev's .skin page (8.0.1
-// M2ShaderTable) when we meet them.
+// Retail's packed shader table by index (kb: modern-model-shaders, the audit of 2026-11-29): retail's shaders,
+// the stages they sample, and the stand-in for when they can't be used. Sources: indices 0-28 Cataclysm's
+// 4.3.4 client (M2Shader.cpp's s_shaderEffects; kb: cata-decomp-reference-2026-11-16), first-party; the current
+// table, 36 entries, from WebWowViewerCpp's M2ShaderTable (third party; wowdev's 8.0.1 table agrees on 33),
+// which changed four of Cataclysm's rows: 0x8012's and 0x8016's vertex shaders (kept as Cata's below: Cata's
+// crossfade pixel shaders read the coordinate sets Cata's vertex shaders write) and 0x8013's and 0x8019's pixel
+// shader (Combiners_Mod_Depth, a depth fade). WoW Forever's files have combiners_mod_depth and
+// combiners_mod_mod_depth.
 constexpr const char* kFirstTexture = "every layer past the first texture";
 constexpr const char* kGuildColours = "the guild colours (pixel c0, c1, c3), which 3.3.5 doesn't have";
+// TODO: the depth fade (soft against the scene), in our own model shader (kb: our-shaders).
+constexpr const char* kDepthFade = "the depth fade (retail's _Depth combiners, not in Cataclysm's or 3.3.5's files)";
+constexpr const char* kNotInFiles = "retail's own program (not in Cataclysm's or 3.3.5's files)";
 constexpr RetailShader kRetailShaders[] = {
     /* 0x8000 */ {"Diffuse_T1_Env", "Combiners_Opaque_Mod2xNA_Alpha", 2, "Diffuse_T1_Env", "Combiners_Opaque_Mod2xNA_Alpha", nullptr, 2},
     /* 0x8001 */ {"Diffuse_T1_Env", "Combiners_Opaque_AddAlpha", 2, "Diffuse_T1_Env", "Combiners_Opaque_AddAlpha", nullptr, 2},
@@ -1284,21 +1469,26 @@ constexpr RetailShader kRetailShaders[] = {
     /* 0x8010 */ {"Diffuse_T1_Env", "Combiners_Opaque_Mod_Add_Wgt", 2, "Diffuse_T1", "Combiners_Mod", kFirstTexture, 1},
     /* 0x8011 */ {"Diffuse_T1_Env_T1", "Combiners_Opaque_Mod2xNA_Alpha_UnshAlpha", 3, "Diffuse_T1", "Combiners_Mod", kFirstTexture, 1},
     /* 0x8012 */ {"Diffuse_T1_T1_T1", "Combiners_Mod_Dual_Crossfade", 3, "Diffuse_T1", "Combiners_Mod", kFirstTexture, 1},
-    /* 0x8013 */ {"Diffuse_EdgeFade_T1", "Combiners_Mod", 1, "Diffuse_T1", "Combiners_Mod", "the edge fade", 1},
+    /* 0x8013 */ {"Diffuse_EdgeFade_T1", "Combiners_Mod_Depth", 1, "Diffuse_EdgeFade_T1", "Combiners_Mod", "the depth fade", 1, kDepthFade},
     /* 0x8014 */ {"Diffuse_T1_Env_T2", "Combiners_Opaque_Mod2xNA_Alpha_Alpha", 3, "Diffuse_T1", "Combiners_Mod", kFirstTexture, 1},
     /* 0x8015 */ {"Diffuse_EdgeFade_T1_T2", "Combiners_Mod_Mod", 2, "Diffuse_T1_T2", "Combiners_Mod_Mod", "the edge fade", 2},
     /* 0x8016 */ {"Diffuse_T1_T1_T1_T2", "Combiners_Mod_Masked_Dual_Crossfade", 4, "Diffuse_T1", "Combiners_Mod", kFirstTexture, 1},
     /* 0x8017 */ {"Diffuse_T1_T1", "Combiners_Opaque_Alpha", 2, "Diffuse_T1", "Combiners_Mod", kFirstTexture, 1},
     /* 0x8018 */ {"Diffuse_T1_Env_T2", "Combiners_Opaque_Mod2xNA_Alpha_UnshAlpha", 3, "Diffuse_T1", "Combiners_Mod", kFirstTexture, 1},
-    /* 0x8019 */ {"Diffuse_EdgeFade_Env", "Combiners_Mod", 1, "Diffuse_T1", "Combiners_Mod", "the environment map and the edge fade", 1},
+    /* 0x8019 */ {"Diffuse_EdgeFade_Env", "Combiners_Mod_Depth", 1, "Diffuse_EdgeFade_Env", "Combiners_Mod", "the depth fade", 1, kDepthFade},
     /* 0x801A */ {"Diffuse_T1_T2_T1", "Guild", 3, "Diffuse_T1", "Combiners_Mod", kFirstTexture, 1, kGuildColours},
     /* 0x801B */ {"Diffuse_T1_T2", "Guild_NoBorder", 2, "Diffuse_T1", "Combiners_Mod", kFirstTexture, 1, kGuildColours},
     /* 0x801C */ {"Diffuse_T1_T2_T1", "Guild_Opaque", 3, "Diffuse_T1", "Combiners_Mod", kFirstTexture, 1, kGuildColours},
+    // Past Cataclysm's table (WebWowViewerCpp's M2ShaderTable).
+    /* 0x801D */ {"Diffuse_T1_T1", "Illum", 2, "Diffuse_T1", "Combiners_Mod", kFirstTexture, 1, kNotInFiles},
+    /* 0x801E */ {"Diffuse_T1_T2_T3", "Combiners_Mod_Mod_Mod_Const", 3, "Diffuse_T1", "Combiners_Mod", kFirstTexture, 1, kNotInFiles},
+    /* 0x801F */ {"Color_T1_T2_T3", "Combiners_Mod_Mod_Mod_Const", 3, "Diffuse_T1", "Combiners_Mod", kFirstTexture, 1, kNotInFiles},
+    /* 0x8020 */ {"Diffuse_T1", "Combiners_Opaque", 1, "Diffuse_T1", "Combiners_Opaque", nullptr, 1},
+    // Until 2026-11-29 drawn with Combiners_Mod_Mod, flashtate98's loader's guess before the table was known.
+    /* 0x8021 */ {"Diffuse_EdgeFade_T1_T2", "Combiners_Mod_Mod2x", 2, "Diffuse_T1_T2", "Combiners_Mod_Mod2x", "the edge fade", 2},
+    /* 0x8022 */ {"Diffuse_EdgeFade_T1", "Combiners_Mod", 1, "Diffuse_T1", "Combiners_Mod", "the edge fade", 1},
+    /* 0x8023 */ {"Diffuse_EdgeFade_T1_T2", "Combiners_Mod_Mod_Depth", 2, "Diffuse_EdgeFade_T1_T2", "Combiners_Mod_Mod", "the depth fade", 2, kDepthFade},
 };
-// Past Cataclysm's table: known by what it does, not yet by name.
-// Index 33, a two-texture edge-fade combiner (the Haranir fire totem's flame: a fire gradient times a
-// scrolling flame mask), drawn with Cataclysm's edge-fade vertex shader and Combiners_Mod_Mod.
-constexpr RetailShader kRetailEdgeFade33 = {"Diffuse_EdgeFade_T1_T2", "Combiners_Mod_Mod", 2, "Diffuse_T1_T2", "Combiners_Mod_Mod", "the edge fade", 2, nullptr, true};
 constexpr RetailShader kRetailUnknown = {nullptr, nullptr, 0, "Diffuse_T1", "Combiners_Mod", kFirstTexture, 1};
 }
 
@@ -1322,8 +1512,48 @@ RetailTransforms RetailVertexTransforms(const char* vertexShader) {
 
 const RetailShader& RetailPackedShader(uint16_t index) {
     if (index < sizeof(kRetailShaders) / sizeof(kRetailShaders[0])) return kRetailShaders[index];
-    if (index == 33) return kRetailEdgeFade33;
     return kRetailUnknown;
+}
+
+bool IsCataclysmModelShader(const char* name) {
+    // What Tools/VulkanShaders bls/cata.py takes from Cataclysm for models (MODEL_VERTEX / MODEL_PIXEL) and
+    // 3.3.5 lacks; keep the two lists in step.
+    static const char* const names[] = {
+        "Diffuse_T1_Env_T1", "Diffuse_T1_T1", "Diffuse_T1_T1_T1", "Diffuse_EdgeFade_T1", "Diffuse_T1_Env_T2",
+        "Diffuse_EdgeFade_T1_T2", "Diffuse_T1_T1_T1_T2", "Diffuse_EdgeFade_Env", "Diffuse_T1_T2_T1", "Diffuse_Env_T1",
+        "Combiners_Opaque_Mod2xNA_Alpha_Add", "Combiners_Mod_AddAlpha", "Combiners_Mod_AddAlpha_Alpha",
+        "Combiners_Opaque_Alpha_Alpha", "Combiners_Opaque_Mod2xNA_Alpha_3s", "Combiners_Opaque_AddAlpha_Wgt",
+        "Combiners_Mod_Add_Alpha", "Combiners_Opaque_ModNA_Alpha", "Combiners_Mod_AddAlpha_Wgt",
+        "Combiners_Opaque_Mod_Add_Wgt", "Combiners_Opaque_Mod2xNA_Alpha_UnshAlpha", "Combiners_Mod_Dual_Crossfade",
+        "Combiners_Opaque_Mod2xNA_Alpha_Alpha", "Combiners_Mod_Masked_Dual_Crossfade", "Combiners_Opaque_Alpha",
+        "Guild", "Guild_NoBorder", "Guild_Opaque",
+    };
+    if (!name) return false;
+    for (const char* n : names) {
+        if (std::strcmp(n, name) == 0) return true;
+    }
+    return false;
+}
+
+void RetailUnpackedShaders(uint32_t textureCount, uint16_t shader, const char** vertex, const char** pixel) {
+    // Retail's M2GetVertexShaderID / M2GetPixelShaderID for an id without 0x8000 (WebWowViewerCpp's
+    // getVertexShaderId / getPixelShaderId, read 2026-11-29; wowdev's .skin pseudo-code agrees). Unlike 3.3.5:
+    // two textures read both from UV set 1 unless 0x4000 asks for set 2; an env map first takes UV set 1 for the
+    // second; one texture is Opaque or Mod only; the first stage is Opaque or Mod only; Opaque then Add or AddNA
+    // is Opaque_AddAlpha (the second texture weighted by its alpha).
+    if (textureCount <= 1) {
+        *vertex = (shader & 0x80) ? "Diffuse_Env" : (shader & 0x4000) ? "Diffuse_T2" : "Diffuse_T1";
+        *pixel = (shader & 0x70) ? "Combiners_Mod" : "Combiners_Opaque";
+        return;
+    }
+    if (!(shader & 0x80)) *vertex = (shader & 0x8) ? "Diffuse_T1_Env" : (shader & 0x4000) ? "Diffuse_T1_T2" : "Diffuse_T1_T1";
+    else *vertex = (shader & 0x8) ? "Diffuse_Env_Env" : "Diffuse_Env_T1";
+    static const char* const mod[8] = {"Combiners_Mod_Opaque", "Combiners_Mod_Mod", "Combiners_Mod_Mod", "Combiners_Mod_Add",
+        "Combiners_Mod_Mod2x", "Combiners_Mod_Mod", "Combiners_Mod_Mod2xNA", "Combiners_Mod_AddNA"};
+    static const char* const opaque[8] = {"Combiners_Opaque_Opaque", "Combiners_Opaque_Mod", "Combiners_Opaque_Mod",
+        "Combiners_Opaque_AddAlpha", "Combiners_Opaque_Mod2x", "Combiners_Opaque_Mod", "Combiners_Opaque_Mod2xNA",
+        "Combiners_Opaque_AddAlpha"};
+    *pixel = (shader & 0x70) ? mod[shader & 7] : opaque[shader & 7];
 }
 
 bool IsKnownRetailPacked(uint16_t index) {
@@ -1356,16 +1586,17 @@ bool PrepareSkin(std::vector<uint8_t>& b, const std::vector<uint8_t>& m, std::st
     if (!Array(b, 36, 24)) return Fail(error, "Invalid SKIN batches");
     // Retail's packed shader ids keep their index, tagged (RetailModel.h, kRetailPackedTag); the batch's
     // texture count stays the file's. CM2Shared::GetEffect draws each by RetailPackedShader: retail's
-    // shaders where the client has them, otherwise a named stand-in. Non-packed ids mean what they mean
-    // in 3.3.5.
+    // shaders where the client has them, otherwise a named stand-in. Non-packed ids stay as they are;
+    // CM2Shared::GetEffect decodes a retail model's as retail does (RetailUnpackedShaders).
     for (uint32_t i = 0; i < U32(b, 36); ++i) {
         size_t p = U32(b, 40) + size_t(i) * 24 + 2;
         uint16_t shader = U16(b, p);
         if (!(shader & 0x8000)) {
-            // A non-packed id is decoded from its two low nibbles, one per stage, in retail as in 3.3.5: retail
-            // samples only the first two textures of such a batch, whatever its count says (Thunder Blast's
-            // ground cracks, 0x4014 with three). Give the batch the two it draws.
-            if (U16(b, p + 12) > 2) Put16(b, p + 12, 2);
+            // SXC: a non-packed id decodes to two stages at most in retail too (M2GetPixelShaderID: one texture, or two;
+            // WebWowViewerCpp's getPixelShaderId), so a third texture goes unused: the count is cut to two, where the
+            // validation refused the model (the fire grasslines, 0x4011 with three; Seyri 2026-11-30).
+            // A projected batch (flag 0x04) keeps three: retail draws it with proj_three_texture (SXC::ProjectedShader).
+            if (U16(b, p + 12) > ((b[p - 2] & 0x04) ? 3 : 2)) Put16(b, p + 12, (b[p - 2] & 0x04) ? 3 : 2);
             continue;
         }
         const uint16_t index = shader & 0x7FFF;

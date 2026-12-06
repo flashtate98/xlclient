@@ -50,6 +50,8 @@
 #include "WoW/Source/WorldClient/Map.h"
 #include "WoW/Source/WorldClient/MapChunk.h"
 #include "WoW/Source/WorldClient/MapDoodadDef.h"
+#include "WoW/Source/WorldClient/WorldLightingConstants.h"
+#include "Engine/Source/Os/TimeManager.h"
 #include "WoW/Source/WorldClient/MapLight.h"
 #include "WoW/Source/WorldClient/MapObjDef.h"
 #include "WoW/Source/WorldClient/MapObjGroup.h"
@@ -63,8 +65,17 @@
 #include "Engine/Source/Gx/CGxMatrixStack.h"
 #include "SXC/Lights/Lights.h"  // SXC: indoor / outdoor surfaces for our lights
 #include "SXC/Wmo/Wmo.h"        // SXC: our WMO shader's seam
+#include "SXC/Log.h"            // SXC: the liquid windows' bump
+#include "Engine/Source/BlizzardCore/SFile2-Core.h"
+#include <algorithm>
 #include <mutex>
 #include <unordered_map>
+#include "SXC/Settings/Settings.h"  // SXC: WMO doodads to the group they stand in
+#include <array>                    // SXC: retail's LOD groups
+#include <chrono>
+#include <cstring>
+
+static bool SxcUvScroll(const CMapObj* mapObj, uint32_t material, float out[4]);   // SXC: retail's MOUV (below)
 
 // STATIC: 0x00AEE008
 uint32_t CMapObj::s_maxLiquidQueryDepth = 2;
@@ -163,7 +174,47 @@ uint32_t MapObjCata::OurShaderId(const SMOMaterial& material, uint32_t shader) {
     // Only the ids past Cataclysm's (CreateMaterial's "we don't have it yet" fallbacks): a lower id drawn as
     // another lost a texture its shader samples and stays as drawn.
     const ShaderNote note = Note(material);
-    return note.known && note.retail >= 15 && SXC::Wmo::Covers(note.retail) ? note.retail : shader;
+    // And the liquid windows (10, 14): drawn by CreateMaterial's fallback on the translated path, by our shader
+    // as Cataclysm's portal effects (the device records them for its window pass, Vulkan/WmoWindows).
+    const bool window = note.retail == 10 || note.retail == 14;
+    return note.known && (note.retail >= 15 || window) && SXC::Wmo::Covers(note.retail) ? note.retail : shader;
+}
+
+CGxTex* MapObjCata::WindowBump() {
+    static CTexture* s_bump = nullptr;
+    static bool s_tried = false;
+
+    if (!s_tried) {
+        s_tried = true;
+        CGxTexFlags flags;
+        flags.m_filter = GxTex_Linear;
+        flags.m_wrapU = 1;
+        flags.m_wrapV = 1;
+        CStatus status;
+        const char* path = "XTextures\\FX\\blobbybump.blp";
+        s_bump = SFile::FileExists(path) ? TextureCreate(path, flags, &status, 0) : nullptr;
+        SXC::Log("WMO liquid windows: %s %s", path, s_bump ? "loaded" : "not in the client (the windows make their own ripples)");
+        SXC::Wmo::SetWindowBump(s_bump != nullptr);
+    }
+
+    return s_bump ? TextureGetGxTex(s_bump, 0, nullptr) : nullptr;
+}
+
+bool MapObjCata::HasLiquidWindows(const CMapObj* mapObj) {
+    if (!mapObj || !mapObj->m_materialList) {
+        return false;
+    }
+
+    for (int32_t i = 0; i < mapObj->m_materialsCount; i++) {
+        const SMOMaterial& material = mapObj->m_materialList[i];
+        const uint32_t ours = OurShaderId(material, material.m_shader);
+
+        if (ours == 10 || ours == 14) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool MapObjCata::Drawn(uint32_t shader) {
@@ -896,6 +947,18 @@ void CMapObjGroup::SetLighting(CMapObjGroup* group, uint32_t mode) {
     DayNight::DNInfo* info = DayNight::GetInfo();
     C3Vector ambient(0.0f, 0.0f, 0.0f);
     C3Vector diffuse(0.0f, 0.0f, 0.0f);
+    // SXC: an interior's ambient volumes, up and down beside the sides (in `ambient`), for our WMO shader (v13, v14;
+    // v13.w = 1 when it has them).
+    auto vec4 = [](float x, float y, float z, float w) {
+        C4Vector v;
+        v.x = x;
+        v.y = y;
+        v.z = z;
+        v.w = w;
+        return v;
+    };
+    C4Vector volumeUp = vec4(0.0f, 0.0f, 0.0f, 0.0f);
+    C4Vector volumeDown = vec4(0.0f, 0.0f, 0.0f, 0.0f);
 
     switch (mode) {
         case 1:
@@ -909,8 +972,15 @@ void CMapObjGroup::SetLighting(CMapObjGroup* group, uint32_t mode) {
             break;
 
         case 3: {
-            CImVector& color = group->m_parent->m_argbColor;
+            const CImVector& color = group->SxcAmbient();   // SXC: the group's own (MDAL) where it has one; the root's in 3.3.5
             ambient = C3Vector(color.r * 0.0039215689f, color.g * 0.0039215689f, 0.0039215689f * color.b);
+
+            CImVector volumes[3];
+            if (CMapObj::SxcGroupVolumeAmbient(group, volumes)) {
+                volumeUp = vec4(volumes[0].r / 255.0f, volumes[0].g / 255.0f, volumes[0].b / 255.0f, 1.0f);
+                ambient = C3Vector(volumes[1].r / 255.0f, volumes[1].g / 255.0f, volumes[1].b / 255.0f);
+                volumeDown = vec4(volumes[2].r / 255.0f, volumes[2].g / 255.0f, volumes[2].b / 255.0f, 1.0f);
+            }
             break;
         }
 
@@ -944,6 +1014,8 @@ void CMapObjGroup::SetLighting(CMapObjGroup* group, uint32_t mode) {
             g_theGxDevicePtr->ShaderConstantsSet(GxSh_Vertex, 10, &ambientConst.x, 1);
             g_theGxDevicePtr->ShaderConstantsSet(GxSh_Vertex, 11, &diffuseConst.x, 1);
             g_theGxDevicePtr->ShaderConstantsSet(GxSh_Vertex, 12, &dirConst.x, 1);
+            g_theGxDevicePtr->ShaderConstantsSet(GxSh_Vertex, 13, &volumeUp.x, 1);
+            g_theGxDevicePtr->ShaderConstantsSet(GxSh_Vertex, 14, &volumeDown.x, 1);
         } else {
             static C4Vector s_unlit = [] {
                 C4Vector unlit;
@@ -1129,7 +1201,7 @@ void CMapObj::UnifiedRender(CMapObjGroup* group, uint32_t index) {
         }
 
         batch.m_flags |= 0xF0;
-        SMOMaterial& material = this->m_materialList[batch.m_texture];
+        SMOMaterial& material = this->m_materialList[batch.m_material];
         CTexture* texture = material.Textures()[0];
         CGxTex* gxTex0 = TextureGetGxTex(texture, 0, nullptr);
 
@@ -1223,7 +1295,17 @@ void CMapObj::UnifiedRender(CMapObjGroup* group, uint32_t index) {
             draw.m_count = batch.m_indexCount;
             draw.m_minIndex = batch.m_vertexStart;
             draw.m_maxIndex = batch.m_vertexEnd;
-            SXC::Wmo::BeginDraw(MapObjCata::OurShaderId(material, shader), material.m_blendMode, group, MapObjCata::LayerMask(material));   // SXC: our WMO shader may draw it (kb: our-shaders)
+            {
+                const uint32_t ours = MapObjCata::OurShaderId(material, shader);
+
+                if (ours == 10 || ours == 14) {
+                    g_theGxDevicePtr->RsSet(GxRs_Texture1, MapObjCata::WindowBump());   // SXC: the liquid windows' bump
+                }
+
+                float uvScroll[4];   // SXC: retail's MOUV, for our WMO shader (copied by SetUvScroll)
+                SXC::Wmo::SetUvScroll(SxcUvScroll(this, batch.m_material, uvScroll) ? uvScroll : nullptr);
+                SXC::Wmo::BeginDraw(ours, material.m_blendMode, group, MapObjCata::LayerMask(material));
+            }   // SXC: our WMO shader may draw it (kb: our-shaders)
             g_theGxDevicePtr->Draw(&draw, 1);
             SXC::Wmo::EndDraw();
             continue;
@@ -1253,7 +1335,17 @@ void CMapObj::UnifiedRender(CMapObjGroup* group, uint32_t index) {
             draw.m_count = batch.m_indexCount;
             draw.m_minIndex = batch.m_vertexStart;
             draw.m_maxIndex = batch.m_vertexEnd;
-            SXC::Wmo::BeginDraw(MapObjCata::OurShaderId(material, shader), material.m_blendMode, group, MapObjCata::LayerMask(material));
+            {
+                const uint32_t ours = MapObjCata::OurShaderId(material, shader);
+
+                if (ours == 10 || ours == 14) {
+                    g_theGxDevicePtr->RsSet(GxRs_Texture1, MapObjCata::WindowBump());   // SXC: the liquid windows' bump
+                }
+
+                float uvScroll[4];   // SXC: retail's MOUV, for our WMO shader (copied by SetUvScroll)
+                SXC::Wmo::SetUvScroll(SxcUvScroll(this, batch.m_material, uvScroll) ? uvScroll : nullptr);
+                SXC::Wmo::BeginDraw(ours, material.m_blendMode, group, MapObjCata::LayerMask(material));
+            }
             g_theGxDevicePtr->Draw(&draw, 1);
             SXC::Wmo::EndDraw();
 
@@ -1279,7 +1371,17 @@ void CMapObj::UnifiedRender(CMapObjGroup* group, uint32_t index) {
             draw2.m_count = batch.m_indexCount;
             draw2.m_minIndex = batch.m_vertexStart;
             draw2.m_maxIndex = batch.m_vertexEnd;
-            SXC::Wmo::BeginDraw(MapObjCata::OurShaderId(material, shader), material.m_blendMode, group, MapObjCata::LayerMask(material));
+            {
+                const uint32_t ours = MapObjCata::OurShaderId(material, shader);
+
+                if (ours == 10 || ours == 14) {
+                    g_theGxDevicePtr->RsSet(GxRs_Texture1, MapObjCata::WindowBump());   // SXC: the liquid windows' bump
+                }
+
+                float uvScroll[4];   // SXC: retail's MOUV, for our WMO shader (copied by SetUvScroll)
+                SXC::Wmo::SetUvScroll(SxcUvScroll(this, batch.m_material, uvScroll) ? uvScroll : nullptr);
+                SXC::Wmo::BeginDraw(ours, material.m_blendMode, group, MapObjCata::LayerMask(material));
+            }
             g_theGxDevicePtr->Draw(&draw2, 1);
             SXC::Wmo::EndDraw();
             continue;
@@ -1333,7 +1435,8 @@ void CMapObj::UnifiedRender(CMapObjGroup* group, uint32_t index) {
 // VERIFY: 9c6db61b manual
 // OFFSET: 0x007ABF50
 void CMapObj::RenderGroup(int32_t groupIndex, C44Matrix& matrix, TSExplicitList<CWFrustum, offsetof(CWFrustum, m_link)>* frustumList) {
-    CMapObjGroup* group = this->GetGroup(groupIndex, 0);
+    // SXC: from a distance a retail WMO's lower detail in the group's place (s_sxcLodDistance; the base otherwise)
+    CMapObjGroup* group = this->SxcLodGroup(groupIndex, CMapObj::s_sxcLodDistance);
     DebugLog("%s %s", this->m_wmoName, group->m_groupName);
 
     if (!(group->m_unkLoadedFlag & 0x2)) {
@@ -1372,6 +1475,188 @@ void CMapObj::RenderGroup(int32_t groupIndex, C44Matrix& matrix, TSExplicitList<
     }
 }
 
+// SXC: retail's LOD groups (MapObj.h, kb: modern-wmos). Not in the original.
+float CMapObj::s_sxcLodDistance = -1.0f;
+
+namespace {
+    constexpr uint32_t kSxcLodLevels = 4;   // lod1 .. lod4 (retail files go up to lod4)
+
+    // Per WMO and group, its lower details (index level - 1): read on first need, null until then; missing ones marked.
+    struct SxcLodSet {
+        std::vector<std::array<CMapObjGroup*, kSxcLodLevels>> groups;
+        std::vector<std::array<bool, kSxcLodLevels>> missing;
+    };
+
+    std::unordered_map<const CMapObj*, SxcLodSet> s_sxcLods;
+
+    // A few reads at a time (synchronous: small files, and a read in flight couldn't be cancelled safely when its
+    // WMO goes).
+    bool SxcLodReadBudget() {
+        static std::chrono::steady_clock::time_point s_window;
+        static uint32_t s_reads = 0;
+        const auto now = std::chrono::steady_clock::now();
+
+        if (now - s_window > std::chrono::milliseconds(15)) {
+            s_window = now;
+            s_reads = 0;
+        }
+
+        return s_reads++ < 4;
+    }
+
+    // A lower detail as the 3.3.5 reader takes it (Retail::PrepareWmoGroup's output): MOGP's first chunks in its order,
+    // every batch's material in the root. A file the preparer couldn't take is served raw, and read by position it
+    // indexes materials past the list (a crash in Kul Tiras, 2026-11-22).
+    bool SxcLodGroupReadable(const uint8_t* data, uint32_t size, uint32_t materials) {
+        if (size < 20 + 0x44 || std::memcmp(data + 12, "PGOM", 4) != 0) {
+            return false;
+        }
+
+        const uint8_t* at = data + 20 + 0x44;
+        const uint8_t* end = data + std::min<size_t>(size, 20 + static_cast<size_t>(*reinterpret_cast<const uint32_t*>(data + 16)));
+        static const char* const kOrder[] = { "YPOM", "IVOM", "TVOM", "RNOM", "VTOM", "ABOM" };
+
+        for (const char* tag : kOrder) {
+            // The faces: MOPY, or retail's MPY2 (16-bit flags and materials, kept by the preparer).
+            const bool faces = tag == kOrder[0] && at + 8 <= end && std::memcmp(at, "2YPM", 4) == 0;
+
+            if (at + 8 > end || (!faces && std::memcmp(at, tag, 4) != 0)) {
+                return false;
+            }
+
+            const uint32_t chunk = *reinterpret_cast<const uint32_t*>(at + 4);
+
+            if (chunk > static_cast<size_t>(end - at - 8)) {
+                return false;
+            }
+
+            if (tag == kOrder[5]) {
+                for (uint32_t b = 0; b + sizeof(SMOBatchFile) <= chunk; b += sizeof(SMOBatchFile)) {
+                    if (reinterpret_cast<const SMOBatchFile*>(at + 8 + b)->Material(materials) >= materials) {
+                        return false;
+                    }
+                }
+            }
+
+            at += 8 + chunk;
+        }
+
+        return true;
+    }
+}
+
+CMapObjGroup* CMapObj::SxcLodGroup(int32_t groupIndex, float distance) {
+    CMapObjGroup* base = this->GetGroup(groupIndex, 0);
+
+    if (!base || distance < 0.0f || !this->m_header || !(this->m_header->m_flags & 0x10) || groupIndex < 0 || groupIndex >= this->m_groupInfoCount) {
+        return base;
+    }
+
+    const uint32_t level = SXC::Wmo::LodLevel(distance, this->m_header->m_numLod);
+
+    if (!level || level > kSxcLodLevels) {
+        return base;
+    }
+
+    SxcLodSet& set = s_sxcLods[this];
+
+    if (set.groups.size() < static_cast<size_t>(this->m_groupInfoCount)) {
+        set.groups.resize(this->m_groupInfoCount, {});
+        set.missing.resize(this->m_groupInfoCount, {});
+    }
+
+    CMapObjGroup*& slot = set.groups[groupIndex][level - 1];
+
+    if (slot || set.missing[groupIndex][level - 1] || !SxcLodReadBudget()) {
+        return slot ? slot : base;
+    }
+
+    char fileName[256];
+    SStrCopy(fileName, this->m_wmoName, sizeof(fileName));
+    char* ext = strrchr(fileName, '.');
+    SFileImpl* file = nullptr;
+
+    if (!ext || static_cast<size_t>(ext - fileName) + 16 > sizeof(fileName)) {
+        set.missing[groupIndex][level - 1] = true;
+        return base;
+    }
+
+    SStrPrintf(ext, sizeof(fileName) - static_cast<size_t>(ext - fileName), "_%03d_lod%u.wmo", groupIndex, level);
+
+    if (!SFile::FileExists(fileName) || !CMap::SafeOpen(fileName, &file)) {
+        set.missing[groupIndex][level - 1] = true;
+        char key[300];
+        SStrPrintf(key, sizeof key, "wmo-lod-missing %s", this->m_wmoName);
+        SXC::LogOnce(key, "WMO %s: lower detail %s missing (flag 0x10, numLod %u): the full group draws there", this->m_wmoName, fileName,
+                     static_cast<uint32_t>(this->m_header->m_numLod));
+        return base;
+    }
+
+    CMapObjGroup* group = CMap::AllocMapObjGroup();
+
+    if (!group) {
+        SFileCloseFile(file);
+        return base;
+    }
+
+    group->m_fileSize = SFileGetFileSize(file, nullptr);
+    group->m_filePtr = SMemAlloc(group->m_fileSize, __FILE__, __LINE__, 0);
+    group->m_parent = this;
+    CMap::SafeRead(fileName, file, group->m_filePtr, group->m_fileSize);
+    SFileCloseFile(file);
+
+    if (!SxcLodGroupReadable(static_cast<const uint8_t*>(group->m_filePtr), static_cast<uint32_t>(group->m_fileSize),
+                             static_cast<uint32_t>(this->m_materialsCount))) {
+        SMemFree(group->m_filePtr, __FILE__, __LINE__, 0);
+        group->m_filePtr = nullptr;
+        CMap::FreeMapObjGroup(group);
+        set.missing[groupIndex][level - 1] = true;
+        char key[300];
+        SStrPrintf(key, sizeof key, "wmo-lod-unreadable %s", this->m_wmoName);
+        SXC::LogOnce(key, "WMO %s: lower detail %s can't be read (not prepared: see RetailModels.log); the full group draws there",
+                     this->m_wmoName, fileName);
+        return base;
+    }
+
+    group->Create();
+    slot = group;
+
+    char key[300];
+    SStrPrintf(key, sizeof key, "wmo-lod %s", this->m_wmoName);
+    SXC::LogOnce(key, "WMO %s: draws its lower details from a distance (numLod %u; first: group %d at level %u, %.0f yd)", this->m_wmoName,
+                 static_cast<uint32_t>(this->m_header->m_numLod), groupIndex, level, distance);
+    return group;
+}
+
+bool CMapObj::SxcLodHidesDoodads(int32_t groupIndex, float distance) {
+    if (!this->m_isGroupLoaded) {
+        return false;
+    }
+
+    CMapObjGroup* base = this->GetGroup(groupIndex, 0);
+    CMapObjGroup* drawn = this->SxcLodGroup(groupIndex, distance);
+    return base && drawn && drawn != base && drawn->m_doodadRefListCount == 0 && base->m_doodadRefListCount > 0;
+}
+
+void CMapObj::SxcFreeLods() {
+    const auto found = s_sxcLods.find(this);
+
+    if (found == s_sxcLods.end()) {
+        return;
+    }
+
+    for (auto& levels : found->second.groups) {
+        for (CMapObjGroup*& group : levels) {
+            if (group) {
+                CMap::FreeMapObjGroup(group);
+                group = nullptr;
+            }
+        }
+    }
+
+    s_sxcLods.erase(found);
+}
+
 // VERIFY: 73f59e5b manual
 // OFFSET: 0x007AC060
 void CMapObj::RenderThruPortals(uint32_t groupNum, uint32_t fromGroup, CRect& ndcRect, uint32_t depth, int32_t interior) {
@@ -1383,6 +1668,18 @@ void CMapObj::RenderThruPortals(uint32_t groupNum, uint32_t fromGroup, CRect& nd
 
     if (!group || (group->m_flags & 0x10000)) {
         return;
+    }
+
+    // SXC: a split child (retail, 9.2+) has no portals: the camera standing in it is in its parent's room, so the walk
+    // goes from the parent (which draws the children with it, below).
+    if ((group->m_sxcFlags2 & CMapObjGroup::kSplitChild) && group->m_sxcSplitIndex >= 0 && group->m_sxcSplitIndex < this->m_groupInfoCount &&
+        static_cast<uint32_t>(group->m_sxcSplitIndex) != groupNum) {
+        CMapObjGroup* parent = this->GetGroup(group->m_sxcSplitIndex, 0);
+
+        if (parent && (parent->m_sxcFlags2 & CMapObjGroup::kSplitParent)) {
+            this->RenderThruPortals(static_cast<uint32_t>(group->m_sxcSplitIndex), fromGroup, ndcRect, depth, interior);
+            return;
+        }
     }
 
     if (interior && (group->m_flags & 0x48)) {
@@ -1397,6 +1694,27 @@ void CMapObj::RenderThruPortals(uint32_t groupNum, uint32_t fromGroup, CRect& nd
 
     if (CMapObj::gRenderCallback) {
         CMapObj::gRenderCallback(groupNum, CMapObj::gRenderUserParam);
+
+        // SXC: a split parent's children are parts of its room: seen wherever it is, through the same portal view.
+        // The chain runs through the children's headers (first child from the parent, then each child's next); a
+        // child not loaded yet ends it for this frame.
+        if (group->m_sxcFlags2 & CMapObjGroup::kSplitParent) {
+            int32_t child = group->m_sxcSplitIndex;
+
+            for (uint32_t n = 0; child >= 0 && child < this->m_groupInfoCount && n < 256; n++) {
+                CMapObjGroup* part = this->GetGroup(child, 0);
+
+                if (!part || !(part->m_sxcFlags2 & CMapObjGroup::kSplitChild) || part->m_sxcSplitIndex != static_cast<int32_t>(groupNum)) {
+                    break;
+                }
+
+                if (!(part->m_flags & 0x10000)) {
+                    CMapObj::gRenderCallback(static_cast<uint32_t>(child), CMapObj::gRenderUserParam);
+                }
+
+                child = part->m_sxcNextSplitChild;
+            }
+        }
     }
 
     if (!group->m_portalCount) {
@@ -1583,7 +1901,7 @@ void CMapObj::ExteriorRender(CMapObjGroup* group, uint32_t index) {
         }
 
         batch.m_flags |= 0xF0;
-        SMOMaterial& material = this->m_materialList[batch.m_texture];
+        SMOMaterial& material = this->m_materialList[batch.m_material];
         CTexture* texture = material.Textures()[0];
         CGxTex* gxTex0 = TextureGetGxTex(texture, 0, nullptr);
 
@@ -1702,7 +2020,7 @@ void CMapObj::InteriorRender(CMapObjGroup* group, uint32_t index) {
         }
 
         batch.m_flags |= 0xF0;
-        SMOMaterial& material = this->m_materialList[batch.m_texture];
+        SMOMaterial& material = this->m_materialList[batch.m_material];
         CTexture* texture = material.Textures()[0];
         CGxTex* gxTex0 = TextureGetGxTex(texture, 0, nullptr);
 
@@ -2091,6 +2409,8 @@ void CMapObj::Clear() {
         MapObjCata::ReleaseExtraTextures(this->m_materialList[i]);
         MapObjCata::ClearNote(this->m_materialList[i]);
     }
+
+    this->SxcFreeLods();  // SXC: retail's LOD groups, beside the groups
 
     for (uint32_t i = 0; i < static_cast<uint32_t>(this->m_mapObjGroupCount); i++) {
         CMap::FreeMapObjGroup(this->m_mapObjGroupArray[i]);
@@ -2861,8 +3181,494 @@ void CMapObjDef::CullMapObjDefGroupFromExterior(CMapObjDefGroup* mapObjDefGroup,
 
 // VERIFY: 7164266f manual
 // OFFSET: 0x007BF740
+// SXC: a doodad listed (MODR) by a group it lies far outside of, while it stands inside another group: Blizzard's
+// WMOs have such slips in about one in ten (Seyri, 2026-11-21: patch-V's 392 WMOs with doodads, 38 with 224 placements,
+// Cataclysm to The War Within; the Crestfall tunnel's bush popping in, lit as outdoors). Drawn with the group that
+// lists it, the doodad only shows while that group is visible and takes that group's light. The group it stands in
+// (the smallest holding it; the groups' boxes are the root's), or null to keep the listing group.
+static SXC::Settings::Bool& FixDoodadGroups() {
+    static SXC::Settings::Bool s_setting("Wmo", "FixDoodadGroups", true, "WMOs: doodads to the group they stand in",
+        "A WMO doodad listed by a group it lies more than 5 yd outside of, while it stands inside another group, is drawn and "
+        "lit with the group it stands in (a slip in about one in ten of Blizzard's WMOs: the doodad popped in only while the "
+        "wrong group was visible, lit as outdoors). The log names each one moved. Takes effect for WMOs loaded afterwards.");
+    return s_setting;
+}
+
+// SXC: retail's material UV animation (MOUV, passed on by Retail::PrepareWmoRoot after what 3.3.5 reads): per material
+// the first and second UV sets' speeds in UV per second (the casino's roulette floor glow, its conveyor belts; 6
+// materials in patch-V). The batch's offsets now, wrapped to 0..1, or false where the material doesn't move.
+static bool SxcUvScroll(const CMapObj* mapObj, uint32_t material, float out[4]) {
+    struct Speeds {
+        const void* data = nullptr;
+        const float* speeds = nullptr;
+        uint32_t count = 0;
+    };
+    static std::unordered_map<const CMapObj*, Speeds> s_speeds;
+    Speeds& s = s_speeds[mapObj];
+
+    if (s.data != mapObj->m_pWmoData) {
+        s = Speeds{};
+        s.data = mapObj->m_pWmoData;
+        const uint8_t* at = static_cast<const uint8_t*>(mapObj->m_pWmoData);
+        const uint8_t* end = at ? at + mapObj->m_wmoFileSize : nullptr;
+
+        while (at && at + 8 <= end) {
+            uint32_t token, size;
+            std::memcpy(&token, at, 4);
+            std::memcpy(&size, at + 4, 4);
+
+            if (size > static_cast<size_t>(end - at - 8)) {
+                break;
+            }
+
+            if (token == 0x4D4F5556) {   // 'MOUV'
+                s.speeds = reinterpret_cast<const float*>(at + 8);
+                s.count = size / 16;
+                break;
+            }
+
+            at += 8 + size;
+        }
+    }
+
+    if (!s.speeds || material >= s.count) {
+        return false;
+    }
+
+    const float* v = s.speeds + material * 4;
+
+    if (!v[0] && !v[1] && !v[2] && !v[3]) {
+        return false;
+    }
+
+    const double t = static_cast<double>(OsGetAsyncTimeMs()) * 0.001;
+
+    for (int k = 0; k < 4; k++) {
+        out[k] = static_cast<float>(std::fmod(static_cast<double>(v[k]) * t, 1.0));
+    }
+
+    return true;
+}
+
+bool CMapObj::SxcRetail() const {
+    struct Known {
+        const void* data = nullptr;
+        bool retail = false;
+    };
+    static std::unordered_map<const CMapObj*, Known> s_known;
+    Known& k = s_known[this];
+
+    if (k.data != this->m_pWmoData) {
+        k = Known{};
+        k.data = this->m_pWmoData;
+        const uint8_t* at = static_cast<const uint8_t*>(this->m_pWmoData);
+        const uint8_t* end = at ? at + this->m_wmoFileSize : nullptr;
+
+        while (at && at + 8 <= end) {
+            uint32_t token, size;
+            std::memcpy(&token, at, 4);
+            std::memcpy(&size, at + 4, 4);
+
+            if (size > static_cast<size_t>(end - at - 8)) {
+                break;
+            }
+
+            if (token == 0x53585254) {   // 'SXRT'
+                k.retail = true;
+                break;
+            }
+
+            at += 8 + size;
+        }
+    }
+
+    return k.retail;
+}
+
+static SXC::Settings::Bool& DoodadLightFromFloor() {
+    static SXC::Settings::Bool s_setting("Wmo", "DoodadLightFromFloor", true, "WMOs: unlit doodads lit from the floor",
+        "Retail WMOs (Battle for Azeroth on) give many interior doodads a colour that isn't their light, which 3.3.5 takes as "
+        "their light (diffuse and ambient), so they draw black: (0, 0, 0) with alpha 255, no colour of their own (5,130 in "
+        "patch-V; stock never writes it), and an alpha below 255, an index of one of the WMO's lights used instead of the "
+        "colour (2,775; often a dark colour, the doodad far outside that light's reach). On: such a doodad takes its light "
+        "from the baked vertex colours of the floor below it, as 3.3.5 lights units in interiors; mid grey where no floor is "
+        "found. Takes effect for WMOs loaded afterwards.");
+    return s_setting;
+}
+
+static SXC::Settings::Int& DoodadRetailLight() {
+    static SXC::Settings::Int s_setting("Wmo", "DoodadRetailLight", 2, 0, 2, "WMOs: retail doodads' light",
+        "How retail WMOs' interior doodads are lit (kb: modern-wmos, MDDI). Files with MDDI (Battle for Azeroth's later "
+        "exports on) store only the extra local light in a doodad's colour - fires, lamps; black for none - with MDDI its "
+        "brightness (above 1 for glows): the doodad gets the group's ambient (MDAL, else the WMO's) plus colour x "
+        "max(1, MDDI). Older files store the whole light, as stock does; where that is just the WMO's ambient, the "
+        "group's own ambient (MDAL) is taken. A colour alpha below 255 names one of the WMO's lights (MOLT), added by "
+        "distance - full inside its start, none past its end, linear between [ours: retail's curve unknown]. 0: the "
+        "old way (the colour as it is; black and light-index doodads lit from the floor). 1: that light as the doodad's "
+        "ambient and its directional light, as 3.3.5 uses a doodad colour (dark ones raised to a minimum). 2: split - "
+        "the ambient is the group's (dark and moody, as retail's screenshots), the colour only the directional light "
+        "(wowdev: it overrides the sun colour), no minimum; an older file's colour equal to the WMO's ambient adds "
+        "nothing - the default (Seyri, 2026-11-29: the Kul Tiras ship's lower deck like retail's wallpapers, 1 far "
+        "too tinted). Takes effect for WMOs loaded afterwards (leave the area so they unload).");
+    return s_setting;
+}
+
+// SXC: a chunk of a retail root that Retail::PrepareWmoRoot passes on after what 3.3.5 reads (MDDI, the ambient
+// volumes), in the file the map object keeps.
+static const uint8_t* RootChunk(const CMapObj* obj, uint32_t wanted, uint32_t& size) {
+    size = 0;
+    const uint8_t* at = static_cast<const uint8_t*>(obj->m_pWmoData);
+    const uint8_t* end = at ? at + obj->m_wmoFileSize : nullptr;
+
+    while (at && at + 8 <= end) {
+        uint32_t token, length;
+        std::memcpy(&token, at, 4);
+        std::memcpy(&length, at + 4, 4);
+
+        if (length > static_cast<size_t>(end - at - 8)) {
+            break;
+        }
+
+        if (token == wanted) {
+            size = length;
+            return at + 8;
+        }
+
+        at += 8 + length;
+    }
+
+    return nullptr;
+}
+
+// SXC: a retail root's MDDI (one float per MODD entry; copied only when it has data).
+static const float* DoodadIntensities(const CMapObj* obj, uint32_t& count) {
+    uint32_t size = 0;
+    const uint8_t* data = RootChunk(obj, 0x4D444449, size);   // 'MDDI'
+    count = size / 4;
+    return reinterpret_cast<const float*>(data);
+}
+
+static SXC::Settings::Bool& AmbientVolumes() {
+    static SXC::Settings::Bool s_setting("Wmo", "AmbientVolumes", true, "WMOs: ambient volumes",
+        "Retail WMOs from Dragonflight on (Undermine, the casino) carry ambient volumes: one for the whole WMO (MAVG), "
+        "spheres (MAVD: full inside their start, fading to their end) and boxes (MBVD: full inside, fading over their end "
+        "distance outside), listed by the groups they reach (MAVR / MBVR). Each has three colours - with flag 0x1 up, "
+        "sides and down [believed], else the first alone. On: the ambient comes from them - the WMO-wide one, then each "
+        "volume blended in by its weight. Walls: evaluated at their group's centre, by the surface's facing (up, sides, "
+        "down), live. Doodads: at their own spot, one colour (up, twice the sides and down, averaged), as they load "
+        "(the Ray panel's Relight WMO doodads redoes it). All-black volumes (most of them, Battle for Azeroth's too) "
+        "are none.");
+    return s_setting;
+}
+
+// SXC: an ambient volume's three colours - up, sides, down [believed] with flag 0x1, else the first for all three -
+// or false when it is all black (none).
+static bool VolumeColor(const uint8_t* colors, uint32_t flags, CImVector out[3]) {
+    CImVector c[3];
+    std::memcpy(c, colors, 12);
+    const bool three = (flags & 0x1) != 0;
+
+    if (!c[0].r && !c[0].g && !c[0].b && (!three || (!c[1].r && !c[1].g && !c[1].b && !c[2].r && !c[2].g && !c[2].b))) {
+        return false;
+    }
+
+    for (int k = 0; k < 3; k++) {
+        out[k] = three ? c[k] : c[0];
+        out[k].a = 0xFF;
+    }
+
+    return true;
+}
+
+// SXC: the ambient the volumes give at `pos` (the WMO's frame) in `group`, starting from `base`: up, sides, down. False
+// when no volume applies.
+static bool VolumeAmbient3(const CMapObj* obj, const CMapObjGroup* group, const C3Vector& pos, CImVector base, CImVector out[3]) {
+    bool any = false;
+    float rgb[3][3];
+    for (int k = 0; k < 3; k++) {
+        rgb[k][0] = base.r;
+        rgb[k][1] = base.g;
+        rgb[k][2] = base.b;
+    }
+
+    auto blend = [&](const CImVector* c, float w) {
+        for (int k = 0; k < 3; k++) {
+            rgb[k][0] += (c[k].r - rgb[k][0]) * w;
+            rgb[k][1] += (c[k].g - rgb[k][1]) * w;
+            rgb[k][2] += (c[k].b - rgb[k][2]) * w;
+        }
+        any = true;
+    };
+
+    uint32_t size = 0;
+    if (const uint8_t* mavg = RootChunk(obj, 0x4D415647, size); mavg && size >= 48) {   // 'MAVG'
+        uint32_t flags;
+        std::memcpy(&flags, mavg + 32, 4);
+        CImVector c[3];
+        if (VolumeColor(mavg + 20, flags, c)) {
+            blend(c, 1.0f);
+        }
+    }
+
+    if (group && group->m_sxcSphereRefCount) {
+        const uint8_t* mavd = RootChunk(obj, 0x4D415644, size);   // 'MAVD'
+        for (uint32_t i = 0; mavd && i < group->m_sxcSphereRefCount; i++) {
+            const uint32_t k = group->m_sxcSphereRefs[i];
+            if ((k + 1) * 48 > size) {
+                continue;
+            }
+
+            const uint8_t* e = mavd + k * 48;
+            float sphere[5];
+            uint32_t flags;
+            std::memcpy(sphere, e, 20);
+            std::memcpy(&flags, e + 32, 4);
+            CImVector c[3];
+            if (!VolumeColor(e + 20, flags, c)) {
+                continue;
+            }
+
+            const float dx = pos.x - sphere[0], dy = pos.y - sphere[1], dz = pos.z - sphere[2];
+            const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const float start = sphere[3], end = sphere[4];
+            const float w = d <= start ? 1.0f : (d >= end || end <= start) ? 0.0f : 1.0f - (d - start) / (end - start);
+            if (w > 0.0f) {
+                blend(c, w);
+            }
+        }
+    }
+
+    if (group && group->m_sxcBoxRefCount) {
+        const uint8_t* mbvd = RootChunk(obj, 0x4D425644, size);   // 'MBVD'
+        for (uint32_t i = 0; mbvd && i < group->m_sxcBoxRefCount; i++) {
+            const uint32_t k = group->m_sxcBoxRefs[i];
+            if ((k + 1) * 128 > size) {
+                continue;
+            }
+
+            // Six planes (normal, distance; inside where n . p <= d for all - checked against the casino's groups), the
+            // fade distance outside, the three colours, flags.
+            const uint8_t* e = mbvd + k * 128;
+            float planes[25];
+            uint32_t flags;
+            std::memcpy(planes, e, 100);
+            std::memcpy(&flags, e + 112, 4);
+            CImVector c[3];
+            if (!VolumeColor(e + 100, flags, c)) {
+                continue;
+            }
+
+            float outside = 0.0f;
+            for (int p = 0; p < 6; p++) {
+                const float* n = planes + p * 4;
+                outside = std::max(outside, n[0] * pos.x + n[1] * pos.y + n[2] * pos.z - n[3]);
+            }
+
+            const float fade = planes[24];
+            const float w = outside <= 0.0f ? 1.0f : (fade <= 0.0f || outside >= fade) ? 0.0f : 1.0f - outside / fade;
+            if (w > 0.0f) {
+                blend(c, w);
+            }
+        }
+    }
+
+    for (int k = 0; k < 3; k++) {
+        out[k].r = static_cast<uint8_t>(std::min(255.0f, rgb[k][0] + 0.5f));
+        out[k].g = static_cast<uint8_t>(std::min(255.0f, rgb[k][1] + 0.5f));
+        out[k].b = static_cast<uint8_t>(std::min(255.0f, rgb[k][2] + 0.5f));
+        out[k].a = 0xFF;
+    }
+
+    return any;
+}
+
+// SXC: a doodad's single ambient from the volumes: up, twice the sides and down, averaged.
+static bool VolumeAmbient(const CMapObj* obj, const CMapObjGroup* group, const C3Vector& pos, CImVector base, CImVector& out) {
+    CImVector c[3];
+    if (!VolumeAmbient3(obj, group, pos, base, c)) {
+        return false;
+    }
+
+    out.r = static_cast<uint8_t>((c[0].r + 2 * c[1].r + c[2].r) / 4);
+    out.g = static_cast<uint8_t>((c[0].g + 2 * c[1].g + c[2].g) / 4);
+    out.b = static_cast<uint8_t>((c[0].b + 2 * c[1].b + c[2].b) / 4);
+    out.a = 0xFF;
+    return true;
+}
+
+// SXC: a group's walls' ambient from the volumes (CMapObjGroup::SetLighting, mode 3), at the group's centre: up, sides,
+// down for our WMO shader (v13, v10, v14). False when none applies.
+bool CMapObj::SxcGroupVolumeAmbient(const CMapObjGroup* group, CImVector out[3]) {
+    if (!group || !group->m_parent || !AmbientVolumes().Get() || !group->m_parent->SxcRetail()) {
+        return false;
+    }
+
+    const C3Vector centre((group->m_bbox.b.x + group->m_bbox.t.x) * 0.5f, (group->m_bbox.b.y + group->m_bbox.t.y) * 0.5f,
+                          (group->m_bbox.b.z + group->m_bbox.t.z) * 0.5f);
+    return VolumeAmbient3(group->m_parent, group, centre, group->SxcAmbient(), out);
+}
+
+// SXC: a retail interior doodad's light (see DoodadRetailLight).
+static void LightRetailDoodad(CMapDoodadDef* mapDoodadDef, const SMODoodadDef* doodadDef, uint16_t doodadRef, CMapObj* mapObj, uint32_t groupNum, bool split) {
+    const CImVector& c = doodadDef->m_color;
+    const CMapObjGroup* group = mapObj->GetGroup(static_cast<int32_t>(groupNum), 0);
+    CImVector ambient = group ? group->SxcAmbient(true) : mapObj->m_argbColor;
+    const CImVector& root = mapObj->m_argbColor;
+
+    if (AmbientVolumes().Get()) {
+        CImVector fromVolumes;
+        if (VolumeAmbient(mapObj, group, doodadDef->m_position, ambient, fromVolumes)) {
+            ambient = fromVolumes;
+        }
+    }
+    // Split: the colour is only the directional light, the ambient the group's (added to nothing here).
+    const float base = split ? 0.0f : 1.0f;
+
+    uint32_t intensities = 0;
+    const float* mddi = DoodadIntensities(mapObj, intensities);
+    float r, g, b;
+
+    if (mddi && doodadRef < intensities) {
+        const float k = std::max(1.0f, mddi[doodadRef]);
+        r = ambient.r * base + c.r * k;
+        g = ambient.g * base + c.g * k;
+        b = ambient.b * base + c.b * k;
+    } else if (c.r == root.r && c.g == root.g && c.b == root.b) {
+        r = ambient.r * base;
+        g = ambient.g * base;
+        b = ambient.b * base;
+    } else {
+        r = c.r;
+        g = c.g;
+        b = c.b;
+    }
+
+    if (c.a != 0xFF && mapObj->m_lightList && c.a < mapObj->m_ligtsCount) {
+        const SMOLight& light = mapObj->m_lightList[c.a];
+        const C3Vector d = doodadDef->m_position - light.m_position;
+        const float dist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+        float reach = 1.0f;
+        if (dist >= light.m_attenEnd) {
+            reach = 0.0f;
+        } else if (dist > light.m_attenStart && light.m_attenEnd > light.m_attenStart) {
+            reach = 1.0f - (dist - light.m_attenStart) / (light.m_attenEnd - light.m_attenStart);
+        }
+
+        const float k = reach * light.m_intensity;
+        r += light.m_color.r * k;
+        g += light.m_color.g * k;
+        b += light.m_color.b * k;
+    }
+
+    CImVector color;
+    color.r = static_cast<uint8_t>(std::min(255.0f, r + 0.5f));
+    color.g = static_cast<uint8_t>(std::min(255.0f, g + 0.5f));
+    color.b = static_cast<uint8_t>(std::min(255.0f, b + 0.5f));
+    color.a = 0xFF;
+
+    CImVector limit;
+    *reinterpret_cast<uint32_t*>(&limit) = split ? 0 : MIN_DOODAD_DIRCOLOR;
+    mapDoodadDef->AdjustLightmap(&color, &mapDoodadDef->m_m2DiffuseColor, limit, &mapDoodadDef->m_m2AmbientColor, MAX_AMBIENT);
+
+    if (split) {
+        CImVector unused;
+        CImVector room = ambient;
+        room.a = 0xFF;
+        mapDoodadDef->AdjustLightmap(&room, &unused, limit, &mapDoodadDef->m_m2AmbientColor, MAX_AMBIENT);
+    }
+
+    // Daylight through openings, as stock blends a floor-lit doodad (CMapDoodadDef::QueryInteriorLighting): over a
+    // transition face (flag 0x1) the floor's vertex alpha is the outdoor share, and the doodad's light moves that far
+    // toward the day's (stock: once, as it loads; ours follows the time of day, CMapDoodadDef::SxcSetOutdoor).
+    C3Segment seg;
+    seg.b = C3Vector(doodadDef->m_position.x, doodadDef->m_position.y, doodadDef->m_position.z + 1.5f);
+    seg.t = C3Vector(doodadDef->m_position.x, doodadDef->m_position.y, doodadDef->m_position.z - 1760.0f);
+    CImVector floor;
+    *reinterpret_cast<uint32_t*>(&floor) = 0;
+    uint8_t transition = 0;
+
+    mapDoodadDef->m_sxcOutdoor = 0;
+    if (mapObj->QueryLighting(groupNum, seg, &floor, &transition) && transition && floor.a) {
+        mapDoodadDef->SxcSetOutdoor(floor.a);   // blended now and, with [World] DoodadDaylightLive, as the day goes on
+    }
+}
+
+// SXC: an interior doodad's light where its MODD colour isn't one (see DoodadLightFromFloor), or the retail rule
+// (see DoodadRetailLight); 3.3.5 ignores the alpha.
+static void LightUnlitDoodad(CMapDoodadDef* mapDoodadDef, const SMODoodadDef* doodadDef, uint16_t doodadRef, CMapObj* mapObj, CMapObjDef* mapObjDef, uint32_t groupNum) {
+    const CImVector& c = doodadDef->m_color;
+    const bool unlit = !c.r && !c.g && !c.b && c.a == 0xFF;
+    const bool lightIndex = c.a != 0xFF;
+
+    if (mapObj->SxcRetail() && DoodadRetailLight().Get()) {
+        LightRetailDoodad(mapDoodadDef, doodadDef, doodadRef, mapObj, groupNum, DoodadRetailLight().Get() == 2);
+        return;
+    }
+
+    if (!(unlit || lightIndex) || !DoodadLightFromFloor().Get()) {
+        return;
+    }
+
+    if (mapDoodadDef->QueryInteriorLighting(mapObjDef, static_cast<int32_t>(groupNum), nullptr, nullptr)) {
+        return;
+    }
+
+    CImVector grey;
+    grey.r = grey.g = grey.b = 0x7F;
+    grey.a = 0xFF;
+    CImVector limit;
+    *reinterpret_cast<uint32_t*>(&limit) = MIN_INTERIOR_DIRCOLOR;
+    mapDoodadDef->AdjustLightmap(&grey, &mapDoodadDef->m_m2DiffuseColor, limit, &mapDoodadDef->m_m2AmbientColor, MAX_AMBIENT);
+}
+
+static CMapObjDefGroup* DoodadHolder(CMapObj* mapObj, CMapObjDef* mapObjDef, uint32_t listing, uint16_t doodadRef, const C3Vector& pos) {
+    auto gap = [&pos](const CAaBox& box) {
+        const float dx = std::max({ box.b.x - pos.x, 0.0f, pos.x - box.t.x });
+        const float dy = std::max({ box.b.y - pos.y, 0.0f, pos.y - box.t.y });
+        const float dz = std::max({ box.b.z - pos.z, 0.0f, pos.z - box.t.z });
+        return std::sqrt(dx * dx + dy * dy + dz * dz);
+    };
+
+    CAaBox box;
+    mapObj->GetGroupBounds(&box, static_cast<int32_t>(listing));
+    const float outside = gap(box);
+
+    if (outside <= 5.0f) {
+        return nullptr;
+    }
+
+    int32_t best = -1;
+    float bestVolume = 0.0f;
+
+    for (int32_t g = 0; g < mapObj->m_groupInfoCount; g++) {
+        mapObj->GetGroupBounds(&box, g);
+        const float volume = (box.t.x - box.b.x) * (box.t.y - box.b.y) * (box.t.z - box.b.z);
+
+        if (static_cast<uint32_t>(g) != listing && gap(box) == 0.0f && (best < 0 || volume < bestVolume)) {
+            best = g;
+            bestVolume = volume;
+        }
+    }
+
+    const uint32_t defGroups = mapObjDef->m_defGroups.m_count == 0xFFFFFFFF ? mapObjDef->m_defGroups.m_dynamic.m_count : mapObjDef->m_defGroups.m_count;
+
+    if (best < 0 || static_cast<uint32_t>(best) >= defGroups) {
+        return nullptr;
+    }
+
+    char key[320];
+    SStrPrintf(key, sizeof(key), "wmo-doodad-group %s %u", mapObj->m_wmoName, doodadRef);
+    SXC::LogOnce(key, "WMO doodads: %s placement %u listed by group %u (%.0f yd outside it), drawn with group %d it stands in",
+                 mapObj->m_wmoName, doodadRef, listing, outside, best);
+    return mapObjDef->m_defGroups[best];
+}
+
 void CMapObj::CreateRefs(CMapObj* mapObj, CMapObjGroup* mapObjGroup, CMapObjDef* mapObjDef, CMapObjDefGroup* mapObjDefGroup) {
+    const bool fixGroups = FixDoodadGroups().Get();
+    CMapObjDefGroup* const listingGroup = mapObjDefGroup;
+
     for (uint32_t i = 0; i < static_cast<uint32_t>(mapObjGroup->m_doodadRefListCount); i++) {
+        mapObjDefGroup = listingGroup;
         uint16_t doodadRef = mapObjGroup->m_doodadRefList[i];
         int32_t doodadSet = mapObj->GetDoodadSet(doodadRef);
         int32_t overrideSet = 0;
@@ -2887,26 +3693,159 @@ void CMapObj::CreateRefs(CMapObj* mapObj, CMapObjGroup* mapObjGroup, CMapObjDef*
             }
         }
 
-        SMODoodadDef* doodadDef = &mapObj->m_doodadDefList[doodadRef];
-        CMapDoodadDef* mapDoodadDef = CMap::CreateDoodadDef(doodadRef, doodadDef, &mapObj->m_doodadNameList[doodadDef->m_flags & 0xFFFFFF], mapObjDef->m_hashval + 1, &mapObjDef->m_mat, static_cast<uint16_t>(overrideSet));
-        CMapBaseObjLink* link = CMap::AllocBaseObjLink(mapDoodadDef);
-        link->m_ref = mapObjDefGroup;
+        CreateRef(mapObj, mapObjDef, listingGroup, doodadRef, overrideSet, fixGroups);
+    }
 
-        if (overrideSet) {
-            mapObjDefGroup->m_doodadDefLinkList.LinkToHead(link);
-        } else {
-            mapObjDefGroup->m_doodadDefLinkList.LinkToTail(link);
-        }
+    listingGroup->m_flags = static_cast<MapObjFlag>(listingGroup->m_flags | 0x8);
+}
 
-        if (!(mapObjDefGroup->m_flags & 0x2) || (mapDoodadDef->m_flags & 0x4)) {
-            mapDoodadDef->m_diffuseLightScale = 1.0f;
-            mapDoodadDef->m_flags = static_cast<MapObjFlag>((mapDoodadDef->m_flags & ~0x2) | 0x4);
-        } else {
-            mapDoodadDef->m_flags = static_cast<MapObjFlag>(mapDoodadDef->m_flags | 0x2);
+// One placement of a group's doodad list, as CreateRefs makes it (also the tools' doodad set switch).
+void CMapObj::CreateRef(CMapObj* mapObj, CMapObjDef* mapObjDef, CMapObjDefGroup* listingGroup, uint16_t doodadRef, int32_t overrideSet, bool fixGroups) {
+    CMapObjDefGroup* mapObjDefGroup = listingGroup;
+    SMODoodadDef* doodadDef = &mapObj->m_doodadDefList[doodadRef];
+
+    // SXC: listed by the wrong group: drawn and lit with the group it stands in.
+    if (fixGroups) {
+        if (CMapObjDefGroup* holder = DoodadHolder(mapObj, mapObjDef, listingGroup->m_groupNum, doodadRef, doodadDef->m_position)) {
+            mapObjDefGroup = holder;
         }
     }
 
-    mapObjDefGroup->m_flags = static_cast<MapObjFlag>(mapObjDefGroup->m_flags | 0x8);
+    CMapDoodadDef* mapDoodadDef = CMap::CreateDoodadDef(doodadRef, doodadDef, &mapObj->m_doodadNameList[doodadDef->m_flags & 0xFFFFFF], mapObjDef->m_hashval + 1, &mapObjDef->m_mat, static_cast<uint16_t>(overrideSet));
+    mapDoodadDef->m_sxcDoodadRef = doodadRef;   // SXC: for SxcRelightDoodads, SxcShowDoodadSet
+    CMapBaseObjLink* link = CMap::AllocBaseObjLink(mapDoodadDef);
+    link->m_ref = mapObjDefGroup;
+
+    if (overrideSet) {
+        mapObjDefGroup->m_doodadDefLinkList.LinkToHead(link);
+    } else {
+        mapObjDefGroup->m_doodadDefLinkList.LinkToTail(link);
+    }
+
+    if (!(mapObjDefGroup->m_flags & 0x2) || (mapDoodadDef->m_flags & 0x4)) {
+        mapDoodadDef->m_diffuseLightScale = 1.0f;
+        mapDoodadDef->m_flags = static_cast<MapObjFlag>((mapDoodadDef->m_flags & ~0x2) | 0x4);
+    } else {
+        mapDoodadDef->m_flags = static_cast<MapObjFlag>(mapDoodadDef->m_flags | 0x2);
+        LightUnlitDoodad(mapDoodadDef, doodadDef, doodadRef, mapObj, mapObjDef, mapObjDefGroup->m_groupNum);
+    }
+}
+
+// SXC: shows one doodad set of a placed WMO beside set 0 (the tools' switch, to look through a WMO's sets). Doodads of
+// the other sets are hidden as stock's SetDoodadsEnabled hides them, never freed (our lights and editors keep pointers
+// to placed doodads); a set shown for the first time is created as its groups would create it. Groups not loaded yet
+// follow m_doodadSet when they load. Returns false when the WMO isn't loaded.
+bool CMapObj::SxcShowDoodadSet(CMapObjDef* def, uint32_t set) {
+    CMapObj* owner = def ? def->m_owner : nullptr;
+    if (!owner || !owner->m_isGroupLoaded || !owner->m_doodadDefList || !owner->m_header || set >= owner->m_doodadSetCount) {
+        return false;
+    }
+
+    const uint32_t groups = def->m_defGroups.m_count == 0xFFFFFFFF ? def->m_defGroups.m_dynamic.m_count : def->m_defGroups.m_count;
+    const uint32_t doodadCount = owner->m_header->m_nDoodadDefs;
+    auto setOf = [&](const CMapDoodadDef* doodad) {
+        return doodad->m_sxcDoodadRef < doodadCount ? owner->GetDoodadSet(doodad->m_sxcDoodadRef) : -1;
+    };
+
+    // Is the set there already (in any loaded group)?
+    bool present = set == 0;
+    for (uint32_t g = 0; g < groups && !present; g++) {
+        CMapObjDefGroup* defGroup = def->m_defGroups[g];
+        for (CMapBaseObjLink* link = defGroup ? defGroup->m_doodadDefLinkList.Head() : nullptr; link && !present; link = defGroup->m_doodadDefLinkList.Next(link)) {
+            present = setOf(static_cast<CMapDoodadDef*>(link->m_owner)) == static_cast<int32_t>(set);
+        }
+    }
+
+    if (!present) {
+        const bool fixGroups = FixDoodadGroups().Get();
+        for (uint32_t g = 0; g < groups; g++) {
+            CMapObjDefGroup* defGroup = def->m_defGroups[g];
+            CMapObjGroup* group = defGroup ? owner->GetGroup(static_cast<int32_t>(defGroup->m_groupNum), 0) : nullptr;
+            if (!group || !(defGroup->m_flags & 0x8)) {
+                continue;   // its doodads aren't made yet: it makes them by m_doodadSet when it loads
+            }
+
+            for (int32_t i = 0; i < group->m_doodadRefListCount; i++) {
+                const uint16_t ref = group->m_doodadRefList[i];
+                if (ref < doodadCount && owner->GetDoodadSet(ref) == static_cast<int32_t>(set)) {
+                    CreateRef(owner, def, defGroup, ref, static_cast<int32_t>(set), fixGroups);
+                }
+            }
+        }
+    }
+
+    def->m_doodadSet = static_cast<int32_t>(set);
+
+    for (uint32_t g = 0; g < groups; g++) {
+        CMapObjDefGroup* defGroup = def->m_defGroups[g];
+        for (CMapBaseObjLink* link = defGroup ? defGroup->m_doodadDefLinkList.Head() : nullptr; link; link = defGroup->m_doodadDefLinkList.Next(link)) {
+            CMapDoodadDef* doodad = static_cast<CMapDoodadDef*>(link->m_owner);
+            const int32_t doodadSet = setOf(doodad);
+            if (doodadSet <= 0 || !doodad->m_model) {
+                continue;   // set 0 always draws
+            }
+
+            const bool hidden = (doodad->m_flags & MAPOBJ_FLAG_DISABLED) != 0;
+            if (doodadSet == static_cast<int32_t>(set) && hidden) {
+                doodad->m_flags = static_cast<MapObjFlag>(doodad->m_flags & ~(MAPOBJ_FLAG_DISABLED | MAPOBJ_FLAG_NO_HITTEST));
+                doodad->m_staticFlags &= ~0xE0u;
+                CMap::LinkDoodadDefToMapObjDefs(doodad, def);
+            } else if (doodadSet != static_cast<int32_t>(set) && !hidden) {
+                // As SetDoodadsEnabled: hidden, and out of every list but its own WMO's groups.
+                doodad->m_flags = static_cast<MapObjFlag>(doodad->m_flags | MAPOBJ_FLAG_DISABLED | MAPOBJ_FLAG_NO_HITTEST);
+                CMapBaseObjLink* next;
+                for (CMapBaseObjLink* parentLink = doodad->m_parentLinkList.Head(); parentLink; parentLink = next) {
+                    next = doodad->m_parentLinkList.Next(parentLink);
+                    CMapBaseObj* parent = parentLink->m_ref;
+                    if (!(parent->m_type & CMapBaseObj::Type_MapObjDefGroup) || parent->m_parentLinkList.Head()->m_ref != def) {
+                        CMap::FreeBaseObjLink(parentLink);
+                    }
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
+// SXC: lights every placed WMO's interior doodads again with the current settings, as CreateRefs does when they load
+// (the tools' "Relight WMO doodads": testing the doodad light without a restart). Nothing is loaded or freed.
+uint32_t CMapObj::SxcRelightDoodads() {
+    uint32_t count = 0;
+
+    for (CMapObjDef* def = CMap::mapObjDefHash.m_fulllist.Head(); def; def = CMap::mapObjDefHash.m_fulllist.Next(def)) {
+        CMapObj* owner = def->m_owner;
+        if (!owner || !owner->m_isGroupLoaded || !owner->m_doodadDefList || !owner->m_header) {
+            continue;
+        }
+
+        const uint32_t groups = def->m_defGroups.m_count == 0xFFFFFFFF ? def->m_defGroups.m_dynamic.m_count : def->m_defGroups.m_count;
+
+        for (uint32_t g = 0; g < groups; g++) {
+            CMapObjDefGroup* defGroup = def->m_defGroups[g];
+            if (!defGroup) {
+                continue;
+            }
+
+            for (CMapBaseObjLink* link = defGroup->m_doodadDefLinkList.Head(); link; link = defGroup->m_doodadDefLinkList.Next(link)) {
+                CMapDoodadDef* doodad = static_cast<CMapDoodadDef*>(link->m_owner);
+                if (!doodad || !(doodad->m_flags & 0x2) || doodad->m_sxcDoodadRef >= owner->m_header->m_nDoodadDefs) {
+                    continue;
+                }
+
+                const SMODoodadDef* doodadDef = &owner->m_doodadDefList[doodad->m_sxcDoodadRef];
+                CImVector limit;
+                *reinterpret_cast<uint32_t*>(&limit) = MIN_DOODAD_DIRCOLOR;
+                doodad->AdjustLightmap(&doodadDef->m_color, &doodad->m_m2DiffuseColor, limit, &doodad->m_m2AmbientColor, MAX_AMBIENT);
+                doodad->m_sxcOutdoor = 0;
+                doodad->m_staticFlags &= ~0x1000u;
+                LightUnlitDoodad(doodad, doodadDef, doodad->m_sxcDoodadRef, owner, def, defGroup->m_groupNum);
+                count++;
+            }
+        }
+    }
+
+    return count;
 }
 
 // VERIFY: 3943554d auto
@@ -3404,6 +4343,91 @@ void CMapObj::RenderMapObjGroupsShadowMap(void* groups, uint32_t count, void* gr
         group->SetVertexVB();
         CShaderEffect::UpdateWorldViewMatrix();
 
+        // SXC: a retail group by retail's rule ([Wmo] ShadowBatches): its shadow batches (MOBS) where it has them -
+        // the opaque batches merged, untextured; alpha-keyed ones with their texture - else its own batches. MOBS
+        // leaves the alpha-blended batches out, but they aren't all glass: the Dragonmaw blacksmith's dragonskin roof is
+        // one (blend 2, solid but for ragged edges; with none it cast nothing, Seyri 2026-11-28). So blend-2 batches
+        // are drawn from MOBA with the alpha key's test (a solid tarp casts, its edges ragged; half-clear glass doesn't)
+        // [ours, not confirmed against retail]; additive and other blends and materials flagged 0x100 cast nothing.
+        // 3.3.5's loop below draws every batch, blended ones as solid panes.
+        const bool retailRule = mapObj->SxcRetail() && SXC::Wmo::ShadowBatches();
+        const auto drawBlended = [&]() {
+            CShaderEffect::SetAlphaRef(0.87843138f);
+            constants[3] = 0.87843138f;
+            g_theGxDevicePtr->ShaderConstantsSet(GxSh_Pixel, 2, constants, 1);
+
+            for (int32_t j = 0; j < group->m_batchListCount; j++) {
+                const SMOBatch& smoBatch = group->m_batchList[j];
+                SMOMaterial& material = mapObj->m_materialList[smoBatch.m_material];
+
+                if (material.m_blendMode != 2 || (material.m_flags & 0x100)) {
+                    continue;
+                }
+
+                CGxTex* gxTex = TextureGetGxTex(material.Textures()[0], 0, nullptr);
+
+                if (!gxTex) {
+                    continue;
+                }
+
+                g_theGxDevicePtr->RsSet(GxRs_Texture0, gxTex);
+                CGxBatch batch;
+                batch.m_primType = GxPrim_Triangles;
+                batch.m_start = smoBatch.m_indexStart;
+                batch.m_count = smoBatch.m_indexCount;
+                batch.m_minIndex = smoBatch.m_vertexStart;
+                batch.m_maxIndex = smoBatch.m_vertexEnd;
+                g_theGxDevicePtr->Draw(&batch, 1);
+            }
+        };
+
+        if (retailRule && group->m_sxcShadowBatchCount) {
+            CShaderEffect::SetDefaultShaders(0);
+
+            for (uint32_t j = 0; j < group->m_sxcShadowBatchCount; j++) {
+                const CMapObjGroup::SxcShadowBatch& shadow = group->m_sxcShadowBatches[j];
+
+                if (shadow.material >= static_cast<uint32_t>(mapObj->m_materialsCount) ||
+                    shadow.indexStart + shadow.indexCount > static_cast<uint32_t>(group->m_indicesCount)) {
+                    continue;
+                }
+
+                SMOMaterial& material = mapObj->m_materialList[shadow.material];
+
+                if (material.m_blendMode >= 2 || (material.m_flags & 0x100)) {
+                    continue;
+                }
+
+                if (material.m_blendMode == 1) {
+                    CGxTex* gxTex = TextureGetGxTex(material.Textures()[0], 0, nullptr);
+
+                    if (!gxTex) {
+                        continue;
+                    }
+
+                    CShaderEffect::SetAlphaRef(0.87843138f);
+                    g_theGxDevicePtr->RsSet(GxRs_Texture0, gxTex);
+                    constants[3] = 0.87843138f;
+                } else {
+                    CShaderEffect::SetAlphaRef(0.0f);
+                    GxRsSet(GxRs_Texture0, 0);
+                    constants[3] = 0.0f;
+                }
+
+                g_theGxDevicePtr->ShaderConstantsSet(GxSh_Pixel, 2, constants, 1);
+                CGxBatch batch;
+                batch.m_primType = GxPrim_Triangles;
+                batch.m_start = shadow.indexStart;
+                batch.m_count = shadow.indexCount;
+                batch.m_minIndex = shadow.vertexStart;
+                batch.m_maxIndex = shadow.vertexEnd;
+                g_theGxDevicePtr->Draw(&batch, 1);
+            }
+
+            drawBlended();
+            continue;
+        }
+
         if (group->m_unkLoadedFlag & 0x4) {
             CShaderEffect::SetAlphaRef(0.0f);
             CShaderEffect::SetDefaultShaders(0);
@@ -3425,7 +4449,13 @@ void CMapObj::RenderMapObjGroupsShadowMap(void* groups, uint32_t count, void* gr
 
         for (int32_t j = 0; j < group->m_batchListCount; j++) {
             SMOBatch& smoBatch = group->m_batchList[j];
-            SMOMaterial& material = mapObj->m_materialList[smoBatch.m_texture];
+            SMOMaterial& material = mapObj->m_materialList[smoBatch.m_material];
+
+            // (Retail's rule: blend-2 batches after the loop, alpha-tested; other blends and 0x100 cast nothing.)
+            if (retailRule && (material.m_blendMode >= 2 || (material.m_flags & 0x100))) {
+                continue;
+            }
+
             CGxTex* gxTex = TextureGetGxTex(material.Textures()[0], 0, nullptr);
 
             if (!gxTex) {
@@ -3442,6 +4472,10 @@ void CMapObj::RenderMapObjGroupsShadowMap(void* groups, uint32_t count, void* gr
             batch.m_minIndex = smoBatch.m_vertexStart;
             batch.m_maxIndex = smoBatch.m_vertexEnd;
             g_theGxDevicePtr->Draw(&batch, 1);
+        }
+
+        if (retailRule) {
+            drawBlended();
         }
     }
 
@@ -3515,7 +4549,7 @@ void CMapObj::RenderMapObjGroupsColor(CMapObjGroup** groups, uint32_t count, C44
 
         for (int32_t j = 0; j < group->m_batchListCount; j++) {
             SMOBatch& smoBatch = group->m_batchList[j];
-            CGxTex* gxTex = TextureGetGxTex(mapObj->m_materialList[smoBatch.m_texture].Textures()[0], 0, nullptr);
+            CGxTex* gxTex = TextureGetGxTex(mapObj->m_materialList[smoBatch.m_material].Textures()[0], 0, nullptr);
 
             if (!gxTex) {
                 continue;
@@ -3746,7 +4780,7 @@ void CMapObj::RenderGroupColorTex(CMapObjGroup* group, uint32_t index) {
         }
 
         batch->m_flags |= 0xF0;
-        SMOMaterial& material = this->m_materialList[batch->m_texture];
+        SMOMaterial& material = this->m_materialList[batch->m_material];
         CGxTex* gxTex = TextureGetGxTex(material.Textures()[0], 1, nullptr);
         GxTexSetWrap(gxTex, static_cast<EGxTexWrapMode>((material.m_flags & 0x40) == 0), static_cast<EGxTexWrapMode>((material.m_flags & 0x80) == 0));
         g_theGxDevicePtr->RsSet(GxRs_Texture0, gxTex);

@@ -9,6 +9,7 @@
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/Pipelines.hpp"
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/Ripples.hpp"
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/View.hpp"   // SXC: the mirror
+#include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/WmoWindows.hpp"   // SXC: the liquid windows' glass
 
 #include "Engine/Source/Gx/CGxDeviceVulkan/Shaders/WaterSpirv.inc"
 
@@ -29,6 +30,8 @@ namespace
     using gxvk::vk::ResultName;
 
     constexpr uint32_t kSlots = frame::kFramesInFlight;
+    constexpr uint32_t kDrawBindings = 13;   // set 2 of the draws (the layout's comment in Init)
+    constexpr uint32_t kGlassLayers = 3;     // the liquid windows' glass (Vulkan/WmoWindows): bindings 10..12
     constexpr VkFormat kColourFormat = VK_FORMAT_R8G8B8A8_UNORM;
     constexpr VkFormat kDepthFormat  = VK_FORMAT_R32G32_SFLOAT;   // r: the view's w; g: the raw depth (the debug views)
 
@@ -57,6 +60,8 @@ namespace
         float domeRows[8];     ///< the sky's dome: its seven rows' elevation (sine), [7] 1 when drawn
         float domeColours[122][4];   ///< its vertices' colours: the zenith, four rings of 24, the fog ring, the nadir
         float mirror[4];       ///< the mirror (Vulkan/View.cpp): 1 when drawn this frame, the plane's height (world z), its share (fading in), 0
+        float portal[4];       ///< the liquid windows (SXC/Water/Portals.h): 1 inside a dry hull, 0, the map and setting bits, 1 the glass drawn
+        float hullBox[3][4];   ///< the camera's hull: world to its box as a unit cube (rows)
     };
 
     // The waves (Shaders/WaterWaves.glsl): N x N per cascade, three cascades.
@@ -101,6 +106,7 @@ namespace
         bool            written  = false;           ///< drawSet points at the current images
         VkImageView     rippleView = VK_NULL_HANDLE; ///< the ripple field drawSet points at (rewritten when it appears)
         VkImageView     mirrorView = VK_NULL_HANDLE; ///< SXC: the mirror drawSet points at (Vulkan/View.cpp; null: the stand-in)
+        VkImageView     glassView[3] = {};           ///< SXC: the liquid windows' glass it points at (Vulkan/WmoWindows; null: the stand-in)
         // The swimmers' query (WaterQuery.comp): asked at this slot's capture, read when it comes round.
         VkDescriptorSet querySet = VK_NULL_HANDLE;
         memory::Buffer  query;                      ///< QueryBuffer (Readback memory)
@@ -345,20 +351,21 @@ namespace
         // ripple field (fragment), 8 the rivers' flow on the shore field's cells. The swimmers' query and the
         // underwater medium (compute) read 2 and 4..6 as the vertex stage does.
         // SXC: 9 the mirror (Vulkan/View.cpp: the world drawn mirrored at the water, fragment).
-        VkDescriptorSetLayoutBinding draw[10] = {};
-        for (uint32_t i = 0; i < 10; ++i)
+        // SXC: 10..12 the liquid windows' glass (Vulkan/WmoWindows, WaterGlass.glsl: fragment).
+        VkDescriptorSetLayoutBinding draw[kDrawBindings] = {};
+        for (uint32_t i = 0; i < kDrawBindings; ++i)
         {
             draw[i].binding         = i;
             draw[i].descriptorType  = i == 2 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             draw[i].descriptorCount = 1;
-            draw[i].stageFlags      = i == 7 || i == 9 ? VK_SHADER_STAGE_FRAGMENT_BIT
+            draw[i].stageFlags      = i == 7 || i >= 9 ? VK_SHADER_STAGE_FRAGMENT_BIT
                                     : i == 2 || i >= 4 ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT
                                     : i == 4 ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT
                                              : VK_SHADER_STAGE_FRAGMENT_BIT;
         }
         VkDescriptorSetLayoutCreateInfo drawInfo = {};
         drawInfo.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        drawInfo.bindingCount = 10;
+        drawInfo.bindingCount = kDrawBindings;
         drawInfo.pBindings    = draw;
         if (!Check(d.CreateDescriptorSetLayout(s.device, &drawInfo, nullptr, &s.drawLayout), "vkCreateDescriptorSetLayout (set 2)")) return false;
 
@@ -384,7 +391,7 @@ namespace
 
         VkDescriptorPoolSize sizes[3] = {};
         sizes[0].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        sizes[0].descriptorCount = 11 * kSlots;
+        sizes[0].descriptorCount = (kDrawBindings + 1) * kSlots;
         sizes[1].type            = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         sizes[1].descriptorCount = 2 * kSlots;
         sizes[2].type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -493,7 +500,11 @@ namespace
         // The mirror once it has been drawn (its contents are this frame's by the time the water reads them),
         // else the scene copy stands in (the draws don't read it then: scene.mirror.x is 0).
         const VkImageView mirrorView = gxvk::vk::view::Kept();
-        VkDescriptorImageInfo images[10] = {
+        // The liquid windows' glass once drawn (WaterGlass.glsl), else the scene copy stands in (not read then:
+        // scene.portal.w is 0).
+        const VkImageView glassViews[kGlassLayers] = { gxvk::vk::wmowindows::GlassView(0), gxvk::vk::wmowindows::GlassView(1),
+                                                       gxvk::vk::wmowindows::GlassView(2) };
+        VkDescriptorImageInfo images[kDrawBindings] = {
             { s.linearClamp, s.colour.view, VK_IMAGE_LAYOUT_GENERAL },
             { s.nearestClamp, s.depth.view, VK_IMAGE_LAYOUT_GENERAL },
             {},
@@ -506,10 +517,16 @@ namespace
             { s.linearRepeat, s.flow.view, VK_IMAGE_LAYOUT_GENERAL },
             mirrorView != VK_NULL_HANDLE ? VkDescriptorImageInfo{ s.linearClamp, mirrorView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }
                                          : VkDescriptorImageInfo{ s.linearClamp, s.colour.view, VK_IMAGE_LAYOUT_GENERAL },
+            glassViews[0] != VK_NULL_HANDLE ? VkDescriptorImageInfo{ s.nearestClamp, glassViews[0], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }
+                                            : VkDescriptorImageInfo{ s.nearestClamp, s.colour.view, VK_IMAGE_LAYOUT_GENERAL },
+            glassViews[1] != VK_NULL_HANDLE ? VkDescriptorImageInfo{ s.nearestClamp, glassViews[1], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }
+                                            : VkDescriptorImageInfo{ s.nearestClamp, s.colour.view, VK_IMAGE_LAYOUT_GENERAL },
+            glassViews[2] != VK_NULL_HANDLE ? VkDescriptorImageInfo{ s.nearestClamp, glassViews[2], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }
+                                            : VkDescriptorImageInfo{ s.nearestClamp, s.colour.view, VK_IMAGE_LAYOUT_GENERAL },
         };
         VkDescriptorBufferInfo params = { slot.params.handle, 0, sizeof(Params) };
-        VkWriteDescriptorSet writes[10] = {};
-        for (uint32_t i = 0; i < 10; ++i)
+        VkWriteDescriptorSet writes[kDrawBindings] = {};
+        for (uint32_t i = 0; i < kDrawBindings; ++i)
         {
             writes[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[i].dstSet          = slot.drawSet;
@@ -519,10 +536,11 @@ namespace
             if (i == 2) writes[i].pBufferInfo = &params;
             else writes[i].pImageInfo = &images[i];
         }
-        s.dapi->UpdateDescriptorSets(s.device, 10, writes, 0, nullptr);
+        s.dapi->UpdateDescriptorSets(s.device, kDrawBindings, writes, 0, nullptr);
         slot.written    = true;
         slot.rippleView = rippleView;
         slot.mirrorView = mirrorView;
+        for (uint32_t i = 0; i < kGlassLayers; ++i) slot.glassView[i] = glassViews[i];
     }
 
     /// The shore field into its image when the CPU's version moved (in the pre-pass, ahead of the draws);
@@ -977,6 +995,9 @@ namespace
             p.mirror[1] = in.waves.mirrorZ;
             p.mirror[2] = in.waves.mirrorFade;
         }
+        std::memcpy(p.portal, in.waves.portalInfo, sizeof p.portal);
+        p.portal[3] = 0.0f;   // the glass: Capture says whether this frame's is there to read
+        std::memcpy(p.hullBox, in.waves.hullBox, sizeof p.hullBox);
         gxvk::vk::ripples::Look(p.rippleGrid, p.rippleLook);
         p.rippleLook[2] = in.rippleStrength;
         p.rippleLook[3] = in.rippleDistance;
@@ -1005,6 +1026,8 @@ namespace
         std::memcpy(s.shared.sun, in.shore.sun, 3 * sizeof(float));
         s.shared.sun[3] = in.shore.clouds;
         std::memcpy(s.shared.sunColour, in.shore.sunColour, 3 * sizeof(float));
+        std::memcpy(s.shared.lightInfo, in.shore.lightInfo, sizeof s.shared.lightInfo);     // SXC: the light per surface
+        std::memcpy(s.shared.lightTable, in.shore.lightTable, sizeof s.shared.lightTable);
         s.sharedSerial   = serial;
     }
 
@@ -1023,7 +1046,9 @@ namespace
 
         // The ripple field appeared since the set was written, or the mirror (made, or made again at another
         // size): written again (its frame is done; nothing this frame has bound it yet).
-        if (slot.written && (slot.rippleView != gxvk::vk::ripples::View() || slot.mirrorView != gxvk::vk::view::Kept()))
+        if (slot.written && (slot.rippleView != gxvk::vk::ripples::View() || slot.mirrorView != gxvk::vk::view::Kept()
+                             || slot.glassView[0] != gxvk::vk::wmowindows::GlassView(0) || slot.glassView[1] != gxvk::vk::wmowindows::GlassView(1)
+                             || slot.glassView[2] != gxvk::vk::wmowindows::GlassView(2)))
         {
             WriteDrawSet(slot);
         }
@@ -1076,7 +1101,9 @@ namespace gxvk::vk::water
             s.prepared = true;
         }
 
-        if (in.prepareOnly || s.lastOk || s.attempts >= kAttempts) return s.lastOk;
+        // A fresh copy (the liquid windows, after the frame's water: the surface seen through them) past the frame's first;
+        // the water's draws read the first before it (the barriers below order their reads before the new writes).
+        if (in.prepareOnly || (s.lastOk && !in.fresh) || s.attempts >= kAttempts) return s.lastOk;
         ++s.attempts;
 
         frame::EffectTarget t;
@@ -1120,7 +1147,14 @@ namespace gxvk::vk::water
 
         if (!slot.written) WriteDrawSet(slot);
 
-        const Params p = MakeParams(in, t.extent);
+        Params p = MakeParams(in, t.extent);
+        // The liquid windows' glass, drawn right after this copy (the frame's first), read by the water where the set
+        // already names its targets (not on their first frame, nor after they were made again at another size).
+        const bool glass = !in.fresh && gxvk::vk::wmowindows::GlassPossible(serial);
+        const bool named = slot.glassView[0] != VK_NULL_HANDLE && slot.glassView[0] == gxvk::vk::wmowindows::GlassView(0)
+                           && slot.glassView[1] == gxvk::vk::wmowindows::GlassView(1) && slot.glassView[2] == gxvk::vk::wmowindows::GlassView(2);
+        // (The buffer is read when the frame runs: a fresh copy's write later in the frame keeps the flag the water had.)
+        p.portal[3] = (glass || (in.fresh && gxvk::vk::wmowindows::GlassDrawn(serial))) && named ? 1.0f : 0.0f;
         std::memcpy(slot.params.block.mapped, &p, sizeof p);
         memory::FlushHost(slot.params.block);
 
@@ -1173,6 +1207,15 @@ namespace gxvk::vk::water
         s.lastUsed    = serial;
         s.lastOk      = true;
         if (first) *first = true;
+
+        // The glass after the copy (its pass reads the copy's depth: glass behind the scene doesn't count); refused
+        // after all, the water is told not to read it.
+        if (glass && !gxvk::vk::wmowindows::DrawGlass(serial, frame::Slot(), named))
+        {
+            p.portal[3] = 0.0f;
+            std::memcpy(slot.params.block.mapped, &p, sizeof p);
+            memory::FlushHost(slot.params.block);
+        }
         char line[128];
         if (s.attempts > 1)
             std::snprintf(line, sizeof line, "drawn: the scene copied (%ux%u) at try %u (before: %s)", t.extent.width, t.extent.height, s.attempts,

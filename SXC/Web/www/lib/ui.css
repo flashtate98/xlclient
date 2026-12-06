@@ -1,0 +1,120 @@
+/* The pages' one stylesheet (kb: web-ui). Pages add layout only. */
+:root {
+  --bg: #16171a; --panel: #1f2126; --panel-2: #262930; --line: #30343b; --field: #15161a; --text: #e8e8e8; --muted: #9aa0a8;
+  --accent: #4a90e2; --select: #2f4a6b; --hover: #2a2d33; --own: #f0c860; --ok: #8fd694; --warn: #f0c860; --bad: #f08a6a;
+  --add: #6eeb78; --cut: #ff5a5a; --gap: 8px;
+  color-scheme: dark;   /* the browser's own parts (scrollbars, pickers) dark too */
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 13px 'Segoe UI', system-ui, sans-serif; display: flex; flex-direction: column; }
+#app { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.muted { color: var(--muted); }
+.spacer { flex: 1; }
+.error { color: var(--bad); display: inline-flex; gap: 4px; align-items: center; }
+
+/* --- the header --- */
+.toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.toolbar h1 { margin: 0; font-size: 14px; }
+.toolbar nav a { color: var(--muted); text-decoration: none; margin-right: 10px; }
+.toolbar nav a.current { color: var(--text); border-bottom: 2px solid var(--accent); }
+.toolbar-own { display: inline-flex; gap: 10px; align-items: center; color: var(--muted); }
+
+/* --- the editor layout: scope bar, tree, inspector --- */
+.scope { display: flex; flex-wrap: wrap; gap: var(--gap); align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.editor { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); }
+.editor > .pane { overflow: auto; padding: var(--gap); display: flex; flex-direction: column; gap: var(--gap); }
+.editor > .pane + .pane { border-left: 1px solid var(--line); }
+
+/* --- sections --- */
+.section { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.section .section { background: var(--panel-2); }
+.section-head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.empty { color: var(--muted); margin: 4px 0; }
+.hint { color: var(--muted); margin: 0; font-size: 12px; }
+.row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+/* --- badges --- */
+.badge { display: inline-block; padding: 0 6px; border-radius: 8px; font-size: 11px; line-height: 17px; border: 1px solid; white-space: nowrap; }
+.badge.info { color: var(--muted); border-color: #3b3f47; }
+.badge.ok { color: var(--ok); border-color: #3c6b40; }
+.badge.warn { color: var(--warn); border-color: #6b5a2c; }
+.badge.bad { color: var(--bad); border-color: #7a4031; }
+
+/* --- the tree --- */
+.tree { display: flex; flex-direction: column; }
+.tree-row { display: flex; gap: 6px; align-items: center; padding: 2px 6px; border-radius: 3px; cursor: pointer; min-height: 22px; }
+.tree-row:hover { background: var(--hover); }
+.tree-row.current { background: var(--select); }
+.tree-row.dim { opacity: 0.5; }
+.tree-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-meta { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.tree-actions { display: none; gap: 2px; }
+.tree-row:hover .tree-actions, .tree-row.current .tree-actions { display: inline-flex; }
+.tree-row.added .tree-label { color: #9fd3ff; }
+.tree-row.body .tree-label { color: #ffb070; }
+.tree-row.rule .tree-label { color: var(--muted); }
+.tree-row.rule.cut .tree-label { color: #ff9a9a; }
+.tree-row.group .tree-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+
+/* --- forms --- */
+.form { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 10px; align-items: center; }
+.form-group { grid-column: 1 / -1; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; margin-top: 6px; border-bottom: 1px solid var(--line); }
+.field-label { color: var(--muted); white-space: nowrap; cursor: help; }
+.field-control { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-width: 0; }
+.field-label.dim, .field-control.dim { opacity: 0.35; }
+.field-label.scrub { cursor: ew-resize; user-select: none; touch-action: none; }
+.field-label.scrub:hover { color: var(--text); }
+
+/* --- controls --- */
+input, select, button, textarea { font: inherit; color: var(--text); background: var(--field); border: 1px solid #3b3f47; border-radius: 3px; padding: 2px 5px; }
+input:focus, select:focus { outline: 1px solid var(--accent); outline-offset: -1px; }
+input.num { width: 80px; text-align: right; }
+input.num.s { width: 64px; }
+input.text { width: 200px; }
+input.text.l { width: 320px; }
+input.text.xl { width: 100%; min-width: 260px; }
+input[type=checkbox] { accent-color: var(--accent); }
+input[type=color] { width: 36px; height: 22px; padding: 0 2px; }
+.vector { display: inline-flex; gap: 3px; align-items: center; }
+.vector-part { display: inline-flex; gap: 2px; align-items: center; }
+.check { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+.flags { display: inline-flex; flex-wrap: wrap; gap: 2px 10px; }
+button { background: #2f5f99; border-color: #3f72b0; padding: 3px 10px; cursor: pointer; }
+button:hover { background: #3a70b3; }
+button:disabled { background: #2a2c31; border-color: #34373d; color: #80858d; cursor: default; }
+button.ghost { background: transparent; border-color: #3b3f47; }
+button.ghost:hover:not(:disabled) { background: var(--hover); }
+button.danger { background: transparent; border-color: #7a4031; color: var(--bad); }
+button.danger:hover { background: #3a2420; }
+button.mini { padding: 0 6px; font-size: 11px; line-height: 16px; }
+.filters { display: inline-flex; gap: 8px; align-items: center; }
+.model-picker { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+/* --- curves (lib/curves.js) --- */
+.curve-graph { width: 100%; max-width: 640px; height: auto; display: block; background: var(--field); border: 1px solid var(--line); border-radius: 3px; touch-action: none; }
+.curve-graph text { fill: var(--muted); font-size: 11px; }
+.curve-graph.dragging { cursor: grabbing; }
+.curve-one { stroke: #4a4f58; stroke-dasharray: 4 4; }
+.curve-axis { stroke: #3b3f47; }
+.curve-line { fill: none; stroke: var(--accent); stroke-width: 2; }
+.curve-mini .curve-line { stroke-width: 1.5; }
+.curve-now-line { stroke: var(--own); stroke-width: 1.5; }
+.curve-now { fill: var(--own); }
+.curve-key { fill: var(--bg); stroke: var(--text); stroke-width: 2; cursor: grab; }
+.curve-key.hot { stroke: var(--own); }
+.curve-mini { width: 64px; height: 18px; flex: none; }
+.curve-row .curve-factor { width: 46px; text-align: right; color: #9fd0ff; font-variant-numeric: tabular-nums; font-size: 12px; }
+.curve-list .tree { max-height: 260px; overflow-y: auto; }
+.curve-editor { display: flex; flex-direction: column; gap: 6px; }
+.curve-keys { display: flex; flex-direction: column; gap: 2px; }
+.curve-key-row { display: grid; grid-template-columns: 96px 96px 110px 28px; gap: 4px; align-items: center; padding: 1px 2px; border-radius: 3px; }
+.curve-key-row.head { color: var(--muted); font-size: 12px; }
+.curve-key-row.hot { background: var(--hover); }
+
+/* Options and the chosen value coloured by what they are (a model's physics: ours orange, the file's blue). */
+option.editor, select.editor { color: #ffb070; }
+option.file, select.file { color: #78dcff; }
+option.role, select.role { color: #9fd0ff; }   /* shared lines from a role (the particle editor's blue) */
+option { color: var(--text); background: var(--field); }

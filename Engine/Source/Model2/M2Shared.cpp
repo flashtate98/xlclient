@@ -18,6 +18,7 @@
 #include "Engine/Source/Gx/Gx.h"
 #include "Engine/Source/Model2/M2Cache.h"
 #include "Engine/Source/Model2/M2Model.h"
+#include "Engine/Source/Model2/M2Physics.h"  // SXC: kb item-physics
 #include "Engine/Source/Os/TimeManager.h"
 #include "Engine/Source/Services/AsyncFile.h"
 #include "Engine/Source/Services/Texture.h"
@@ -27,6 +28,8 @@
 #include "Engine/Source/Tempest/CImVector.h"
 #include "Engine/Source/Os/OsMemory.h"
 #include "SXC/Log.h"  // SXC:
+#include "SXC/Physics/PhysicsEdits.h"  // SXC: kb physics-editor
+#include "SXC/Models/ModelBones.h"     // SXC: bones added to models
 #if defined(WOWDECOMP_RETAIL_MODELS)
 #include <mutex>
 #include <string>
@@ -107,10 +110,12 @@ void M2RetailBatchShaders(const M2Batch* batch, const char** vertex, const char*
     *pixel = real.pixel;
     int length = 0;
 
-    if (cataFiles) {
-        // Retail's shaders past 0x8002 include at least one of Cataclysm's files (0x8000..0x8002 are 3.3.5's own).
-        *cataFiles = present && !real.unavailable && batch->m_textureCount >= real.textures && index > 2;
-    }
+    // Whether what's drawn includes one of Cataclysm's files: retail's shaders or a stand-in (the depth-fade rows'
+    // stand-ins keep Cata's edge-fade vertex shaders).
+    struct CataFiles {
+        bool* out; const char** vertex; const char** pixel;
+        ~CataFiles() { if (out) *out = Retail::IsCataclysmModelShader(*vertex) || Retail::IsCataclysmModelShader(*pixel); }
+    } setCataFiles{cataFiles, vertex, pixel};
 
     if (name) {
         length = !real.vertex
@@ -593,6 +598,57 @@ int32_t CM2Shared::SetVertices(uint32_t texCoordIndex) {
     return 1;
 }
 
+#if defined(WOWDECOMP_RETAIL_MODELS)
+// Not in the original: retail's decode of a non-packed id (Retail::RetailUnpackedShaders), with 3.3.5's
+// Diffuse_Env_T2 standing in for Cataclysm's Diffuse_Env_T1 where that isn't deployed (Tools/VulkanShaders --cata).
+static void RetailUnpacked(uint32_t textureCount, uint16_t shader, const char** vertex, const char** pixel) {
+    Retail::RetailUnpackedShaders(textureCount, shader, vertex, pixel);
+
+    if (std::strcmp(*vertex, "Diffuse_Env_T1") == 0 && !HaveShader("Vertex", *vertex)) {
+        static bool s_logged = false;
+
+        if (!s_logged) {
+            s_logged = true;
+            M2Log("Retail models: Diffuse_Env_T1 isn't deployed (Tools/VulkanShaders --cata); env-first batches read their second texture from UV set 2 (Diffuse_Env_T2)\n");
+        }
+
+        *vertex = "Diffuse_Env_T2";
+    }
+}
+
+bool M2RetailOwnShaders(const M2Batch* batch, const char** vertex, const char** pixel) {
+    if (Retail::IsRetailPacked(batch->m_shader)) {
+        const Retail::RetailShader& real = Retail::RetailPackedShader(batch->m_shader & Retail::kRetailIndexMask);
+
+        // Retail's names even where the translated shaders can't draw them (`unavailable`: the depth fade, Illum, retail's own
+        // programs): SXC::ModelShader::Decode decides what our model shader covers (not guild, not a third UV set).
+        if (!real.vertex || real.nameUnknown || batch->m_textureCount < real.textures) {
+            return false;
+        }
+
+        *vertex = real.vertex;
+        *pixel = real.pixel;
+        return true;
+    }
+
+    Retail::RetailUnpackedShaders(batch->m_textureCount, batch->m_shader, vertex, pixel);
+    return *vertex && *pixel;
+}
+
+void M2RetailShaders(const M2Batch* batch, const char** vertex, const char** pixel, bool* cataFiles) {
+    if (Retail::IsRetailPacked(batch->m_shader)) {
+        M2RetailBatchShaders(batch, vertex, pixel, nullptr, 0, cataFiles);
+        return;
+    }
+
+    RetailUnpacked(batch->m_textureCount, batch->m_shader, vertex, pixel);
+
+    if (cataFiles) {
+        *cataFiles = Retail::IsCataclysmModelShader(*vertex) || Retail::IsCataclysmModelShader(*pixel);
+    }
+}
+#endif
+
 // VERIFY: 76031c3f manual
 // OFFSET: 0x00836600
 CShaderEffect* CM2Shared::GetEffect(uint32_t textureCount, uint16_t shader, uint16_t textureCoordComboIndex) {
@@ -603,20 +659,21 @@ CShaderEffect* CM2Shared::GetEffect(uint32_t textureCount, uint16_t shader, uint
     const char* vertexShader;
     const char* pixelShader;
 
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    // Not in the original: a retail model's non-packed ids decode as retail decodes them (they disagree with 3.3.5's
+    // decoder on UV sets and some combiners); 3.3.5 models keep the stock decoder below.
+    if (IsRetailModel(this->m_fileName)) {
+        RetailUnpacked(textureCount, shader, &vertexShader, &pixelShader);
+        goto build;
+    }
+#endif
+
     if (textureCount == 1) {
         if (shader & (M2COMBINER_ENVMAP << 4)) {
             vertexShader = "Diffuse_Env";
         } else {
             vertexShader = "Diffuse_T2";
 
-#if defined(WOWDECOMP_RETAIL_MODELS)
-            // Retail batches carry no coordinate combo (0xFFFF); their 0x4000 bit selects the second UV set.
-            if (IsRetailModel(this->m_fileName)) {
-                if (!(shader & 0x4000)) {
-                    vertexShader = "Diffuse_T1";
-                }
-            } else
-#endif
             if (!this->m_data->m_textureCoordCombos[textureCoordComboIndex]) {
                 vertexShader = "Diffuse_T1";
             }
@@ -715,6 +772,9 @@ CShaderEffect* CM2Shared::GetEffect(uint32_t textureCount, uint16_t shader, uint
         }
     }
 
+#if defined(WOWDECOMP_RETAIL_MODELS)
+build:
+#endif
     char effectName[256];
     strcpy(effectName, vertexShader);
     strcat(effectName, pixelShader);
@@ -1044,6 +1104,7 @@ void CM2Shared::ConvertTextureValuesToCombos() {
         uint32_t size = (this->m_fileSize + 15) & ~15u;
         M2Data* data = static_cast<M2Data*>(SIMD::AllocA16(size + comboBytes + transformBytes, __FILE__, __LINE__));
         memcpy(data, this->m_data, this->m_fileSize);
+        SXC::ModelBones::OnDataMoved(this, this->m_data, this->m_fileSize, data);   // SXC: our arrays outside the block
         SIMD::FreeA16(this->m_data);
         this->m_data = data;
         this->m_fileSize = size + comboBytes + transformBytes;
@@ -1301,6 +1362,10 @@ int32_t CM2Shared::InitializeSkinProfile() {
         wxl::seam::M2Shared::InitializeSkinProfile::Before(this);
     }
 
+    // Not in the original: SXC, the added bones' weights, palettes and influence counts (SXC::ModelBones) - before the
+    // instancing below reads the palettes and the effects are chosen by the influence counts.
+    SXC::ModelBones::OnSkinProfile(this);
+
     M2SkinProfile* skinData = this->m_skinData;
 
     this->m_maxInstances = skinData->m_indices.m_count ? 0x10000 / skinData->m_indices.m_count : 1;
@@ -1316,6 +1381,8 @@ int32_t CM2Shared::InitializeSkinProfile() {
     if (!this->m_maxInstances) {
         this->m_maxInstances = 1;
     }
+
+    SXC::ModelBones::AfterSkinProfile(this);   // SXC: one instance per draw with added bones (their palettes change live)
 
     this->m_instances = 1;
 
@@ -1939,6 +2006,14 @@ int32_t CM2Shared::Initialize() {
         }
     }
 
+    // Not in the original: SXC, bones added to the model (kb: physics-editor; SXC::ModelBones) - before the skin profile
+    // loads, which may happen right here (a cached file) and needs them.
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    SXC::ModelBones::OnInitialize(this, IsRetailModel(this->m_fileName));
+#else
+    SXC::ModelBones::OnInitialize(this, false);
+#endif
+
     this->m_skinData = nullptr;
 
     uint32_t profile = this->GetSkinProfileIndex(maxBones);
@@ -1999,7 +2074,139 @@ int32_t CM2Shared::Initialize() {
         }
     }
 
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    // Not in the original: SXC, a retail model's emitters' own data (see m_sxcParticles).
+    this->m_sxcRetail = IsRetailModel(this->m_fileName);
+    this->m_sxcParticles.clear();
+    std::vector<Retail::ParticleExtra> extras;
+
+    if (this->m_sxcRetail && Retail::Source().ParticleExtras(this->m_fileName, extras)) {
+        this->m_sxcParticles.resize(extras.size());
+
+        for (size_t i = 0; i < extras.size(); i++) {
+            const Retail::ParticleExtra& extra = extras[i];
+            SxcParticleExtra& out = this->m_sxcParticles[i];
+            out.colorMult = extra.colorMult;
+            out.alphaMult = extra.alphaMult;
+            out.flags = extra.flags;
+            std::memcpy(out.textures, extra.textures, sizeof(out.textures));
+            std::memcpy(out.texScale, extra.texScale, sizeof(out.texScale));
+            std::memcpy(out.scrollMid, extra.scrollMid, sizeof(out.scrollMid));
+            std::memcpy(out.scrollRange, extra.scrollRange, sizeof(out.scrollRange));
+            out.gravityVector = extra.gravityVector;
+            std::memcpy(out.gravityDir, extra.gravityDir, sizeof(out.gravityDir));
+            const size_t keys = extra.cutoffTimes.size();
+
+            if (keys && keys == extra.cutoffValues.size()) {
+                out.cutoff.assign(sizeof(M2PartTrack<fixed16>) + keys * 4, 0);
+                auto* track = reinterpret_cast<M2PartTrack<fixed16>*>(out.cutoff.data());
+                auto* times = reinterpret_cast<fixed16*>(out.cutoff.data() + sizeof(M2PartTrack<fixed16>));
+                auto* values = times + keys;
+
+                for (size_t k = 0; k < keys; k++) {
+                    times[k].m_value = extra.cutoffTimes[k];
+                    values[k].m_value = extra.cutoffValues[k];
+                }
+
+                track->m_times.m_count = static_cast<uint32_t>(keys);
+                track->m_times.Set(times);
+                track->m_values.m_count = static_cast<uint32_t>(keys);
+                track->m_values.Set(values);
+            }
+        }
+    }
+
+    // Not in the original: SXC, a retail model's edge fade per material (see m_sxcEdgeFades).
+    this->m_sxcEdgeFades.clear();
+    std::vector<Retail::EdgeFade> fades;
+
+    if (this->m_sxcRetail && Retail::Source().EdgeFades(this->m_fileName, fades)) {
+        this->m_sxcEdgeFades.resize(this->m_data->m_materials.m_count);
+
+        for (const Retail::EdgeFade& fade : fades) {
+            if (fade.material < this->m_sxcEdgeFades.size()) {
+                this->m_sxcEdgeFades[fade.material] = SxcEdgeFade{fade.x, fade.y, fade.z};
+            }
+        }
+    }
+
+    // Not in the original: SXC, a retail model's depth-based opacity per material (see m_sxcDepthOpacities).
+    this->m_sxcDepthOpacities.clear();
+    std::vector<Retail::DepthOpacity> opacities;
+
+    if (this->m_sxcRetail && Retail::Source().DepthOpacities(this->m_fileName, opacities)) {
+        this->m_sxcDepthOpacities.resize(this->m_data->m_materials.m_count);
+
+        for (const Retail::DepthOpacity& entry : opacities) {
+            if (entry.material < this->m_sxcDepthOpacities.size()) {
+                this->m_sxcDepthOpacities[entry.material] = SxcDepthOpacity{true, entry.scale, entry.power};
+            }
+        }
+    }
+#endif
+
+    // Not in the original: SXC, the model's physics (see m_sxcPhysics): the file's, else the physics editor's rows.
+    this->SxcLoadPhysics();
+    SXC::PhysicsEdits::OnLoaded(this);
+
     return 1;
+}
+
+// Not in the original: SXC (kb: item-physics). A retail model's PFDC or PFID first, else a .phys beside the model (older
+// retail models kept theirs there; a retroport can carry one if its bones keep retail's order). Logged once per model.
+void CM2Shared::SxcLoadPhysics() {
+    this->m_sxcPhysics.reset();
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    std::vector<uint8_t> bytes;
+    std::string from, error;
+
+    if (this->m_sxcRetail && !Retail::Source().Physics(this->m_fileName, bytes, from, error) && !error.empty()) {
+        SXC::Log("physics: %s: %s can't be read: %s", this->m_fileName, from.c_str(), error.c_str());
+    }
+
+    if (bytes.empty()) {
+        std::string beside = this->m_fileName;
+        const size_t dot = beside.find_last_of('.');
+        const size_t slash = beside.find_last_of("\\/");
+
+        if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) {
+            return;
+        }
+
+        beside.replace(dot, std::string::npos, ".phys");
+        std::string missing;
+
+        if (!Retail::ReadArchiveFile(beside.c_str(), bytes, missing) || bytes.empty()) {
+            return;
+        }
+
+        from = beside;
+    }
+
+    auto data = std::make_shared<M2Physics::Data>();
+
+    if (!M2Physics::Parse(bytes.data(), bytes.size(), *data, error)) {
+        SXC::Log("physics: %s: %s isn't readable: %s", this->m_fileName, from.c_str(), error.c_str());
+        return;
+    }
+
+    std::vector<uint32_t> flags(this->m_data->m_bones.m_count);
+
+    for (uint32_t i = 0; i < this->m_data->m_bones.m_count; i++) {
+        flags[i] = this->m_data->m_bones[i].m_flags;
+    }
+
+    std::string notes;
+
+    if (!M2Physics::Check(*data, flags, error, notes)) {
+        SXC::Log("physics: %s: %s doesn't fit the model: %s", this->m_fileName, from.c_str(), error.c_str());
+        return;
+    }
+
+    SXC::Log("physics: %s (%s): %s%s%s", this->m_fileName, from.c_str(), M2Physics::Summary(*data).c_str(),
+        notes.empty() ? "" : "; ", notes.c_str());
+    this->m_sxcPhysics = std::move(data);
+#endif
 }
 
 // INLINED

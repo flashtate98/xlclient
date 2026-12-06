@@ -446,6 +446,12 @@ void main()
         }
     }
 
+    // SXC: the light per surface under the water (Lights.glsl's LightsUnderwater): the stock light and the sun's
+    // highlight for this point's depth, before our lamps join (the frame keeps the air's light set).
+    vec3 underwaterLight = LightsUnderwater(coverWorld.xyz);
+    lit0.xyz *= underwaterLight;
+    sunHighlight *= underwaterLight;
+
     if (LightsOn())
     {
         lamps = LightsAt(coverWorld.xyz, n, lampCount);

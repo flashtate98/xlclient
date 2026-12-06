@@ -132,6 +132,19 @@ namespace gxvk::vk::pipelines::detail
             return true;
         }
 
+        // SXC: a second view's copy stops once the frame's own draws are in the reserved chunks.
+        if (s.secondView && ss.regsUsed > kMaxRegsChunks - kRegsMainReserve)
+        {
+            if (!s.warnedSecondRegs)
+            {
+                s.warnedSecondRegs = true;
+                Write(Warn, "vulkan: pipelines: the frame's uniform ring is nearly full (%u of %u chunks): the mirror's copies stop there, the world's draws keep the rest (logged once)",
+                      ss.regsUsed, kMaxRegsChunks);
+            }
+            ++s.stats.regsSecondRefused;
+            return false;
+        }
+
         // The slice at the next aligned offset of the current chunk; the next chunk when it does
         // not fit (the descriptor's range must stay inside the buffer, so the larger class bounds
         // the fit whatever the slice's own size).

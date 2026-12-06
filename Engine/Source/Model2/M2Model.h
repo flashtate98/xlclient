@@ -223,6 +223,9 @@ class CM2Model {
     /* 02E4 */ uint32_t m_hitTestGroup;
     /* 02E8 */ uint32_t m_handle;
     /* 02EC */ uint32_t unused_02EC;
+    // Not in the original: SXC. This model's physics simulation (M2PhysicsSim; kb: item-physics), made on its first animate
+    // when its CM2Shared has physics, freed in the destructor.
+    struct M2PhysicsModel* m_sxcPhysics = nullptr;
 
     static void (*s_transformVertices[5])(CM2Model*, M2SkinSection*, uint8_t*, int32_t);
     static TSGrowableArray<M2ModelCallback> s_sequenceCallbacks;

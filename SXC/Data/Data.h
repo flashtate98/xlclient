@@ -98,6 +98,10 @@ namespace SXC::Data {
         bool CanRedo() const;
         void Undo();
         void Redo();
+        // Between these, every edit (rows added, removed, set) is one undo step: a page's action that takes several
+        // edits undoes as it was done (kb: web-ui). They nest; the step ends with the outermost EndGroup.
+        void BeginGroup();
+        void EndGroup();
         // Marks the table edited and tells subscribers (Row's setters and the calls above do it themselves).
         void Touch();
 

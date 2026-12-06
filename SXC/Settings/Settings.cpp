@@ -1,6 +1,7 @@
 #include "SXC/Settings/Settings.h"
 
 #include <windows.h>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -60,6 +61,30 @@ namespace {
 
     bool Same(const std::string& a, const std::string& b) {
         return _stricmp(a.c_str(), b.c_str()) == 0;
+    }
+
+    std::string Lower(const std::string& text) {
+        std::string lower = text;
+
+        for (char& c : lower) {
+            c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        }
+
+        return lower;
+    }
+
+    // The Settings view's filter: every word must appear in the group, the label or the ini key
+    // (case-insensitive), so "wmo" finds the whole Wmo group and "wmo shadow" its shadow settings.
+    bool Matches(const Entry& entry, const std::vector<std::string>& words) {
+        const std::string haystack = Lower(entry.section + " " + entry.label + " " + entry.key);
+
+        for (const std::string& word : words) {
+            if (haystack.find(word) == std::string::npos) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     std::string Format(const Entry& entry) {
@@ -471,8 +496,37 @@ namespace SXC::Settings {
         Store& store = GetStore();
         std::vector<std::string> sections;
 
+        static std::string filter;
+        ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x);
+        ImGui::InputTextWithHint("##filter", "Filter (group or setting name)", filter.data(), filter.capacity() + 1, ImGuiInputTextFlags_CallbackResize, ResizeString, &filter);
+
+        if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            filter.clear();
+        }
+
+        ImGui::SameLine();
+        ImGui::BeginDisabled(filter.empty());
+
+        if (ImGui::Button("x##clearfilter", ImVec2(ImGui::GetFrameHeight(), 0.0f))) {
+            filter.clear();
+        }
+
+        ImGui::EndDisabled();
+
+        std::vector<std::string> words;
+        {
+            const std::string lower = Lower(filter.c_str());
+            size_t at = 0;
+
+            while ((at = lower.find_first_not_of(" \t", at)) != std::string::npos) {
+                const size_t end = lower.find_first_of(" \t", at);
+                words.push_back(lower.substr(at, end == std::string::npos ? std::string::npos : end - at));
+                at = end;
+            }
+        }
+
         for (const std::unique_ptr<Entry>& entry : store.entries) {
-            if (entry->label.empty()) {
+            if (entry->label.empty() || !Matches(*entry, words)) {
                 continue;
             }
 
@@ -488,16 +542,21 @@ namespace SXC::Settings {
         }
 
         if (sections.empty()) {
-            ImGui::TextDisabled("nothing to set yet");
+            ImGui::TextDisabled(words.empty() ? "nothing to set yet" : "no setting matches");
         }
 
         for (const std::string& section : sections) {
+            // While filtering, every group with a hit is open (and stays open after the filter is cleared).
+            if (!words.empty()) {
+                ImGui::SetNextItemOpen(true);
+            }
+
             if (!ImGui::CollapsingHeader(section.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
                 continue;
             }
 
             for (const std::unique_ptr<Entry>& entry : store.entries) {
-                if (entry->label.empty() || !Same(entry->section, section)) {
+                if (entry->label.empty() || !Same(entry->section, section) || !Matches(*entry, words)) {
                     continue;
                 }
 

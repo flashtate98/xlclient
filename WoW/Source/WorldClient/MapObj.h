@@ -196,7 +196,16 @@ class CMapObj : public CMapObjIndex, public TSHashObject<CMapObj, HASHKEY_NONE> 
     CMapObjGroup* GetGroup(int32_t index, int32_t a3);
     int32_t IsGroupLoading(int32_t index);
     void RenderGroup(int32_t groupIndex, C44Matrix& matrix, TSExplicitList<CWFrustum, offsetof(CWFrustum, m_link)>* frustumList);
-    void CreateMaterial(uint8_t texture);
+    // SXC: retail's LOD groups (kb: modern-wmos): the group drawn for a group at a distance (yd from the camera to the
+    // placed group's box; < 0 the base): its <root>_NNN_lodN.wmo where loaded (read on first need, a few a frame), else
+    // the base. Only drawing switches: collision, portals, liquids stay the base's. RenderGroup draws the level for
+    // s_sxcLodDistance (set around its call).
+    CMapObjGroup* SxcLodGroup(int32_t groupIndex, float distance);
+    // ... whether that level leaves out the group's doodads (a lower detail without a doodad list: a far exterior).
+    bool SxcLodHidesDoodads(int32_t groupIndex, float distance);
+    void SxcFreeLods();
+    static float s_sxcLodDistance;
+    void CreateMaterial(uint16_t texture);
     void CreateMaterials();
     bool TestBounds(CAaBox& box);
     bool TestBounds(C3Vector& start, C3Vector& end);
@@ -233,8 +242,47 @@ class CMapObj : public CMapObjIndex, public TSHashObject<CMapObj, HASHKEY_NONE> 
     uint16_t BuildLiquidVerts(CMapObjGroup* group, const C44Matrix& matrix, const CImVector* color, int32_t magma, float texCoord1U, const TSGrowableArray<uint8_t>* sharedVerts, uint32_t stride, C3Vector** position, C3Vector** normal, CImVector** vertexColor, C2Vector** texCoord0, C2Vector** texCoord1);
     void BuildLiquidIndices(CMapObjGroup* group, const TSGrowableArray<uint8_t>* sharedVerts, uint16_t** indices, uint16_t baseVertex);
     uint16_t ClipGroupGeometry(CMapObjGroup* group, const C44Matrix& matrix, const CImVector* color, int32_t magma, float texCoord1U, uint32_t stride, C3Vector** position, C3Vector** normal, CImVector** vertexColor, C2Vector** texCoord0, C2Vector** texCoord1, uint16_t** indices, uint16_t baseVertex);
+
+    // SXC: whether this root was retail's (Retail::PrepareWmoRoot's SXRT marker), for the rules that differ (antiportals).
+    bool SxcRetail() const;
+    // SXC: lights every placed WMO's interior doodads again with the current settings; the number lit.
+    static uint32_t SxcRelightDoodads();
+    // SXC: one placement of a group's doodad list, as CreateRefs makes it.
+    static void CreateRef(CMapObj* mapObj, CMapObjDef* mapObjDef, CMapObjDefGroup* listingGroup, uint16_t doodadRef, int32_t overrideSet, bool fixGroups);
+    // SXC: shows one doodad set of a placed WMO beside set 0, hiding the others (the tools' switch).
+    static bool SxcShowDoodadSet(CMapObjDef* def, uint32_t set);
+    // SXC: a retail group's walls' ambient from its ambient volumes: up, sides, down; false when none applies.
+    static bool SxcGroupVolumeAmbient(const CMapObjGroup* group, CImVector out[3]);
 };
 
+// A batch as the file stores it (MOBA, 24 bytes). Since Legion, flag 0x2 puts a material past 255 at bytes 10-11,
+// where 3.3.5 keeps the box's top z: the box is then computed from the batch's vertices (CreateDataPointers).
+struct SMOBatchFile {
+    /* 0000 */ int16_t m_box[6];
+    /* 000C */ uint32_t m_indexStart;
+    /* 0010 */ uint16_t m_indexCount;
+    /* 0012 */ uint16_t m_vertexStart;
+    /* 0014 */ uint16_t m_vertexEnd;
+    /* 0016 */ uint8_t m_flags;
+    /* 0017 */ uint8_t m_material;
+
+    static constexpr uint8_t kLargeMaterial = 0x2;
+
+    // Retail's large material: the flag and a material past 255 in the root's list (Retail::PrepareWmoGroup keeps the
+    // flag only then). A 3.3.5 file (a retroport) may carry flag 0x2 with its box's top z there: its own byte holds
+    // (the box's -19 read as material 65517 crashed CMapObj::CreateMaterial, 2026-11-30).
+    bool LargeMaterial(uint32_t materials) const {
+        const uint16_t large = static_cast<uint16_t>(this->m_box[5]);
+        return (this->m_flags & kLargeMaterial) != 0 && large > 0xFF && large < materials;
+    }
+    bool StrayLargeFlag(uint32_t materials) const { return (this->m_flags & kLargeMaterial) != 0 && !this->LargeMaterial(materials); }
+    uint16_t Material(uint32_t materials) const { return this->LargeMaterial(materials) ? static_cast<uint16_t>(this->m_box[5]) : this->m_material; }
+};
+static_assert(sizeof(SMOBatchFile) == 24, "MOBA entries are 24 bytes");
+
+// SXC: the batch in memory, copied from the file's (SMOBatchFile) so the material is 16 bits wide (retail WMOs have
+// up to several hundred materials; the casino raid 480). Was the file's struct, used in place, with an 8-bit
+// m_texture.
 struct SMOBatch {
     /* 0000 */ int16_t m_bx;
     /* 0002 */ int16_t m_by;
@@ -246,8 +294,8 @@ struct SMOBatch {
     /* 0010 */ uint16_t m_indexCount;
     /* 0012 */ uint16_t m_vertexStart;
     /* 0014 */ uint16_t m_vertexEnd;
-    /* 0016 */ uint8_t m_flags;
-    /* 0017 */ uint8_t m_texture;
+    /* 0016 */ uint8_t m_flags;   // the file's low nibble (0x2 consumed); the high nibble is the renderer's cull mark
+    /* 0018 */ uint16_t m_material;
 };
 
 struct SMODoodadSet {
@@ -315,6 +363,8 @@ inline CTexture** SMOMaterial::Textures() {
 // SXC: Cataclysm's unified WMO shaders (7-13) in unified WMOs. Their textures, UV sets and vertex colours as
 // Cataclysm counts them (s_shaderInfo there); the third texture (TwoLayerEnvMetal, MaskedEnvMetal,
 // EnvMetalEmissive), for which the material's run-time data has no room, is kept beside it.
+class CGxTex;   // SXC: MapObjCata::WindowBump
+
 namespace MapObjCata {
     // Whether a unified material's shader is drawn by Cataclysm's effect (7-13, deployed).
     bool Drawn(uint32_t shader);
@@ -350,6 +400,12 @@ namespace MapObjCata {
     // The id a batch announces to our WMO shader (SXC::Wmo): the file's own where our shader draws it
     // natively although CreateMaterial gave it a fallback for the translated path (15, 19), else `shader`.
     uint32_t OurShaderId(const SMOMaterial& material, uint32_t shader);
+    // The liquid windows' bump (XTextures\FX\blobbybump.blp, Cataclysm's FFX::PassWaterWindow), loaded on first use;
+    // null where the client hasn't the file (WmoWindow.frag then makes its own ripples).
+    CGxTex* WindowBump();
+    // Whether a WMO has liquid windows (a material our shader draws as 10 or 14): a hull that looks into the water
+    // (the water beyond a dry interior, SXC/Water/Portals.h).
+    bool HasLiquidWindows(const CMapObj* mapObj);
 }
 
 struct SMOPortal {

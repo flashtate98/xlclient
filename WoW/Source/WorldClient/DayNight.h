@@ -267,6 +267,8 @@ namespace DayNight {
     void SetOverrideLightParamsID(uint32_t id);
     void ClearOverrideLightParamsID();
     void SetFogMode(int32_t mode);
+    // SXC: [Fog] SoftEverywhere: the soft fog mode on every map, as Cataclysm (3.3.5: linear below map 530).
+    bool SoftFogEverywhere();
     void UnloadMap();
     void ClearLightFlag(int32_t bit);
     void ResetFogAccumulators(bool updateClouds);

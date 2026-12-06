@@ -31,6 +31,11 @@ class CParticle2 {
     /* 0010 */ C3Vector m_velocity;
     /* 001C */ fixed16 m_lifeSeed;
     /* 001E */ uint16_t m_randomSeed;
+
+    // Not in the original: SXC. A retail multi-texture particle's second and third textures' UV offset and speed
+    // (CParticleEmitter2::m_sxcRetail; the offset runs on by the speed and wraps at 1).
+    float m_sxcTexPos[2][2];
+    float m_sxcTexVel[2][2];
 };
 
 class CParticle2_Model : public CParticle2 {
@@ -98,6 +103,9 @@ class CParticleEmitter2 {
         /* 0020 */ uint32_t m_count;
         uint8_t* m_texCoord1 = nullptr;       // FlashWOW: the second layer's coordinates, when the format has them
         uint32_t m_texCoord1Stride = 0;
+        // SXC: a retail emitter our particle shader draws (PNCT2): texcoord1 the second texture's coordinates, the
+        // normal the third's and the particle's alpha cutoff (CParticleEmitter2::m_sxcRetail).
+        bool m_sxcLayers = false;
     };
 
     struct SimpleKey {
@@ -291,6 +299,79 @@ class CParticleEmitter2 {
     // a mask): drawn by the fixed-function stages, texture 0 times texture 1 (CM2SceneRender::DrawParticle).
     CTexture* m_texture2 = nullptr;
     void SetTexture2(CTexture* texture);
+
+    // Not in the original: SXC. A retail emitter's EXP2 record (M2ExtendedParticle), from the loader
+    // (Retail::LocalSource::ParticleExtras). colorMult scales the colour track and alphaMult the alpha, both clamped
+    // to the byte the vertex carries.
+    // TODO: retail likely applies colorMult in the pixel shader, past 1 (147 emitters in Seyri's export use 1.2,
+    // a few 2-3); the byte clamps it.
+    // TODO: m_sxcAlphaCutoff (a fixed16 curve over the particle's life, 440 emitters with one above 0: bonfires,
+    // braziers, spider eggs) is carried but not applied: it needs a per-particle clip value in the particle
+    // pixel shader, part of the particle module (kb: modern-model-shaders, Particles).
+    float m_sxcColorMult = 1.0f;
+    float m_sxcAlphaMult = 1.0f;
+    const M2PartTrack<fixed16>* m_sxcAlphaCutoff = nullptr;
+
+    // Not in the original: SXC. A retail emitter's own data (CM2Shared::SxcParticleExtra; kb: modern-model-shaders,
+    // Particles), set in CM2Model::InitializeLoaded (`retail`). `shader`: our particle shader draws it now (set by
+    // CM2SceneRender::DrawParticle from the setting: retail's particle programs, the third texture, the UV scroll,
+    // colorMult past 1 and the alpha cutoff in the shader; the vertex colour then carries no colorMult). `gravityVector`:
+    // the gravity track is a magnitude along `gravityDir` (sideways gravity) instead of 3.3.5's downward float.
+    struct SxcRetail {
+        bool retail = false;
+        bool shader = false;
+        bool multi = false;
+        uint32_t flags = 0;
+        float texScale[2] = { 1.0f, 1.0f };
+        float scrollMid[2][2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+        float scrollRange[2][2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+        bool gravityVector = false;
+        float gravityDir[3] = { 0.0f, 0.0f, -1.0f };
+    };
+    SxcRetail m_sxcRetail;
+
+    // Not in the original: SXC. The particle editor's overrides (SXC/Particles/ParticleOverrides; kb: particle-editor),
+    // applied each frame before Update. `wind`: our wind for this emitter whatever its flags, x `windScale`. `saved`: its
+    // own values from before the first override touched it, put back when the overrides go (static tracks are set only
+    // at init). `applied`: the fields overridden last frame (bits by field id).
+    struct SxcOverride {
+        uint32_t applied = 0;
+        bool saved = false;
+        bool wind = false;
+        float windScale = 1.0f;
+        float gravity = 0.0f, life = 0.0f, lifeVariation = 0.0f, speed = 0.0f, variation = 0.0f, rateVariation = 0.0f, drag = 0.0f;
+        bool gravityVector = false;
+        float gravityDir[3] = { 0.0f, 0.0f, -1.0f };
+        // The editor's gravity in the world's axes (unit; m_params.m_gravity its strength), turned into the particles'
+        // space each Update.
+        bool worldGravity = false;
+        float worldGravityDir[3] = { 0.0f, 0.0f, -1.0f };
+        // The editor's "air" wind: drag pulls the particles towards the wind's velocity (`air`, the particles' space, set
+        // each Update) instead of towards rest - they end up drifting at the wind's speed, the drag deciding how soon.
+        // `airDrag` per second, 0: the emitter's own drag (1 if it has none). Wins over the retail-style wind.
+        bool airWind = false;
+        float airScale = 1.0f, airDrag = 0.0f;
+        float air[3] = { 0.0f, 0.0f, 0.0f };
+        // The editor's current: the river's flow while the emitter is in the water or at its surface (`flow`, world axes,
+        // set by the overrides; `water` the same in the particles' space, set each Update), added to the air's velocity
+        // as the drag's target. `currentDrag` per second, 0: the emitter's own drag (1 if it has none).
+        bool current = false;
+        float currentScale = 1.0f, currentDrag = 0.0f;
+        float flow[3] = { 0.0f, 0.0f, 0.0f };
+        float water[3] = { 0.0f, 0.0f, 0.0f };
+        // Saved too (static: set only at init): the spin, the size variation, the tail.
+        float initialSpin = 0.0f, initialSpinVariation = 0.0f, spin = 0.0f, spinVariation = 0.0f;
+        float sizeVariation[2] = { 0.0f, 0.0f };
+        float tailLength = 0.0f;
+        // The editor's multipliers on the lifetime tracks, per particle in BuildVertex: size, colour (clamped to the
+        // byte), alpha. 1 = the model's own.
+        float size = 1.0f;
+        float colour[3] = { 1.0f, 1.0f, 1.0f };
+        float opacity = 1.0f;
+    };
+    SxcOverride m_sxcOverride;
+    CTexture* m_texture3 = nullptr;   // SXC: a retail multi-texture emitter's third texture (m_texture2 its second)
+    void SetTexture3(CTexture* texture);
 };
 
 class CPlaneParticleEmitter : public CParticleEmitter2 {

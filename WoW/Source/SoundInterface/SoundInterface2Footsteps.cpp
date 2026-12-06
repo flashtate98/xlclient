@@ -39,7 +39,8 @@ static uint32_t GetFootstepSound(int32_t terrainType, int32_t footstepId, int32_
     int32_t index = terrain->m_soundID;
     FOOTSTEPSNDCACHE* cache = s_footstepSounds.Ptr(footstepId, s_footstepKey);
 
-    if (!cache) {
+    // SXC: a TerrainType's sound past TerrainTypeSounds' highest ID read past the cache (sized by it)
+    if (!cache || index < 0 || static_cast<uint32_t>(index) >= cache->m_sounds.Count() || static_cast<uint32_t>(index) >= cache->m_splashSounds.Count()) {
         return 0;
     }
 
@@ -114,7 +115,8 @@ void SI2::InitFootstepSounds() {
 
         FootstepTerrainLookupRec* rec = (i < 0 || i >= g_footstepTerrainLookupDB.m_numRecords) ? nullptr : &g_footstepTerrainLookupDB.m_records[i];
 
-        if (!rec || rec->m_terrainSoundID < 0) {
+        // SXC: and a terrain sound TerrainTypeSounds doesn't have (written past the cache)
+        if (!rec || rec->m_terrainSoundID < 0 || static_cast<uint32_t>(rec->m_terrainSoundID) >= count) {
             continue;
         }
 

@@ -29,12 +29,62 @@ struct AnimationLayout {
 // AFSA skeleton attachments. Legacy flat files use one span for all three.
 bool InspectAnimation(const uint8_t* bytes, size_t size, AnimationLayout& layout, std::string& error);
 
+// One retail emitter's own data, past what the legacy layout carries (LegacyParticles fills one per emitter; kb:
+// modern-model-shaders, Particles):
+//   - its EXP2 record (M2ExtendedParticle, 28 bytes), where the model has one (`exp2`): zSource (replaces the emitter's
+//     own zSource track, where retail's exporter leaves 255), colorMult, alphaMult, and alphaCutoff, a fixed16 curve over
+//     the particle's life (M2PartTrack: times and values, both fixed16);
+//   - the emitter's own flags (the legacy copy keeps the low 23 bits), its three textures (flag 0x10000000 packs three
+//     5-bit indices), the second and third textures' UV scale (multiTexScale, the bytes 3.3.5 read as particleType /
+//     headOrTail: 5.5 fixed point) and UV speed (multiTexScrollMid / Range, fp 6.9 vectors: mid + range x a random -1..1
+//     per particle);
+//   - compressed gravity pointing sideways (`gravityVector`): its direction from the first key, the track then holding
+//     the magnitude along it (the legacy float is vertical only).
+struct ParticleExtra {
+    bool exp2 = false;
+    float zSource = 0.0f;
+    float colorMult = 1.0f;
+    float alphaMult = 1.0f;
+    std::vector<int16_t> cutoffTimes;
+    std::vector<int16_t> cutoffValues;
+
+    uint32_t flags = 0;
+    uint16_t textures[3] = { 0, 0, 0 };
+    float texScale[2] = { 1.0f, 1.0f };
+    float scrollMid[2][2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+    float scrollRange[2][2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+    bool gravityVector = false;
+    float gravityDir[3] = { 0.0f, 0.0f, -1.0f };
+};
+
+// One material's edge fade (EDGF, 24 bytes an entry): the EdgeFade vertex shaders' visibility = pow(saturate((min(|N.V|, 1)
+// - y) / (x - y)), z), retail's Diffuse_EdgeFade_* (kb: model-uber-shader). Without an entry: (0.72, 0.385, 1.22), Cataclysm's
+// hard-coded fade re-fitted.
+struct EdgeFade {
+    float x = 0.72f, y = 0.385f, z = 1.22f;
+    uint16_t material = 0;
+};
+
+// One material's depth-based opacity (DBOC, 16 bytes an entry) [believed, kb: model-uber-shader]: opacity x pow(saturate((the
+// scene's depth - the pixel's) x scale), power), retail's c_depthBasedOpacity. The fourth field is 0 in every file seen.
+struct DepthOpacity {
+    float scale = 0.6667f, power = 1.5f;
+    uint32_t material = 0;
+};
+
 struct ModelFiles {
     uint32_t version = 0;
     uint32_t skeleton = 0;
     std::vector<uint32_t> skins;
     std::vector<uint32_t> textures;
     std::vector<AnimationFile> animations;
+    std::vector<ParticleExtra> particles;   // one per emitter once prepared (LegacyParticles); from Parse, EXP2's alone
+    std::vector<EdgeFade> edgeFades;        // EDGF, by material; empty without the chunk
+    std::vector<DepthOpacity> depthOpacities;   // DBOC, by material; empty without the chunk
+    // SXC: the model's physics (kb: item-physics): PFDC's payload (a whole .phys), or the FileDataID of the .phys a PFID
+    // chunk names. Parsed by M2Physics when the model initializes.
+    std::vector<uint8_t> physics;
+    uint32_t physicsFile = 0;
 };
 
 struct HelmetAnchor {
@@ -110,8 +160,13 @@ const RetailShader& RetailFirstTextureStandIn();
 // in order, -1 where unused. Env stages read no transform.
 struct RetailTransforms { int8_t slot[2]; int8_t stage[2]; };
 RetailTransforms RetailVertexTransforms(const char* vertexShader);
-// Non-packed retail ids (stage ops in the low byte, 0x4000 = second UV set) mean what they mean in
-// 3.3.5 and stay as they are; the stock CM2Shared::GetEffect(count, shader, coords) decodes them.
+// Whether a model shader is one of Cataclysm's files (Tools/VulkanShaders --cata; 3.3.5 lacks it). Their
+// permutations have no stock sun shadow (CM2Scene::ComputeElementShaders gives such a batch none).
+bool IsCataclysmModelShader(const char* name);
+// Non-packed retail ids (stage ops in the low byte, 0x80 / 0x8 env maps, 0x4000 = second UV set) stay as they
+// are in the file; a retail model's are decoded as retail does (CM2Shared::GetEffect), 3.3.5 models' by the
+// stock decoder. The vertex and pixel shader retail draws such a batch with.
+void RetailUnpackedShaders(uint32_t textureCount, uint16_t shader, const char** vertex, const char** pixel);
 bool PrepareSkin(std::vector<uint8_t>& bytes, const std::vector<uint8_t>& model,
     std::string& error, bool degradeShaders = false);
 // Unwrap model-only AFM2 files. Preserve split skeleton chunks for category-specific relocation.

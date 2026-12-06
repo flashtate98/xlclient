@@ -36,10 +36,12 @@ import zlib
 from . import dx9ir as ir
 
 # Cata's packed model shader table (s_modelVertexShaders / s_modelPixelShaders as s_shaderEffects
-# uses them), the names this module may take from Cata.
+# uses them), the names this module may take from Cata; plus Diffuse_Env_T1, which retail's decode of
+# non-packed ids needs (an env map first, the second texture on UV set 1; RetailUnpackedShaders in the
+# client). The client's Retail::IsCataclysmModelShader lists the same names that 3.3.5 lacks: keep in step.
 MODEL_VERTEX = ('Diffuse_T1_Env', 'Diffuse_T1_Env_T1', 'Diffuse_T1_T1', 'Diffuse_T1_T2', 'Diffuse_T1_T1_T1',
                 'Diffuse_EdgeFade_T1', 'Diffuse_T1_Env_T2', 'Diffuse_EdgeFade_T1_T2', 'Diffuse_T1_T1_T1_T2',
-                'Diffuse_EdgeFade_Env', 'Diffuse_T1_T2_T1')
+                'Diffuse_EdgeFade_Env', 'Diffuse_T1_T2_T1', 'Diffuse_Env_T1')
 MODEL_PIXEL = ('Combiners_Opaque_Mod2xNA_Alpha', 'Combiners_Opaque_AddAlpha', 'Combiners_Opaque_AddAlpha_Alpha',
                'Combiners_Opaque_Mod2xNA_Alpha_Add', 'Combiners_Mod_AddAlpha', 'Combiners_Mod_AddAlpha_Alpha',
                'Combiners_Opaque_Alpha_Alpha', 'Combiners_Opaque_Mod2xNA_Alpha_3s', 'Combiners_Opaque_AddAlpha_Wgt',

@@ -1,0 +1,7 @@
+/* The physics page's own layout; everything else is lib/ui.css (kb: web-ui). */
+.pick-list { max-height: 260px; overflow-y: auto; border: 1px solid var(--line); border-radius: 3px; }
+.rule-box.focused { border-color: var(--accent); }
+.rule-box h2.add, .add-label { color: var(--add); }
+.rule-box h2.cut, .add-label.cut { color: var(--cut); }
+.add-label { min-width: 48px; font-size: 12px; }
+.hint.error { color: var(--bad); }

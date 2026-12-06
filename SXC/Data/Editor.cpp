@@ -1,3 +1,4 @@
+#include "SXC/Ui/Ui.h"
 #include "SXC/Data/Editor.h"
 
 #include <cctype>
@@ -487,7 +488,7 @@ namespace {
         ImGui::TableSetColumnIndex(0);
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(field.label.c_str());
-        ImGui::SetItemTooltip("%s", FieldTooltip(table, field, index).c_str());
+        SXC::Ui::ItemTooltip("%s", FieldTooltip(table, field, index).c_str());   // wrapped
         ImGui::TableSetColumnIndex(1);
         ImGui::PushID(index);
         ImGui::BeginDisabled(field.readOnly);

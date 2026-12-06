@@ -97,6 +97,15 @@ namespace SXC::Water {
     // sub-area over its zone) over a map over everywhere (0); -1 when it doesn't apply there.
     int32_t ScopeRankHere(const std::string& scope);
 
+    // ... at another point: its area and tile (PlaceAt: false where no chunk is loaded or outside the world).
+    struct Place {
+        uint32_t area = 0;
+        int32_t tileX = -1, tileY = -1;
+    };
+
+    bool PlaceAt(float x, float y, Place& place);
+    int32_t ScopeRankAt(const std::string& scope, const Place& place);
+
     // The Water panel's buttons: the row for a LiquidType and Scope, made if missing, set from `look`;
     // false when the table isn't there. Saving is the Data view's.
     bool WriteSurfaceRow(uint32_t liquidType, const std::string& scope, const Look& look);

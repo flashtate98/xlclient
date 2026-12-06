@@ -200,6 +200,9 @@ namespace gxvk::vk::frame
     /// The extent of the current target.
     VkExtent2D Extent();
 
+    /// SXC: whether the current target is the scene (not a texture the engine renders into: portraits, the minimap).
+    bool OnScene();
+
     /// SXC: inside the open pass, the pixel shaders' storage writes of the draws so far made visible to
     /// the next draws' pixel shader reads at the same pixel (the passes' self-dependency): the decals
     /// read the terrain's depth (step 5e).

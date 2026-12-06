@@ -22,6 +22,7 @@
 #include "Engine/Source/Gx/Gx.h"
 #include "Engine/Source/Model2/M2Cache.h"
 #include "Engine/Source/Model2/M2ModelLight.h"
+#include "Engine/Source/Model2/M2PhysicsSim.h"  // SXC: model physics (kb: item-physics)
 #include "Engine/Source/Model2/M2Scene.h"
 #include "Engine/Source/Services/AsyncFile.h"
 #include "Engine/Source/Services/Camera.h"
@@ -135,6 +136,7 @@ void CopySkinParentPose(CM2Model* child) {
 #include "SXC/Cover/Cover.h"  // SXC: effects at units' feet onto the covers
 #include "SXC/Settings/Settings.h"  // SXC: [Shadows] MergePieces
 #include "SXC/Lights/Lights.h"  // SXC: the lights scan told when the scene changes
+#include "SXC/Particles/ParticleOverrides.h"  // SXC: the particle editor's overrides
 #include "WarcraftXL/Seams.h"
 
 // STATIC: 0x00A45570
@@ -2330,7 +2332,7 @@ uint32_t CM2Model::GetNumGeometryBatches() {
             alpha *= this->m_colors[batch->m_colorIndex].m_alphaTrack.m_currentValue;
         }
 
-        if (batch->m_textureCount) {
+        if (this->m_shared->SxcAlphaTakesWeight(batch)) {  // SXC: not a retail batch's per-texture weights (flag 0x40)
             alpha *= this->m_textureWeights[data->m_textureWeightCombos[batch->m_textureWeightComboIndex]].m_currentValue;
         }
 
@@ -2383,7 +2385,7 @@ uint32_t CM2Model::GetNumCombinableDoodadBatches() {
             alpha *= this->m_colors[batch->m_colorIndex].m_alphaTrack.m_currentValue;
         }
 
-        if (batch->m_textureCount) {
+        if (this->m_shared->SxcAlphaTakesWeight(batch)) {  // SXC: not a retail batch's per-texture weights (flag 0x40)
             alpha *= this->m_textureWeights[data->m_textureWeightCombos[batch->m_textureWeightComboIndex]].m_currentValue;
         }
 
@@ -2435,7 +2437,7 @@ uint32_t CM2Model::GetNumPrimitives() {
             alpha *= this->m_colors[batch->m_colorIndex].m_alphaTrack.m_currentValue;
         }
 
-        if (batch->m_textureCount) {
+        if (this->m_shared->SxcAlphaTakesWeight(batch)) {  // SXC: not a retail batch's per-texture weights (flag 0x40)
             alpha *= this->m_textureWeights[this->m_shared->m_data->m_textureWeightCombos[batch->m_textureWeightComboIndex]].m_currentValue;
         }
 
@@ -5747,6 +5749,12 @@ void CM2Model::AnimateMT(const C44Matrix* view, const C3Vector& diffuse, const C
     ApplyBoneAdjustments(this);
     CopySkinParentPose(this);
 #endif
+    // Not in the original: SXC. The model's physics (kb: item-physics): every bone has this frame's pose now (the bodies
+    // following animated bones too); the simulated bones are written over theirs, their children carried along.
+    if (this->m_shared->m_sxcPhysics) {
+        M2Physics::Simulate(this);
+    }
+
     wxl::seam::M2::AnimateMT::After(this, view, &diffuse, &emissive, alpha, alpha2);
 
     for (uint32_t i = 0; i < data->m_colors.m_count; i++) {
@@ -6028,6 +6036,8 @@ void CM2Model::AnimateParticleST(float deltaTime, uint32_t index) {
     static C44Matrix s_emitterRotation(0.0f, 1.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
 
     transform = s_emitterRotation * transform;
+    // Not in the original: SXC. The particle editor's overrides, over what the tracks set above (kb: particle-editor).
+    SXC::ParticleOverrides::Apply(this, index, *particleData, emitter, transform);
     emitter->Update(deltaTime, transform, *reinterpret_cast<const C3Vector*>(&this->m_scene->m_viewInv.d0), static_cast<const C44Matrix*>(this->m_frameOfReference));
 
     uint32_t modelCount = emitter->GetNumParticleModels();
@@ -6429,15 +6439,37 @@ void CM2Model::AnimateSM() {
         return;
     }
 
-    if (this->m_attachParent || this->m_shared->m_billboardBoneCount) {
+    M2Data* data = this->m_shared->m_data;
+
+    // SXC fix: stock's fast path below wrote bone 0 only, assuming a model with no bone flagged 0x2F8
+    // (0x200 "transformed", the billboards) has every bone equal to bone 0. True for Blizzard's 3.3.5
+    // exporter, which flagged nearly every bone of a multi-bone model; false for retail exports (Legion
+    // on: unanimated bones carry 0) and retroports with zeroed flags. Their other bones then kept the
+    // matrices of the last frame the main pass animated the model, so when the shadow pass reached a
+    // model the camera didn't draw this frame (a tree just off screen), the parts skinned to those bones
+    // (the foliage) cast a shadow swinging with the camera. Every bone is now written; a bone with
+    // flags 0x7 (inherits only part of its parent) differs from bone 0, so those models animate fully.
+    bool rootOnly = true;
+
+    for (uint32_t i = 1; i < data->m_bones.m_count; i++) {
+        if (data->m_bones[i].m_flags & 0x7) {
+            rootOnly = false;
+            break;
+        }
+    }
+
+    if (this->m_attachParent || this->m_shared->m_billboardBoneCount || !rootOnly) {
         this->Animate();
         return;
     }
 
-    *this->m_boneMatrices = this->m_worldTransform * scene->m_view;
-    this->m_alpha = this->m_baseAlpha * this->m_fadeAlpha;
+    const C44Matrix root = this->m_worldTransform * scene->m_view;
 
-    M2Data* data = this->m_shared->m_data;
+    for (uint32_t i = 0; i < data->m_bones.m_count || i == 0; i++) {
+        this->m_boneMatrices[i] = root;
+    }
+
+    this->m_alpha = this->m_baseAlpha * this->m_fadeAlpha;
 
     for (uint32_t i = 0; i < data->m_colors.m_count; i++) {
         M2Color* colorData = &data->m_colors[i];
@@ -6833,6 +6865,7 @@ void CM2Model::ProcessCallbacksRecursive() {
 // VERIFY: d96ccadd manual
 // OFFSET: 0x00832640
 CM2Model::~CM2Model() {
+    M2Physics::Release(this);  // SXC: this model's physics simulation (kb: item-physics)
     CM2Model* model30 = this->m_model30;
 
     if (model30 && model30->m_refCount-- == 1) {
@@ -7647,6 +7680,26 @@ int32_t CM2Model::InitializeLoaded() {
                 emitter->m_flags |= 0x800000;
             }
 
+            // Not in the original: SXC, a retail emitter's own data and EXP2 record (CM2Shared::m_sxcParticles; its textures
+            // below, after SetMaterial).
+            const CM2Shared::SxcParticleExtra* sxcExtra = i < this->m_shared->m_sxcParticles.size() ? &this->m_shared->m_sxcParticles[i] : nullptr;
+
+            if (sxcExtra) {
+                const CM2Shared::SxcParticleExtra& extra = *sxcExtra;
+                emitter->m_sxcColorMult = extra.colorMult;
+                emitter->m_sxcAlphaMult = extra.alphaMult;
+                emitter->m_sxcAlphaCutoff = extra.cutoff.empty() ? nullptr : reinterpret_cast<const M2PartTrack<fixed16>*>(extra.cutoff.data());
+                CParticleEmitter2::SxcRetail& retail = emitter->m_sxcRetail;
+                retail.retail = true;
+                retail.multi = (extra.flags & 0x10000000) != 0;
+                retail.flags = extra.flags;
+                std::memcpy(retail.texScale, extra.texScale, sizeof(retail.texScale));
+                std::memcpy(retail.scrollMid, extra.scrollMid, sizeof(retail.scrollMid));
+                std::memcpy(retail.scrollRange, extra.scrollRange, sizeof(retail.scrollRange));
+                retail.gravityVector = extra.gravityVector;
+                std::memcpy(retail.gravityDir, extra.gravityDir, sizeof(retail.gravityDir));
+            }
+
             emitter->SetParticleStyle(flags & 0x20000, flags & 0x40000, particleData->m_tailLength, flags & 0x400);
 
             CParticleMat material;
@@ -7716,9 +7769,20 @@ int32_t CM2Model::InitializeLoaded() {
 
             emitter->SetMaterial(material, this->m_shared->m_textures[particleData->m_textureIndex]);
 
-            // Not in the original: FlashWOW. A Retail multi-texture emitter's second layer (RetailModel's LegacyParticles).
-            if ((particleData->unused_002C & 0x8000) && (particleData->unused_002C & 0x7fff) < this->m_shared->m_data->m_textures.m_count) {
-                emitter->SetTexture2(this->m_shared->m_textures[particleData->unused_002C & 0x7fff]);
+            // Not in the original: FlashWOW, then SXC. A retail multi-texture emitter's second and third textures
+            // (Retail::LegacyParticles keeps all three in the emitter's extra): our particle shader samples both; the stock
+            // path (the setting off) the second alone, over the first, as FlashWOW's did.
+            if (sxcExtra && emitter->m_sxcRetail.multi) {
+                const uint32_t count = this->m_shared->m_data->m_textures.m_count;
+                const uint16_t second = sxcExtra->textures[1], third = sxcExtra->textures[2];
+
+                if (second < count) {
+                    emitter->SetTexture2(this->m_shared->m_textures[second]);
+                }
+
+                if (third < count) {
+                    emitter->SetTexture3(this->m_shared->m_textures[third]);
+                }
             }
             emitter->m_params.m_colorTrack = &particleData->m_colorTrack;
             emitter->m_params.m_scaleTrack = &particleData->m_scaleTrack;
@@ -8015,7 +8079,7 @@ void CM2Model::GatherModelBatchesShadowMap(CModelBatchList& untextured, CModelBa
             alpha *= this->m_colors[batch->m_colorIndex].m_alphaTrack.m_currentValue;
         }
 
-        if (batch->m_textureCount) {
+        if (this->m_shared->SxcAlphaTakesWeight(batch)) {  // SXC: not a retail batch's per-texture weights (flag 0x40)
             alpha *= this->m_textureWeights[data->m_textureWeightCombos[batch->m_textureWeightComboIndex]].m_currentValue;
         }
 

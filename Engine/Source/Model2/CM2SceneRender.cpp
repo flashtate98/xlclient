@@ -30,6 +30,9 @@
 #include "Engine/Source/Retail/RetailModel.h"
 #endif
 #include "SXC/Settings/Settings.h"  // SXC: [Models] AlphaKeyRetail
+#include "SXC/ModelShader/ModelShader.h"  // SXC: our model shader (kb: model-uber-shader)
+#include "SXC/ModelShader/ParticleShader.h"  // SXC: our particle shader (kb: modern-model-shaders, Particles)
+#include "SXC/ModelShader/ProjectedShader.h"  // SXC: our projected-texture shader
 #include "WarcraftXL/Seams.h"
 
 namespace {
@@ -42,12 +45,13 @@ namespace {
     }
 
 #if defined(WOWDECOMP_RETAIL_MODELS)
-    // Not in the original: a retail packed batch's texture matrices and texture weights, as Cataclysm's
-    // CM2SceneRender::SetupTextureTransforms / SetupTextures set them for the vertex shader it draws with.
+    // Not in the original: a retail model batch's texture matrices and texture weights, as Cataclysm's
+    // CM2SceneRender::SetupTextureTransforms / SetupTextures set them for the vertex shader it draws with
+    // (packed, or a non-packed one decoded as retail does).
     void SetupRetailTextures(const M2Data* data, CM2Model* model, const M2Batch* batch) {
         const char* vertex;
         const char* pixel;
-        M2RetailBatchShaders(batch, &vertex, &pixel, nullptr, 0);
+        M2RetailShaders(batch, &vertex, &pixel);
         const Retail::RetailTransforms transforms = Retail::RetailVertexTransforms(vertex);
 
         for (uint32_t k = 0; k < 2; k++) {
@@ -79,6 +83,47 @@ namespace {
         }
 
         GxShaderConstantsSet(GxSh_Pixel, 4, weights, 1);
+    }
+
+    // Not in the original: SXC, our model shader (SXC::ModelShader; kb: model-uber-shader). A retail model's batch whose
+    // retail shaders our program covers is announced to the device around its draw, with its material's edge fade (EDGF).
+    // True when announced (the caller ends it after the draw).
+    bool BeginModelShader(const CM2Model* model, const M2Batch* batch) {
+        if (!CShaderEffect::s_enableShaders || !model->m_shared->m_sxcRetail || !SXC::ModelShader::OurShader()) {
+            return false;
+        }
+
+        const char* vertex = nullptr;
+        const char* pixel = nullptr;
+        SXC::ModelShader::Batch announced;
+
+        if (!M2RetailOwnShaders(batch, &vertex, &pixel) || !SXC::ModelShader::Decode(vertex, pixel, announced)) {
+            return false;
+        }
+
+        if (announced.edgeFade) {
+            const CM2Shared::SxcEdgeFade fade = model->m_shared->SxcEdgeFadeOf(batch->m_materialIndex);
+            announced.edge[0] = fade.x;
+            announced.edge[1] = fade.y;
+            announced.edge[2] = fade.z;
+        }
+
+        // Retail's depth-based opacity: a material DBOC names, or a depth-fade row (DepthDefaults without DBOC).
+        if (SXC::ModelShader::DepthOpacity()) {
+            const CM2Shared::SxcDepthOpacity depth = model->m_shared->SxcDepthOpacityOf(batch->m_materialIndex);
+
+            if (depth.on) {
+                announced.depthOpacity = true;
+                announced.depth[0] = depth.scale;
+                announced.depth[1] = depth.power;
+            } else if (announced.depthRow) {
+                announced.depthOpacity = true;
+                SXC::ModelShader::DepthDefaults(announced.depth);
+            }
+        }
+
+        SXC::ModelShader::BeginDraw(announced);
+        return true;
     }
 #endif
 }
@@ -177,10 +222,11 @@ void CM2SceneRender::SetupTextures() {
     uint32_t i = 0;
     CTexture* glowStages[2] = { nullptr, nullptr };  // SXC: the stages' textures, for the model's glows
 #if defined(WOWDECOMP_RETAIL_MODELS)
-    // Not in the original: a retail packed batch takes its texture matrices as Cataclysm sets them, by the
-    // vertex shader its effect draws with (the loop below would give stage 2 the sun's rows c10/c11), and
-    // the texture weights of the _Wgt and crossfade pixel shaders in pixel c4 (Cata's SetupTextures).
-    const bool retail = CShaderEffect::s_enableShaders && Retail::IsRetailPacked(batch->m_shader);
+    // Not in the original: a retail model's batch takes its texture matrices as Cataclysm sets them, by the
+    // vertex shader its effect draws with (the loop below would give stage 2 the sun's rows c10/c11, and a
+    // non-packed batch matrices for the stock decoder's UV sets), and the texture weights of the _Wgt and
+    // crossfade pixel shaders in pixel c4 (Cata's SetupTextures).
+    const bool retail = CShaderEffect::s_enableShaders && (Retail::IsRetailPacked(batch->m_shader) || this->m_curModel->m_shared->m_sxcRetail);
 #else
     const bool retail = false;
 #endif
@@ -700,7 +746,15 @@ void CM2SceneRender::DrawBatch() {
     if (CShaderEffect::s_enableShaders) {
         batch.m_minIndex = this->m_curSkinSection->m_vertexStart;
         batch.m_maxIndex = this->m_curSkinSection->m_vertexCount + this->m_curSkinSection->m_vertexStart - 1;
+#if defined(WOWDECOMP_RETAIL_MODELS)
+        const bool ours = BeginModelShader(this->m_curModel, this->m_curBatch);   // SXC: our model shader
+#endif
         g_theGxDevicePtr->Draw(&batch, 1);
+#if defined(WOWDECOMP_RETAIL_MODELS)
+        if (ours) {
+            SXC::ModelShader::EndDraw();
+        }
+#endif
     } else if (sharedVertices) {
         CGxMatrixStack& world = g_theGxDevicePtr->m_xforms[GxXform_World];
         world.m_dirty = 1;
@@ -809,7 +863,51 @@ void CM2SceneRender::DrawBatchProj() {
     this->SetupBillboardView(*reinterpret_cast<const C3Vector*>(&this->m_scene->m_viewInv.d0));
     CShaderEffect::SetTexMtx_TexGen(GxTexGen_World, texMatrix, 0);
     CShaderEffect::SetTexMtx_TexGen(GxTexGen_World, depthMatrix, 1);
+
+    // Not in the original: SXC, our projected-texture shader for a retail model's batch (SXC::ProjectedShader; kb:
+    // modern-model-shaders): its textures in stages 0-2 (SetupTextures bound them), t0's and t1's texture transforms.
+    const bool ours = this->m_curModel->m_shared->m_sxcRetail && CShaderEffect::s_enableShaders && SXC::ProjectedShader::OurShader();
+
+    if (ours) {
+        SXC::ProjectedShader::Batch batch;
+        const M2Batch* curBatch = this->m_curBatch;
+        batch.textures = curBatch->m_textureCount < 1 ? 1u : (curBatch->m_textureCount > 3 ? 3u : curBatch->m_textureCount);
+
+        for (uint32_t k = 0; k < 2; k++) {
+            const uint32_t combo = k + curBatch->m_textureTransformComboIndex;
+            const uint32_t transform = combo < this->m_data->m_textureTransformCombos.m_count ? this->m_data->m_textureTransformCombos[combo] : 0xFFFF;
+
+            if (transform < this->m_data->m_textureTransforms.m_count) {
+                const C44Matrix& m = this->m_curModel->m_textureMatrices[transform];
+                const float row[6] = { m.a0, m.b0, m.d0, m.a1, m.b1, m.d1 };
+                std::memcpy(batch.transform[k], row, sizeof row);
+            }
+        }
+
+        // The clip: the UV range the section's own vertices span (the projection reproduces the mesh's UVs, so inside that
+        // range is the mesh's footprint). Not the box in positions: the terrain squares are drawn in camera space, rotated
+        // with the view, and a box there turned with the camera (Seyri 2026-11-30).
+        const M2SkinProfile* skin = this->m_curModel->m_shared->m_skinData;
+        const M2SkinSection* section = this->m_curSkinSection;
+        float range[4] = { 1e30f, 1e30f, -1e30f, -1e30f };
+
+        for (uint32_t v = 0; v < section->m_vertexCount; v++) {
+            const C2Vector& uv = this->m_data->m_vertices[skin->m_vertices[v + section->m_vertexStart]].m_texcoord[0];
+            range[0] = uv.x < range[0] ? uv.x : range[0];
+            range[1] = uv.y < range[1] ? uv.y : range[1];
+            range[2] = uv.x > range[2] ? uv.x : range[2];
+            range[3] = uv.y > range[3] ? uv.y : range[3];
+        }
+
+        std::memcpy(batch.box, range, sizeof range);
+        SXC::ProjectedShader::BeginDraw(batch);
+    }
+
     this->m_scene->m_projectTextureCallback(box, imColor, this->m_curLocalLighting, this->m_scene->m_projectTextureParam, (this->m_curModel->m_fFlags >> 2) & 1);
+
+    if (ours) {
+        SXC::ProjectedShader::EndDraw();
+    }
     g_theGxDevicePtr->XformSetView(s_identity);
 
     CGxMatrixStack& world = g_theGxDevicePtr->m_xforms[GxXform_World];
@@ -900,7 +998,15 @@ void CM2SceneRender::DrawBatchDoodad(M2Element* elements, uint32_t* indices) {
 
             batch.m_count = instances * this->m_curSkinSection->m_indexCount;
             batch.m_maxIndex = static_cast<uint16_t>(instances * this->m_curShared->m_skinData->m_vertices.m_count - 1);
+#if defined(WOWDECOMP_RETAIL_MODELS)
+            const bool ours = BeginModelShader(this->m_curModel, this->m_curBatch);   // SXC: our model shader
+#endif
             g_theGxDevicePtr->Draw(&batch, 1);
+#if defined(WOWDECOMP_RETAIL_MODELS)
+            if (ours) {
+                SXC::ModelShader::EndDraw();
+            }
+#endif
         }
     } else {
         for (uint32_t done = 0; done < total; done += instances) {
@@ -1028,7 +1134,8 @@ uint32_t CM2SceneRender::DrawBatchedParticle(uint32_t index, M2Element* elements
 
         uint32_t otherIndices = otherLive * otherEmitter->m_indicesPerParticle;
 
-        if (otherEmitter->m_params.m_materialBlend != materialBlend || otherEmitter->m_texture2) {   // FlashWOW: two layers draw alone
+        // FlashWOW: two layers draw alone; SXC: so do retail emitters (our particle shader's own path, DrawParticle).
+        if (otherEmitter->m_params.m_materialBlend != materialBlend || otherEmitter->m_texture2 || otherEmitter->m_sxcRetail.retail) {
             break;
         }
 
@@ -1128,6 +1235,65 @@ uint32_t CM2SceneRender::DrawParticle(uint32_t index, M2Element* elements, uint3
     this->m_prevMaterial = nullptr;
 
     if (FxHidden(emitter->m_texture, emitter->m_texture2)) {   // Not in the original: FlashWOW WOW_FX_HIDE
+        return 0;
+    }
+
+    // Not in the original: SXC, our particle shader for a retail emitter (SXC::ParticleShader; kb: modern-model-shaders,
+    // Particles): all three textures (slots 0-2), the particle program and colorMult announced to the device, the
+    // vertices in PNCT2 (CParticleEmitter2::RenderParticles). Drawn alone, never batched.
+    emitter->m_sxcRetail.shader = emitter->m_sxcRetail.retail && CShaderEffect::s_enableShaders && SXC::ParticleShader::OurShader();
+
+    if (emitter->m_sxcRetail.shader) {
+        // TODO(modern-model-shaders): refraction (flag 0x100000 without multi-texture; retail's Particle_Refraction): its
+        // texture is a distortion map (bubble_soft_distortion) that bends the scene behind, not a colour; drawn as one it
+        // made the Kul Tiras drips' blue spheres (Seyri 2026-11-30). Not drawn until we refract with the scene's copy, as
+        // WebWowViewerCpp's stand-in discards it. 34 emitters in Seyri's export.
+        if ((emitter->m_sxcRetail.flags & 0x100000) && !emitter->m_sxcRetail.multi) {
+            return 0;
+        }
+
+        CGxTex* first = TextureGetGxTex(emitter->m_texture, 0, nullptr);
+
+        if (!first) {
+            return 0;
+        }
+
+        CGxTex* second = emitter->m_texture2 ? TextureGetGxTex(emitter->m_texture2, 0, nullptr) : nullptr;
+        CGxTex* third = emitter->m_texture3 ? TextureGetGxTex(emitter->m_texture3, 0, nullptr) : nullptr;
+        const bool lit = (emitter->m_params.m_materialFlags & 1) != 0;
+        CShaderEffect* effect = lit ? this->m_particleEffect : this->m_particleUnlitEffect;
+        g_theGxDevicePtr->RsSet(GxRs_Texture0, first);
+        g_theGxDevicePtr->RsSet(GxRs_Texture1, second ? second : first);
+        g_theGxDevicePtr->RsSet(GxRs_Texture2, third ? third : first);
+        effect->SetCurrent();
+        this->SetupLighting();
+        this->SetupMaterial();
+        this->SetupBillboardView(*reinterpret_cast<const C3Vector*>(&this->m_scene->m_viewInv.d0));
+
+        SXC::ParticleShader::Batch batch;
+        const uint32_t flags = emitter->m_sxcRetail.flags;
+        batch.program = emitter->m_sxcRetail.multi ? SXC::ParticleShader::kMultiTexture : SXC::ParticleShader::kMod;
+        batch.bits = ((flags & 0x40000000) ? SXC::ParticleShader::kThreeColours : 0u) | ((flags & 0x20000000) ? SXC::ParticleShader::kAlphaX4 : 0u);
+        batch.lit = lit;
+        batch.colorMult = emitter->m_sxcColorMult;
+        batch.alphaMult = 1.0f;
+        // The stock lit records' normal: the view's third row, as CParticleEmitter2::RenderParticlesPrep takes it.
+        const CGxMatrixStack& viewStack = g_theGxDevicePtr->m_xforms[GxXform_View];
+        const C44Matrix& view = viewStack.m_mtx[viewStack.m_level];
+        batch.normal[0] = view.c0;
+        batch.normal[1] = view.c1;
+        batch.normal[2] = view.c2;
+        SXC::ParticleShader::BeginDraw(batch);
+        emitter->Render(static_cast<const C44Matrix*>(this->m_curModel->m_frameOfReference), nullptr, 1);
+        SXC::ParticleShader::EndDraw();
+        g_theGxDevicePtr->XformSetView(s_identity);
+        GxRsSet(GxRs_Texture1, nullptr);
+        GxRsSet(GxRs_Texture2, nullptr);
+
+        CGxMatrixStack& world = g_theGxDevicePtr->m_xforms[GxXform_World];
+        world.m_dirty = 1;
+        world.m_flags[world.m_level] &= ~CGxMatrixStack::F_Identity;
+        world.m_mtx[world.m_level] = s_identity;
         return 0;
     }
 

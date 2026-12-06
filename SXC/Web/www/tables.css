@@ -1,0 +1,15 @@
+/* The Data view page's own layout; everything else is lib/ui.css (kb: web-ui). */
+.editor.tables { grid-template-columns: minmax(220px, 280px) minmax(0, 1fr) minmax(320px, 440px); }
+.editor.tables.no-form { grid-template-columns: minmax(220px, 280px) minmax(0, 1fr) minmax(200px, 260px); }
+.table-list { max-height: calc(100vh - 170px); overflow-y: auto; }
+.tree-label.unsaved { color: var(--own); }
+.grid-section { min-height: 0; }
+.grid-box { overflow: auto; max-height: calc(100vh - 190px); border: 1px solid var(--line); border-radius: 3px; }
+table.rows { border-collapse: collapse; }
+table.rows th { position: sticky; top: 0; background: var(--panel-2); color: var(--muted); font-weight: 600; text-align: left; padding: 4px 6px; white-space: nowrap; z-index: 1; cursor: help; }
+table.rows td { padding: 2px 4px; border-top: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
+table.rows tr:hover td { background: #1c1e23; }
+table.rows tr.current td { background: #22314a; }
+table.rows td.id-cell { cursor: pointer; color: var(--accent); }
+table.rows td.id-cell:hover { text-decoration: underline; }
+table.rows input.text.xl { min-width: 220px; width: 260px; }

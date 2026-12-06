@@ -75,6 +75,8 @@ namespace SXC::Grass {
     // player: x and y (their length the strength, 0..1 and above in storms), gusts 0..1. False when the
     // mod sends none (our water's waves take a breeze then).
     bool WindAtPlayer(float& x, float& y, float& gust);
+    // The same at a world position (bilinear over the grid's cells, clamped to its edge): retail particles' dynamic wind.
+    bool WindAt(float worldX, float worldY, float& x, float& y, float& gust);
 
     // [Grass] Instanced (the client's Info panel switches it).
     bool Enabled();

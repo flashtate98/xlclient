@@ -76,6 +76,7 @@ namespace SXC::Water {
         // with the same tag.
         uint32_t (*queryAsk)(float (*points)[4], uint32_t max, uint64_t* tag) = nullptr;
         bool prepareOnly = false;        // the frame's water work without the scene copy (SXC::Water::Frame)
+        bool fresh = false;        // copy the scene again even if the frame has its copy (the liquid windows, after all water)
         float queryCamera[4] = {};                       // the camera's world position, the water's clock
         float queryLook[4] = { 0.0f, 1.0f, 0.0f, 1.0f };  // the movement row without a look grid
         void (*querySink)(uint64_t tag, const float (*results)[4], uint32_t count) = nullptr;
@@ -89,6 +90,14 @@ namespace SXC::Water {
         float rippleDistance = 45.0f;   // yd from the camera they show
         uint32_t rippleStamps = 0;
         const float (*rippleStamp)[4] = nullptr;
+        // The water and the liquid windows (SXC/Water/Portals.h): (1 inside a dry hull with liquid windows, 0, bit 0 an
+        // Underwater Map + bit 1 the handling on, 0: the device's) and the hull's box (world to a unit cube, rows).
+        float portalInfo[4] = {};
+        float hullBox[3][4] = {};
+        // The light per surface (SXC/Water/Medium.h's MediumLightTable): (1 on, the deepest depth, the samples, 0)
+        // and the light at each depth (r, g, b, 0), for the lights' set 3.
+        float lightInfo[4] = {};
+        float lightTable[24][4] = {};
     };
 
     // The device's copy of the scene behind the water and its waves, once per frame (later calls the same
@@ -118,6 +127,10 @@ namespace SXC::Water {
     // drawn (the waves, the shore for the terrain, the swimmers), so it goes on with none in view (under
     // water, looking down at the floor).
     void Frame(const C3Vector& cameraPos);
+
+    // The frame's scene copy, made now (the liquid windows read it, after all of the frame's water: SXC::Wmo::DrawWindows;
+    // a copy again past the first, so the surface shows through them). False when our water is off or the copy was refused.
+    bool FreshScene(const C3Vector& cameraPos);
 
     // The overlay's Water panel: the switches, the look's live values, the debug views.
     void DrawPanel(void* user);

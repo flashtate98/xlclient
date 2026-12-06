@@ -16,7 +16,7 @@
 #define SXC_LIGHTS_SERVICE         "sxc.lights"
 #define SXC_LIGHTS_SERVICE_VERSION 1
 
-#define SXC_LIGHTS_MAX_POOL     512 ///< lights in range at most (the farthest are left out past this)
+#define SXC_LIGHTS_MAX_POOL     2048 ///< lights in range at most (past this the farthest models' lights go first, then WMOs')
 #define SXC_LIGHTS_MAX_PER_CELL 32  ///< a grid cell's lights at most (the shaders' loop bound)
 #define SXC_LIGHTS_MAX_CELLS    64  ///< grid cells per side at most
 

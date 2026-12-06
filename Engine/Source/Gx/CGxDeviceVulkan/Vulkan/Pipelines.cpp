@@ -5,6 +5,7 @@
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/Lights.hpp" // SXC:
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/Water.hpp"  // SXC:
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/WmoExtra.hpp"  // SXC: our WMO shader's set 2
+#include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/SceneDepth.hpp"  // SXC: the depth-faded models' set 2
 
 #include <cstdio>
 #include <cstring>
@@ -26,7 +27,16 @@ namespace
     /// every session again. Vulkan checks the data's header against the driver and the GPU itself.
     const char* const kCacheFile = "Cache\\vulkan-pipelines.bin";
 
-    std::vector<uint8_t> ReadCacheFile()
+    /// SXC: the file starts with our header: "SXPC", a version, and the hash of our own shader modules (ProgramsHash).
+    /// A file of other modules (our shaders changed), without the header, or past kCacheMaxBytes is dropped and the cache
+    /// starts empty: the driver keeps every pipeline it was given, so the file only grew (111 MB by 2026-11-30, and NVIDIA's
+    /// compiler crashed on a thread of its own twice that day while working through it; set aside, the crash stopped).
+    constexpr uint32_t kCacheMagic = 0x43505853u;   // "SXPC"
+    constexpr uint32_t kCacheVersion = 1;
+    constexpr size_t kCacheHeader = 16;
+    constexpr long kCacheMaxBytes = 96L * 1024L * 1024L;
+
+    std::vector<uint8_t> ReadCacheFile(uint64_t hash)
     {
         std::vector<uint8_t> data;
         FILE* f = std::fopen(kCacheFile, "rb");
@@ -34,17 +44,26 @@ namespace
         std::fseek(f, 0, SEEK_END);
         const long size = std::ftell(f);
         std::fseek(f, 0, SEEK_SET);
-        if (size > 0 && size < 512L * 1024L * 1024L)
+        uint32_t header[4] = {};
+        const bool headed = size > static_cast<long>(kCacheHeader) && std::fread(header, 1, kCacheHeader, f) == kCacheHeader;
+        uint64_t saved = 0;
+        std::memcpy(&saved, &header[2], sizeof saved);
+        if (!headed || header[0] != kCacheMagic || header[1] != kCacheVersion || saved != hash || size > kCacheMaxBytes)
         {
-            data.resize(static_cast<size_t>(size));
-            if (std::fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
+            Write(Info, "vulkan: pipelines: the saved cache (%ld KiB) is dropped: %s", size / 1024,
+                  !headed || header[0] != kCacheMagic ? "an old file without our header"
+                  : header[1] != kCacheVersion ? "another version" : saved != hash ? "our shaders changed" : "too large");
+            std::fclose(f);
+            return data;
         }
+        data.resize(static_cast<size_t>(size) - kCacheHeader);
+        if (std::fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
         std::fclose(f);
         return data;
     }
 
     /// Written to a temporary file first, then moved over the old one (a crash mid-write leaves the old).
-    void WriteCacheFile(const loader::Device& d, VkDevice device, VkPipelineCache cache)
+    void WriteCacheFile(const loader::Device& d, VkDevice device, VkPipelineCache cache, uint64_t hash)
     {
         size_t size = 0;
         if (d.GetPipelineCacheData(device, cache, &size, nullptr) != VK_SUCCESS || !size) return;
@@ -54,7 +73,9 @@ namespace
         const char* const temp = "Cache\\vulkan-pipelines.tmp";
         FILE* f = std::fopen(temp, "wb");
         if (!f) return;
-        const bool written = std::fwrite(data.data(), 1, size, f) == size;
+        uint32_t header[4] = { kCacheMagic, kCacheVersion, 0, 0 };
+        std::memcpy(&header[2], &hash, sizeof hash);
+        const bool written = std::fwrite(header, 1, kCacheHeader, f) == kCacheHeader && std::fwrite(data.data(), 1, size, f) == size;
         std::fclose(f);
         if (written) MoveFileExA(temp, kCacheFile, MOVEFILE_REPLACE_EXISTING);
         Write(Debug, "vulkan: pipelines: cache saved (%u KiB)", static_cast<uint32_t>(size / 1024));
@@ -160,7 +181,7 @@ namespace gxvk::vk::pipelines
 
         // SXC: the last session's cache when there is one (the driver ignores data that isn't its own;
         // one refusing it outright gets an empty cache).
-        const std::vector<uint8_t> saved = ReadCacheFile();
+        const std::vector<uint8_t> saved = ReadCacheFile(ProgramsHash());
         VkPipelineCacheCreateInfo cache = {};
         cache.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
         cache.initialDataSize = saved.size();
@@ -205,7 +226,7 @@ namespace gxvk::vk::pipelines
         memory::DestroyBuffer(s.constant);
         if (s.cache != VK_NULL_HANDLE)
         {
-            WriteCacheFile(d, s.device, s.cache);  // SXC: for the next session (above)
+            WriteCacheFile(d, s.device, s.cache, ProgramsHash());  // SXC: for the next session (above)
             d.DestroyPipelineCache(s.device, s.cache, nullptr);
         }
         DestroyPrograms();
@@ -214,6 +235,7 @@ namespace gxvk::vk::pipelines
     }
 
     void ForgetBound() { s.bound = Bound(); s.boundSecond = Bound(); }  // SXC: (either may hold the main buffer's)
+    void SetSecondView(bool on) { s.secondView = on; }  // SXC:
 
     bool Record(VkCommandBuffer cmd, VkRenderPass pass, uint32_t passGeneration, uint64_t serial, uint32_t slot, const Draw& draw)
     {
@@ -252,11 +274,17 @@ namespace gxvk::vk::pipelines
             samplerMask = terrain::SamplerMask(draw.terrainFragment);  // SXC: what the module declares
             cubeMask    = (draw.terrainFragment & terrain::kFragmentCube) ? 1u : 0u;
         }
-        else if (draw.fragment == FragmentProgram::Wmo)
+        else if (draw.fragment == FragmentProgram::Wmo || draw.fragment == FragmentProgram::WmoWindow || draw.fragment == FragmentProgram::WmoGlass
+                 || draw.fragment == FragmentProgram::WmoGlassFar)
             samplerMask = wmo::SamplerMask(draw.wmoOptions);  // SXC: what our WMO pixel module declares
-        else if (draw.fragment == FragmentProgram::FixedFunction || draw.fragment == FragmentProgram::FixedFunctionTranslated
-                 || draw.fragment == FragmentProgram::Decal)
+        else if (draw.fragment == FragmentProgram::Model || draw.fragment == FragmentProgram::ModelDepth)
+            samplerMask = model::SamplerMask(draw.modelOptions);  // SXC: what our model pixel module declares
+        else if (draw.fragment == FragmentProgram::Particle || draw.fragment == FragmentProgram::Projected)
+            samplerMask = 0x7u;   // SXC: our particle and projected-texture pixel modules: three textures
+        else if (draw.fragment == FragmentProgram::FixedFunction || draw.fragment == FragmentProgram::FixedFunctionTranslated)
             samplerMask = 3u;
+        else if (draw.fragment == FragmentProgram::Decal)
+            samplerMask = 7u;   // SXC: stages 0, 1 and a retail projected batch's third texture (Decal.frag)
         uint32_t layoutIndex = 0;
         // SXC: our terrain shader and the decals on the covers read the covers' set 2 (and the lights'
         // set 3); the translated pixel modules flagged `lights` (models, WMOs) the lights' set 3.
@@ -264,12 +292,20 @@ namespace gxvk::vk::pipelines
         const bool cover = draw.fragment == FragmentProgram::Terrain || draw.fragment == FragmentProgram::Decal
                            || (draw.vertex == VertexProgram::Translated && draw.vertexRecord && draw.vertexRecord->grass);
         const bool lit = (draw.fragment == FragmentProgram::Translated && draw.fragmentRecord && draw.fragmentRecord->lights)
-                         || draw.fragment == FragmentProgram::Wmo;   // SXC: our WMO shader takes our lights
+                         || draw.fragment == FragmentProgram::Wmo    // SXC: our WMO shader takes our lights
+                         || draw.fragment == FragmentProgram::Model  // SXC: and our model shader
+                         || draw.fragment == FragmentProgram::ModelDepth
+                         || draw.fragment == FragmentProgram::Particle;   // SXC: and our particle shader (lit ones take our lamps)
         // Our water (SXC/Water): the scene behind it in set 2, the lights' set 3.
-        const bool water = draw.fragment == FragmentProgram::Water;
+        // SXC: the liquid windows read it too (Vulkan/WmoWindows).
+        const bool water = draw.fragment == FragmentProgram::Water || draw.fragment == FragmentProgram::WmoWindow || draw.fragment == FragmentProgram::WmoGlass
+                           || draw.fragment == FragmentProgram::WmoGlassFar;
         // SXC: our WMO shader: its extra vertex data in set 2 (Vulkan/WmoExtra), the lights' set 3.
         const bool wmo = draw.fragment == FragmentProgram::Wmo;
-        if (!LayoutFor(samplerMask, cover ? kExtraCover : (water ? kExtraWater : (wmo ? kExtraWmo : (lit ? kExtraLights : kExtraNone))), layoutIndex))
+        // SXC: our model shader's depth-faded batches: the scene's depth in set 2 (Vulkan/SceneDepth), the lights' set 3.
+        const bool sceneDepth = draw.fragment == FragmentProgram::ModelDepth;
+        if (!LayoutFor(samplerMask, cover ? kExtraCover : (water ? kExtraWater : (wmo ? kExtraWmo : (sceneDepth ? kExtraSceneDepth : (lit ? kExtraLights : kExtraNone)))),
+                       layoutIndex))
         {
             ++s.stats.skipped;
             return false;
@@ -302,7 +338,9 @@ namespace gxvk::vk::pipelines
         k.instanceStreams = draw.instanceStreams;   // SXC: the instanced grass
         k.plantStream     = draw.plantStream >= 0 ? static_cast<uint32_t>(draw.plantStream) + 1u : 0u;
         k.copyStream      = draw.copyStream >= 0 ? static_cast<uint32_t>(draw.copyStream) + 1u : 0u;
-        k.wmoOptions      = draw.vertex == VertexProgram::Wmo ? draw.wmoOptions : 0u;   // SXC: our WMO shader
+        k.wmoOptions      = draw.vertex == VertexProgram::Wmo || draw.vertex == VertexProgram::WmoWindow ? draw.wmoOptions : 0u;   // SXC: our WMO shader
+        k.modelOptions    = draw.vertex == VertexProgram::Model || draw.vertex == VertexProgram::Particle || draw.vertex == VertexProgram::Projected
+                                ? draw.modelOptions : 0u;   // SXC: our model, particle and projected-texture shaders
 
         const Entry* entry = Lookup(k);
         if (!entry || entry->pipeline == VK_NULL_HANDLE)
@@ -354,6 +392,7 @@ namespace gxvk::vk::pipelines
         const VkDescriptorSet set2 = cover ? gxvk::vk::cover::FrameSet(slot, serial)
                                      : water ? gxvk::vk::water::FrameSet(slot, serial)
                                      : wmo   ? gxvk::vk::wmoextra::FrameSet(slot, serial)   // SXC: our WMO shader's extra vertex data, the terrain's table
+                                     : sceneDepth ? gxvk::vk::scenedepth::FrameSet(slot, serial)   // SXC: the scene's depth for the depth-faded models
                                              : VK_NULL_HANDLE;
         // SXC: set 3, the lights' (filled at the frame's first use), for the draw's surface class: the
         // terrain outdoor; a lit module as the device found it (a WMO group indoor or outdoor, models
@@ -364,7 +403,7 @@ namespace gxvk::vk::pipelines
         // SXC: set 4, the covers' again, for our WMO shader with the terrain's table (16's ground wetness: the maps).
         const bool wmoCover = wmo && gxvk::vk::wmoextra::Ground();
         const VkDescriptorSet set4 = wmoCover ? gxvk::vk::cover::FrameSet(slot, serial) : VK_NULL_HANDLE;
-        if (((cover || water || wmo) && set2 == VK_NULL_HANDLE) || ((cover || lit || water) && set3 == VK_NULL_HANDLE) || (wmoCover && set4 == VK_NULL_HANDLE))
+        if (((cover || water || wmo || sceneDepth) && set2 == VK_NULL_HANDLE) || ((cover || lit || water) && set3 == VK_NULL_HANDLE) || (wmoCover && set4 == VK_NULL_HANDLE))
         {
             ++s.stats.skipped;
             return false;
@@ -411,7 +450,9 @@ namespace gxvk::vk::pipelines
             b.offset1 = offset1;
             b.have1   = true;
         }
-        if ((cover || water || wmo) && b.set2 != set2)  // SXC:
+        // SXC: every kind with a set 2 binds it here (the depth-faded models once didn't: they read a stale set, every glow
+        // faded away, Seyri 2026-11-30).
+        if ((cover || water || wmo || sceneDepth) && b.set2 != set2)
         {
             d.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout.layout, 2, 1, &set2, 0, nullptr);
             b.set2 = set2;
@@ -465,11 +506,12 @@ namespace gxvk::vk::pipelines
         }
         b.placed = true;
 
-        if (!b.biasSet || b.depthBias != draw.depthBias)
+        if (!b.biasSet || b.depthBias != draw.depthBias || b.depthBiasSlope != draw.depthBiasSlope)
         {
-            d.CmdSetDepthBias(cmd, draw.depthBias, 0.0f, 0.0f);
-            b.depthBias = draw.depthBias;
-            b.biasSet   = true;
+            d.CmdSetDepthBias(cmd, draw.depthBias, 0.0f, draw.depthBiasSlope);   // SXC: the slope with it
+            b.depthBias      = draw.depthBias;
+            b.depthBiasSlope = draw.depthBiasSlope;
+            b.biasSet        = true;
         }
         if (!b.blendSet || std::memcmp(b.blendConstant, draw.blendConstant, sizeof draw.blendConstant) != 0)
         {

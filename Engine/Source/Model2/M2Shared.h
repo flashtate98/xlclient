@@ -3,6 +3,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <vector>
 #include "Engine/Source/Model2/M2Data.h"
 #include "Engine/Source/Tempest/CAaBox.h"
 #include "Engine/Source/Storm/H/stpl.h"
@@ -17,6 +19,7 @@ class CM2Shared;
 class CShaderEffect;
 class CTexture;
 class SFileImpl;
+namespace M2Physics { struct Data; }
 
 class TextureComboList {
     public:
@@ -73,6 +76,57 @@ class CM2Shared {
     /* 019C */ uint32_t m_lastUsedTime;
     /* 01A0 */ TSLink<CM2Shared> m_updateLink;
 
+    // Not in the original: SXC. A retail model's emitters' own data (Retail::ParticleExtra: EXP2, the flags, three
+    // textures, their UV scale and scroll, sideways gravity), one per particle emitter, read once in Initialize
+    // (Retail::LocalSource::ParticleExtras) and handed to the emitters in CM2Model::InitializeLoaded. `cutoff` holds
+    // the alphaCutoff curve as an M2PartTrack<fixed16> with its keys right behind it (M2Array offsets are
+    // self-relative), empty where the emitter has none.
+    struct SxcParticleExtra {
+        float colorMult = 1.0f;
+        float alphaMult = 1.0f;
+        std::vector<uint8_t> cutoff;
+        uint32_t flags = 0;
+        uint16_t textures[3] = { 0, 0, 0 };
+        float texScale[2] = { 1.0f, 1.0f };
+        float scrollMid[2][2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+        float scrollRange[2][2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+        bool gravityVector = false;
+        float gravityDir[3] = { 0.0f, 0.0f, -1.0f };
+    };
+    std::vector<SxcParticleExtra> m_sxcParticles;
+    // Not in the original: SXC. A retail model's edge fade per material (EDGF: x, y, z; Retail::EdgeFade), read once in
+    // Initialize; a material without an entry takes Cataclysm's re-fitted (0.72, 0.385, 1.22). Our model shader reads it
+    // for its EdgeFade vertex shaders (SXC::Model; kb: model-uber-shader).
+    struct SxcEdgeFade {
+        float x = 0.72f, y = 0.385f, z = 1.22f;
+    };
+    std::vector<SxcEdgeFade> m_sxcEdgeFades;
+    SxcEdgeFade SxcEdgeFadeOf(uint32_t material) const { return material < m_sxcEdgeFades.size() ? m_sxcEdgeFades[material] : SxcEdgeFade(); }
+    // Not in the original: SXC. A retail model's depth-based opacity per material (DBOC: scale, power; Retail::DepthOpacity),
+    // read once in Initialize; `on` where the model names the material. Our model shader fades those batches by the scene's
+    // depth behind them (SXC::ModelShader; kb: model-uber-shader).
+    struct SxcDepthOpacity {
+        bool on = false;
+        float scale = 0.0f, power = 1.0f;
+    };
+    std::vector<SxcDepthOpacity> m_sxcDepthOpacities;
+    SxcDepthOpacity SxcDepthOpacityOf(uint32_t material) const { return material < m_sxcDepthOpacities.size() ? m_sxcDepthOpacities[material] : SxcDepthOpacity(); }
+    // Not in the original: SXC. The model's physics (M2Physics::Data: bodies on bones, shapes, joints; kb: item-physics), read
+    // once in Initialize from a retail model's PFDC or PFID, else from a .phys beside the model; null without. Shared by the
+    // instances, which keep their own simulation state.
+    std::shared_ptr<const M2Physics::Data> m_sxcPhysics;
+    void SxcLoadPhysics();
+    // Not in the original: SXC. A retail (MD21) model, served by Retail::LocalSource; set in Initialize, read where
+    // asking the source each frame would cost (its batches' shaders and texture matrices follow retail).
+    bool m_sxcRetail = false;
+    // Not in the original: SXC. Whether a batch's alpha takes its first texture's weight (the stock's transparency). Not for a
+    // retail batch with a weight per texture (flag 0x40: the crossfades', the _Wgt combiners'), whose weights go to the shader
+    // (SetupRetailTextures), as Cataclysm skips it there: the Maelstrom's crossfading water faded to a tenth with its first
+    // texture's turn (Seyri 2026-11-30). 3.3.5 models keep the stock's.
+    bool SxcAlphaTakesWeight(const M2Batch* batch) const {
+        return batch->m_textureCount && !(m_sxcRetail && (batch->m_flags & 0x40));
+    }
+
     static void LoadFailedCallback(void* param);
     static void LoadSucceededCallback(void* param);
     static void LowPrioritySequenceFailedCallback(void* param);
@@ -127,6 +181,13 @@ void M2HeapSort(int32_t (*compare)(uint32_t, uint32_t, const void*), uint32_t* a
 // own where the client has them, else the stand-in -- and, when `name` is given, its effect's name.
 // `cataFiles`, when given, says whether they include Cataclysm's files (Tools/VulkanShaders --cata).
 void M2RetailBatchShaders(const M2Batch* batch, const char** vertex, const char** pixel, char* name, size_t size, bool* cataFiles = nullptr);
+// Not in the original: the shaders any batch of a retail model draws with: a packed one's as above, a non-packed
+// one's by retail's decode (Retail::RetailUnpackedShaders, CM2Shared::GetEffect). `cataFiles` as above.
+void M2RetailShaders(const M2Batch* batch, const char** vertex, const char** pixel, bool* cataFiles = nullptr);
+// Not in the original: SXC. Retail's own shader names for a retail model's batch (never a stand-in or a deployment fallback:
+// our model shader draws them itself; SXC::ModelShader, whose Decode says which it covers). False where retail's aren't known
+// (too few textures, unknown rows).
+bool M2RetailOwnShaders(const M2Batch* batch, const char** vertex, const char** pixel);
 #endif
 
 #endif

@@ -89,7 +89,13 @@ namespace gxvk::vk::pipelines::detail
     /// The uniform ring: chunks per frame slot, each a mapped UNIFORM_BUFFER with one set-1
     /// descriptor over it; a frame that fills a chunk moves to the next.
     constexpr uint32_t     kRegsChunkBytes = 4u * 1024u * 1024u;
-    constexpr uint32_t     kMaxRegsChunks  = 16;
+    // SXC: 16 chunks (64 MiB, ~15,000 slices of 4.4 KB) ran out over Boralus with the water's mirror copying every
+    // draw, and the frame's later draws (units, M2s, sky, water, far WMOs) were dropped (Seyri, 2026-11-27). Made on
+    // demand, so a lighter frame never opens them.
+    constexpr uint32_t     kMaxRegsChunks  = 32;
+    // SXC: the last chunks only for the frame's own draws: a second view's copies (the mirror) stop before them, so
+    // the mirror can lose reflections but never the world its draws.
+    constexpr uint32_t     kRegsMainReserve = 8;
 
     /// One uniform slice of the translated interface: p[16], misc, v[rows] (Shaders: the Regs
     /// block). The set-1 descriptor's range is the larger class; a 64-row module reads the first
@@ -109,6 +115,8 @@ namespace gxvk::vk::pipelines::detail
 
     /// The engine attribute indices (EGxVertexAttrib) the programs read.
     constexpr uint32_t kAttribPosition  = 0;
+    constexpr uint32_t kAttribBlendWeight  = 1;  // SXC: our model shader (the bones)
+    constexpr uint32_t kAttribBlendIndices = 2;
     constexpr uint32_t kAttribNormal    = 3;  // SXC: our terrain shader
     constexpr uint32_t kAttribColor0    = 4;
     constexpr uint32_t kAttribColor1    = 5;  // SXC: our WMO shader (the blend set)
@@ -116,8 +124,8 @@ namespace gxvk::vk::pipelines::detail
     constexpr uint32_t kAttribTexCoord1 = 7;
 
     /// Whether a program is of the translated family (reads set 1, the semantic interface).
-    inline bool TranslatedFamily(VertexProgram v) { return v == VertexProgram::Translated || v == VertexProgram::FixedFunctionSemantic || v == VertexProgram::Terrain || v == VertexProgram::Decal || v == VertexProgram::Water || v == VertexProgram::Wmo; }
-    inline bool TranslatedFamily(FragmentProgram f) { return f == FragmentProgram::Translated || f == FragmentProgram::FixedFunctionTranslated || f == FragmentProgram::Terrain || f == FragmentProgram::Decal || f == FragmentProgram::Water || f == FragmentProgram::Wmo; }
+    inline bool TranslatedFamily(VertexProgram v) { return v == VertexProgram::Translated || v == VertexProgram::FixedFunctionSemantic || v == VertexProgram::Terrain || v == VertexProgram::Decal || v == VertexProgram::Water || v == VertexProgram::Wmo || v == VertexProgram::WmoWindow || v == VertexProgram::Model || v == VertexProgram::Particle || v == VertexProgram::Projected; }
+    inline bool TranslatedFamily(FragmentProgram f) { return f == FragmentProgram::Translated || f == FragmentProgram::FixedFunctionTranslated || f == FragmentProgram::Terrain || f == FragmentProgram::Decal || f == FragmentProgram::Water || f == FragmentProgram::Wmo || f == FragmentProgram::WmoWindow || f == FragmentProgram::WmoGlass || f == FragmentProgram::WmoGlassFar || f == FragmentProgram::Model || f == FragmentProgram::ModelDepth || f == FragmentProgram::Particle || f == FragmentProgram::Projected; }
 
     /// What a pipeline is built from. Compared bytewise, so every byte is set (zeroed first).
     struct Key
@@ -147,6 +155,7 @@ namespace gxvk::vk::pipelines::detail
         uint32_t     plantStream;     ///< SXC: the plant rows' stream + 1; 0 none
         uint32_t     copyStream;      ///< SXC: the grass copies' number stream + 1; 0 none
         uint32_t     wmoOptions;      ///< SXC: VertexProgram::Wmo's options (wmo::k*), else 0
+        uint32_t     modelOptions;    ///< SXC: VertexProgram::Model's options (model::k*), else 0
     };
 
     struct Entry
@@ -184,6 +193,7 @@ namespace gxvk::vk::pipelines::detail
         float            push[kPushBytes / sizeof(float)] = {};
         bool             pushed   = false;
         float            depthBias        = 0.0f;
+        float            depthBiasSlope   = 0.0f;   ///< SXC:
         bool             biasSet          = false;
         float            blendConstant[4] = {};
         bool             blendSet         = false;
@@ -267,6 +277,8 @@ namespace gxvk::vk::pipelines::detail
         uint32_t              passGen    = 0;                 ///< the generation the entries were built for
         Bound                 bound;
         Bound                 boundSecond;                    ///< SXC: a second view's secondary buffer (Vulkan/View.cpp), recorded alongside
+        bool                  secondView = false;             ///< SXC: the draw being recorded is a second view's copy (SetSecondView)
+        bool                  warnedSecondRegs = false;       ///< SXC: the copies' stop at the ring's reserve, logged once
 
         LayoutEntry  layouts[kMaxLayouts];
         uint32_t     layoutCount = 0;
@@ -296,6 +308,8 @@ namespace gxvk::vk::pipelines::detail
 
     // Programs.cpp
     bool CreatePrograms();
+    /// SXC: a hash of the backend's own modules' SPIR-V (after CreatePrograms): the saved pipeline cache's key.
+    uint64_t ProgramsHash();
     bool CreateTerrainModules();  // SXC:
     void DestroyPrograms();
     VkShaderModule VertexModule(const Key& k);
@@ -320,6 +334,7 @@ namespace gxvk::vk::pipelines::detail
     bool CreateRegsLayout();
     constexpr uint32_t kExtraNone = 0, kExtraCover = 1, kExtraLights = 2, kExtraWater = 3;  // SXC: LayoutEntry::extra
     constexpr uint32_t kExtraWmo = 4;   // SXC: our WMO shader: set 2 its extra vertex data (Vulkan/WmoExtra), set 3 the lights'
+    constexpr uint32_t kExtraSceneDepth = 5;   // SXC: our model shader's depth-faded batches: set 2 the scene's depth (Vulkan/SceneDepth), set 3 the lights'
     bool LayoutFor(uint32_t samplerMask, uint32_t extra, uint32_t& index);
     void DestroyLayouts();
 

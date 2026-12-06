@@ -95,6 +95,22 @@ OUTPUTS = [
         ("Wmo.vert", "kWmoVert"),
         ("Wmo.frag", "kWmoFrag"),
         ("Wmo.frag", "kWmoFragGround", ["GROUND=1"], "vulkan1.2"),
+        ("Wmo.vert", "kWmoVertWindow", ["WINDOW=1"]),   # the liquid windows (10, 14), replayed late (Vulkan/WmoWindows)
+        ("WmoWindow.frag", "kWmoWindowFrag"),
+        ("WmoWindow.frag", "kWmoGlassFrag", ["GLASS=1"]),   # the glass's depth: where the view enters and leaves a window (Vulkan/WmoWindows)
+        ("WmoWindow.frag", "kWmoGlassFarFrag", ["GLASS=1", "FAR=1"]),   # ... and the next window it enters after (reads the first two)
+    ]),
+    # SXC: our model shader for retail models (kb: model-uber-shader), in place of the translated model records when
+    # Model/OurShader is on.
+    ("ModelSpirv.inc", [
+        ("Model.vert", "kModelVert"),
+        ("Model.frag", "kModelFrag"),
+        ("Model.frag", "kModelFragDepth", ["DEPTH=1"]),   # a depth-faded batch: reads the scene's depth (Vulkan/SceneDepth)
+        ("SceneDepth.comp", "kSceneDepthComp"),           # the scene's depth copied for it
+        ("Particle.vert", "kParticleVert"),               # our particle shader for retail emitters (Model/OurParticleShader)
+        ("Particle.frag", "kParticleFrag"),
+        ("Projected.vert", "kProjectedVert"),             # our projected-texture shader (Model/OurProjectedShader)
+        ("Projected.frag", "kProjectedFrag"),
     ]),
 ]
 

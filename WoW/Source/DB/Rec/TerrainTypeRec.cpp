@@ -18,7 +18,7 @@ const char* TerrainTypeRec::GetFilename() {
 bool TerrainTypeRec::Read(SFileImpl* file, const char* stringBuffer) {
     uint32_t terrainDescOffset;
 
-    int32_t terrainIDRead = SFileReadFile(file, &this->m_terrainID, sizeof(this->m_terrainID), nullptr, nullptr, 0);
+    int32_t terrainIDRead = SFileReadFile(file, &this->m_id, sizeof(this->m_id), nullptr, nullptr, 0);
     int32_t terrainDescRead = SFileReadFile(file, &terrainDescOffset, sizeof(terrainDescOffset), nullptr, nullptr, 0);
     int32_t footstepSprayRunRead = SFileReadFile(file, &this->m_footstepSprayRun, sizeof(this->m_footstepSprayRun), nullptr, nullptr, 0);
     int32_t footstepSprayWalkRead = SFileReadFile(file, &this->m_footstepSprayWalk, sizeof(this->m_footstepSprayWalk), nullptr, nullptr, 0);

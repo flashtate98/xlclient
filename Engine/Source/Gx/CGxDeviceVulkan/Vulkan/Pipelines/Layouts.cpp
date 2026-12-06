@@ -8,6 +8,7 @@
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/Lights.hpp" // SXC:
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/Water.hpp"  // SXC:
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/WmoExtra.hpp"  // SXC: our WMO shader's set 2
+#include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/SceneDepth.hpp"  // SXC: the depth-faded models' set 2
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/DeviceCaps.hpp"
 
 namespace gxvk::vk::pipelines::detail
@@ -65,6 +66,7 @@ namespace gxvk::vk::pipelines::detail
                                          : extra == kExtraLights ? s.emptyLayout
                                          : extra == kExtraWater  ? gxvk::vk::water::SetLayout()  // our water: the scene behind it
                                          : extra == kExtraWmo    ? gxvk::vk::wmoextra::SetLayout()  // our WMO shader's extra vertex data
+                                         : extra == kExtraSceneDepth ? gxvk::vk::scenedepth::SetLayout()  // the models' depth-based opacity
                                                                  : VK_NULL_HANDLE;
         const VkDescriptorSetLayout lightsLayout = extra != kExtraNone ? gxvk::vk::lights::SetLayout() : VK_NULL_HANDLE;
         if (extra != kExtraNone && (set2 == VK_NULL_HANDLE || lightsLayout == VK_NULL_HANDLE)) return false;

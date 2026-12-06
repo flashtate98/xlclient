@@ -22,6 +22,15 @@
 #include "WoW/Source/WorldClient/MapObjDef.h"
 #include "Engine/Source/Gx/Gx.h"
 #include "Engine/Source/Services/AsyncFile.h"
+#include "SXC/Wmo/Wmo.h"
+
+// SXC: the ambient the group lights with - retail's own for the group (MDAL) where it has one, else the root's (MOHD).
+// `inside`: for what stands in the group (units, doodads), not its own batches ([Wmo] GroupAmbient 2).
+const CImVector& CMapObjGroup::SxcAmbient(bool inside) const {
+    const int mode = SXC::Wmo::GroupAmbient();
+    const bool own = this->m_sxcHasAmbient && (mode == 1 || (mode == 2 && inside));
+    return own ? this->m_sxcAmbient : this->m_parent->m_argbColor;
+}
 
 // STATIC: 0x00AEEE58
 VBBList CMapObjGroup::vertexVBList;
@@ -315,14 +324,16 @@ void LiquidSoundQuery::VisitSpan(int32_t x0, int32_t x1, int32_t y) {
 
 // OFFSET: 0x007C6C30
 void BspQuery_Segment::operator()(uint16_t face) {
-    uint16_t polyBits = *reinterpret_cast<const uint16_t*>(&this->m_faces[face]);
+    // SXC: the low flag byte, as the digest path below; read as 16 bits from MOPY this took the material id into the
+    // ignore test, from SMOPoly it would take retail's high flags against the 0x100 / 0x200 ignore masks.
+    uint16_t polyBits = this->m_faces[face].m_flags;
 
     if (this->m_faceIgnoreFlags & polyBits) {
         return;
     }
 
-    uint8_t materialId = this->m_faces[face].m_materialId;
-    uint16_t ignoreMask = (materialId == 0xFF || !this->m_materials[materialId].m_blendMode) ? 0x200 : 0x100;
+    uint16_t materialId = this->m_faces[face].m_materialId;
+    uint16_t ignoreMask = (materialId == SMOPoly::kNoMaterial || !this->m_materials[materialId].m_blendMode) ? 0x200 : 0x100;
 
     if (this->m_faceIgnoreFlags & ignoreMask) {
         return;
@@ -450,7 +461,7 @@ bool BspQuery_Segment::GetFaceIndicesUsingCache(const CAaBsp& aaBsp, const CAaBs
             continue;
         }
 
-        uint16_t ignoreMask = (poly.m_materialId == 0xFF || !this->m_materials[poly.m_materialId].m_blendMode) ? 0x200 : 0x100;
+        uint16_t ignoreMask = (poly.m_materialId == SMOPoly::kNoMaterial || !this->m_materials[poly.m_materialId].m_blendMode) ? 0x200 : 0x100;
 
         if (ignore & ignoreMask) {
             continue;
@@ -1538,6 +1549,14 @@ void CMapObjGroup::Clear() {
 
     this->InitPtrs();
 
+    // SXC: the widened faces and the batches (CreateDataPointers)
+    delete[] this->m_sxcPolys;
+    this->m_sxcPolys = nullptr;
+    delete[] this->m_sxcBatches;
+    this->m_sxcBatches = nullptr;
+    this->m_sxcQueryTypes = nullptr;   // (in the file, freed below)
+    this->m_sxcQueryCount = 0;
+
     if (this->m_filePtr) {
         if (freeFile) {
             SMemFree(this->m_filePtr, __FILE__, __LINE__, 0);
@@ -2383,7 +2402,7 @@ bool CMapObjGroup::GetFacesForLinking(C3Segment& seg, float* t0, int32_t* face0,
 // OFFSET: 0x007C7FE0
 bool CMapObjGroup::QueryLighting(const C3Vector& point, uint16_t face, CImVector* color, uint8_t* flag) {
     if (face >= static_cast<uint32_t>(this->m_polyListSize)) {
-        *color = this->m_parent->m_argbColor;
+        *color = this->SxcAmbient(true);   // SXC: the group's own ambient (MDAL) where it has one; the root's in 3.3.5
         *flag = 0;
         return true;
     }
@@ -2457,9 +2476,10 @@ bool CMapObjGroup::QueryLighting(const C3Vector& point, uint16_t face, CImVector
     CMapObj* parent = this->m_parent;
 
     if (parent->m_header->m_flags & 0x2) {
-        r += parent->m_argbColor.r;
-        g += parent->m_argbColor.g;
-        b += parent->m_argbColor.b;
+        const CImVector& ambient = this->SxcAmbient(true);   // SXC: the group's own (MDAL) where it has one; the root's in 3.3.5
+        r += ambient.r;
+        g += ambient.g;
+        b += ambient.b;
     }
 
     color->r = r >= 0xFF ? 0xFF : static_cast<uint8_t>(r);

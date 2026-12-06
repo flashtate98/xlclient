@@ -47,6 +47,8 @@ namespace
         float origin[4];
         float move[4];
         float moveLook[4];
+        float glowDepth[4];    ///< SXC: the glow by depth: the still surface, the deepest sample, the samples (0 off), the lowest share
+        float glowByDepth[24][4];
     };
 
     struct Slot
@@ -526,11 +528,23 @@ namespace gxvk::vk::medium
             p.glow[k] = f.glow[k];
         }
         p.glow[3] = f.desaturate > 0.0f ? f.desaturate : 0.0f;
+        std::memcpy(p.glowDepth, f.glowDepth, sizeof p.glowDepth);
+        for (int i = 0; i < 24; ++i)
+        {
+            p.glowByDepth[i][0] = f.glowByDepth[i][0];
+            p.glowByDepth[i][1] = f.glowByDepth[i][1];
+            p.glowByDepth[i][2] = f.glowByDepth[i][2];
+            p.glowByDepth[i][3] = 0.0f;
+        }
         p.misc[0] = static_cast<float>(f.debug);
-        p.misc[1] = f.fade > 0.0f ? f.fade : 0.0f;
+        p.misc[1] = f.fadeStart;
+        p.misc[2] = f.farClip > 1.0f ? f.farClip : 1000.0f;
+        p.misc[3] = f.fadeEnd > 0.0f ? f.fadeEnd : 0.0f;
         std::memcpy(p.line, f.line, sizeof p.line);
         p.lens[0] = f.lens[0];
         p.lens[1] = f.lens[1];
+        p.lens[2] = f.fadeCurve > 1.0f ? f.fadeCurve : 1.0f;   // SXC: the fade's curve
+        p.lens[3] = f.haloFade > 0.0f ? f.haloFade : 0.0f;     // SXC: the lamps' light's dimming per yd
         std::memcpy(slot.params.block.mapped, &p, sizeof p);
         memory::FlushHost(slot.params.block);
 
@@ -671,7 +685,7 @@ namespace gxvk::vk::medium
         s.lastUsed = t.serial;
         char line[160];
         std::snprintf(line, sizeof line, "drawn: %ux%u target, lamps in the water %s", t.extent.width, t.extent.height,
-                      p.halo[3] > 0.5f ? "in" : (f.halo > 0.0f ? "unavailable (our lights off?)" : "off"));
+                      p.halo[3] > 0.5f ? "on" : (f.halo > 0.0f ? "unavailable (our lights off?)" : "off"));
         SetStatus(drawn ? line : "skipped: the framebuffer could not be made");
         return drawn;
     }

@@ -297,10 +297,15 @@ namespace {
     constexpr uint32_t kMotionRows = 4 + SXC_GRASS_GRID * SXC_GRASS_GRID + SXC_GRASS_MAX_ACTORS;
     float s_motionRows[kMotionRows][4] = {};
     bool s_motionOn = false;
+    float s_gridOrigin[2] = { 0.0f, 0.0f };   // SXC: the wind grid's corner and spacing as the mod sent them (WindAt)
+    float s_gridSpacing = 8.0f;
 
     void SetMotion(const sxc_grass_motion& m) {
         std::memset(s_motionRows, 0, sizeof(s_motionRows));
         s_motionOn = m.on != WXL_FALSE;
+        s_gridOrigin[0] = m.grid_origin[0];
+        s_gridOrigin[1] = m.grid_origin[1];
+        s_gridSpacing = m.grid_spacing > 0.01f ? m.grid_spacing : 8.0f;
 
         if (!s_motionOn) {
             return;
@@ -1543,6 +1548,32 @@ namespace {
 namespace SXC::Grass {
     const sxc_grass_api* Api() {
         return &s_api;
+    }
+
+    // The grid bilinearly at a world position (cell centres; clamped to the grid's edge).
+    bool WindAt(float worldX, float worldY, float& x, float& y, float& gust) {
+        x = y = gust = 0.0f;
+
+        if (!s_motionOn) {
+            return false;
+        }
+
+        constexpr float kLast = static_cast<float>(SXC_GRASS_GRID - 1);
+        const float fx = std::min(std::max((worldX - s_gridOrigin[0]) / s_gridSpacing - 0.5f, 0.0f), kLast);
+        const float fy = std::min(std::max((worldY - s_gridOrigin[1]) / s_gridSpacing - 0.5f, 0.0f), kLast);
+        const uint32_t x0 = static_cast<uint32_t>(fx), y0 = static_cast<uint32_t>(fy);
+        const uint32_t x1 = std::min(x0 + 1, SXC_GRASS_GRID - 1u), y1 = std::min(y0 + 1, SXC_GRASS_GRID - 1u);
+        const float tx = fx - x0, ty = fy - y0;
+        const uint32_t cells[4] = { y0 * SXC_GRASS_GRID + x0, y0 * SXC_GRASS_GRID + x1, y1 * SXC_GRASS_GRID + x0, y1 * SXC_GRASS_GRID + x1 };
+        const float weights[4] = { (1.0f - tx) * (1.0f - ty), tx * (1.0f - ty), (1.0f - tx) * ty, tx * ty };
+
+        for (uint32_t i = 0; i < 4; i++) {
+            x += s_motionRows[4 + cells[i]][0] * weights[i];
+            y += s_motionRows[4 + cells[i]][1] * weights[i];
+            gust += s_motionRows[4 + cells[i]][2] * weights[i];
+        }
+
+        return true;
     }
 
     // The four cells around the grid's middle (the grid is centred on the player), averaged.

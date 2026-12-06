@@ -13,7 +13,7 @@
 
 namespace gxvk::vk::lights
 {
-    constexpr uint32_t kMaxLights  = 512;
+    constexpr uint32_t kMaxLights  = 2048;   // SXC::Lights::kMaxPool
     constexpr uint32_t kMaxPerCell = 32;
     constexpr uint32_t kMaxCells   = 64;
 

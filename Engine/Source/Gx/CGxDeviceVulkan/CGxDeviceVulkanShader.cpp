@@ -28,6 +28,10 @@
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/WmoExtra.hpp" // SXC: our WMO shader's extra vertex data
 #include "SXC/Lights/Lights.h"
 #include "SXC/Wmo/Wmo.h"  // SXC: our WMO shader's seam
+#include "SXC/ModelShader/ModelShader.h"  // SXC: our model shader's seam
+#include "SXC/ModelShader/ParticleShader.h"  // SXC: our particle shader's seam
+#include "SXC/ModelShader/ProjectedShader.h"  // SXC: our projected-texture shader's seam
+#include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/SceneDepth.hpp"  // SXC: the depth-faded models' scene depth
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/Frame.hpp"  // SXC:
 
 namespace {
@@ -178,6 +182,7 @@ namespace {
     std::unordered_map<const CGxShader*, TerrainDecode> g_terrainDecodes;
     uint64_t g_terrainDraws = 0, g_terrainStock = 0;
     uint64_t g_wmoDraws = 0;   // SXC: our WMO shader's draws
+    uint64_t g_modelDraws = 0; // SXC: our model shader's draws
 
     // "Family:n" -> family, n (n = 0 when the name has no permutation).
     bool SplitName(const char* name, char* family, size_t size, uint32_t& n) {
@@ -460,6 +465,79 @@ uint32_t CGxDeviceVulkan::IShaderPrograms(pipelines::Draw& draw) {
     draw.vertexRows = pipelines::kVertexRowsSmall;
     draw.lightsSurface = SXC::Lights::DrawSurface();  // SXC: inside / outside / any; a portrait's models get none of the world's lights
 
+    // SXC: our particle shader (Shaders/Particle.vert, Particle.frag; kb: modern-model-shaders, Particles) for a retail
+    // emitter CM2SceneRender::DrawParticle announces, whatever the stock particle effect bound: the vertices (PNCT2) are in
+    // view space; it reads the projection (c2-c5), the fog (c30), the stock model light (c10-c12, c28 / c29) and the pixel
+    // fog colour (p2), the render state's alpha reference (misc.x). colorMult in the push block's first column.
+    SXC::ParticleShader::Batch particleBatch;
+    if (SXC::ParticleShader::Drawing(particleBatch) && gxvk::vk::lights::Ready()) {   // our lamps' set 3 (Particle.frag)
+        namespace particle = pipelines::particle;
+        draw.vertex = pipelines::VertexProgram::Particle;
+        draw.fragment = pipelines::FragmentProgram::Particle;
+        draw.modelOptions = (particleBatch.program & particle::kProgramMask) | ((particleBatch.bits & 3u) << particle::kBitsShift) |
+                            (particleBatch.lit ? particle::kLit : 0u);
+        draw.xform[0] = particleBatch.colorMult;
+        draw.xform[1] = particleBatch.alphaMult;
+        draw.xform[2] = 0.0f;
+        draw.xform[3] = 0.0f;
+        draw.xform[4] = particleBatch.normal[0];   // a lit particle's normal (view space), the second column
+        draw.xform[5] = particleBatch.normal[1];
+        draw.xform[6] = particleBatch.normal[2];
+        draw.xform[7] = 0.0f;
+        draw.vertexRows = pipelines::kVertexRowsLarge;
+        uint32_t used = s_vertexRowsWritten < 256 ? s_vertexRowsWritten : 256;
+        draw.vertexRowsUsed = used < draw.vertexRows ? used : draw.vertexRows;
+
+        char key[48];
+        SStrPrintf(key, sizeof(key), "gxvk-particle %u", draw.modelOptions);
+        SXC::LogOnce(key, "vulkan: our particle shader: program %u, bits %u, %s (options 0x%x)", particleBatch.program, particleBatch.bits,
+                     particleBatch.lit ? "lit" : "unlit", draw.modelOptions);
+        return 0x7u;
+    }
+
+    // SXC: our projected-texture shader (Shaders/Projected.vert, Projected.frag; kb: modern-model-shaders) for a retail
+    // model's projected batch CM2SceneRender::DrawBatchProj announces, in place of the stock projection records
+    // (Color_Proj_Proj unlit, Diffuse_Proj_Proj lit) on the terrain squares and doodads the projection paints. It reads the
+    // registers those records read: c2-c5, c6-c9 (the box's texgen and the height's), c10-c12, c28-c31, c30; t0's and
+    // t1's texture transforms in the push block's xform.
+    SXC::ProjectedShader::Batch projectedBatch;
+    if (vsTranslated && SXC::ProjectedShader::Drawing(projectedBatch)) {
+        const CGxShader* vsShader = static_cast<const CGxShader*>(this->m_appRenderStates[GxRs_VertexShader].m_value.m_data.p);
+        const char* name = vsShader ? vsShader->m_key.m_str : nullptr;
+        const bool unlitRecord = name && strncmp(name, "Color_Proj_Proj", 15) == 0;
+        const bool litRecord = name && strncmp(name, "Diffuse_Proj_Proj", 17) == 0;
+
+        if (unlitRecord || litRecord) {
+            namespace projected = pipelines::projected;
+            draw.vertex = pipelines::VertexProgram::Projected;
+            draw.fragment = pipelines::FragmentProgram::Projected;
+            draw.modelOptions = (projectedBatch.textures & projected::kTexturesMask) | (litRecord ? projected::kLit : 0u);
+
+            for (uint32_t k = 0; k < 2; k++) {
+                // Columns 2k and 2k + 1: u' = (a, b, c) . (u, v, 1), v' = (d, e, f) . (u, v, 1); the fourth components
+                // the box (min x, min y, max x, max y, relative to the camera).
+                draw.xform[8 * k + 0] = projectedBatch.transform[k][0];
+                draw.xform[8 * k + 1] = projectedBatch.transform[k][1];
+                draw.xform[8 * k + 2] = projectedBatch.transform[k][2];
+                draw.xform[8 * k + 3] = projectedBatch.box[2 * k];
+                draw.xform[8 * k + 4] = projectedBatch.transform[k][3];
+                draw.xform[8 * k + 5] = projectedBatch.transform[k][4];
+                draw.xform[8 * k + 6] = projectedBatch.transform[k][5];
+                draw.xform[8 * k + 7] = projectedBatch.box[2 * k + 1];
+            }
+
+            draw.vertexRows = pipelines::kVertexRowsLarge;
+            uint32_t used = s_vertexRowsWritten < 256 ? s_vertexRowsWritten : 256;
+            draw.vertexRowsUsed = used < draw.vertexRows ? used : draw.vertexRows;
+
+            char key[48];
+            SStrPrintf(key, sizeof(key), "gxvk-projected %u", draw.modelOptions);
+            SXC::LogOnce(key, "vulkan: our projected-texture shader: %u texture(s), %s (%s)", projectedBatch.textures,
+                         litRecord ? "lit" : "unlit", name);
+            return 0x7u;
+        }
+    }
+
     if (!vsTranslated && !psTranslated) {
         if (vs) {
             draw.vertex = vs->vertex;
@@ -570,11 +648,21 @@ uint32_t CGxDeviceVulkan::IShaderPrograms(pipelines::Draw& draw) {
             // with blend modes 9 and 7 whatever the material's (Kul Tiras' roots kept their background there).
             draw.wmoOptions = wmoShader | ((n & 1u) ? wmo::kLit : 0u) | ((m % 4u) << wmo::kShadowShift) |
                               (wmoBlend == GxBlend_AlphaKey ? wmo::kAlphaKey : 0u);
+            // An alpha-blended material in a transition batch (retail's decals, the Kul Tiras prison's water stains,
+            // Seyri 2026-11-25): the stock passes (9: the exterior light x the vertex alpha, opaque; 7: the interior
+            // light x the rest, added) drew it solid. Premultiplied over (12), then added (10), the shader weighting
+            // both by the texture's alpha: the decal over the wall, both lights mixed. TODO: other blend modes there.
+            if (wmoBlend == GxBlend_Alpha && (draw.blend == 9 || draw.blend == 7)) {
+                draw.wmoOptions |= draw.blend == 9 ? wmo::kTransitionExterior : wmo::kTransitionInterior;
+                draw.blend = draw.blend == 9 ? 12 : 10;
+            }
             draw.vertexRows = pipelines::kVertexRowsLarge;
             // The group's extra vertex data (Vulkan/WmoExtra): where it starts, and whether it has any, in the
             // push block's first column (Wmo.vert; translated pairs leave xform alone after this).
+            // Only the shaders that read it upload it (18, 20, 23: Wmo.vert's hasExtra).
             uint32_t extraIndex = 0;
-            const bool extra = gxvk::vk::wmoextra::Offset(wmoGroup, extraIndex);
+            const bool reads = wmoShader == 18 || wmoShader == 20 || wmoShader == 23;
+            const bool extra = reads && gxvk::vk::wmoextra::Offset(wmoGroup, extraIndex);
             draw.xform[0] = static_cast<float>(extraIndex);
             draw.xform[1] = extra ? 1.0f : 0.0f;
 
@@ -586,6 +674,17 @@ uint32_t CGxDeviceVulkan::IShaderPrograms(pipelines::Draw& draw) {
                 draw.xform[2] = static_cast<float>(SXC::Wmo::DrawingLayers());   // which layers and heights it has
             } else if (wmoShader == 16) {
                 SXC::Wmo::TerrainBlendParams(draw.xform + 8);   // the terrain blend's settings (third and fourth columns)
+            } else if (wmoShader == 10 || wmoShader == 14) {
+                SXC::Wmo::WindowParams(draw.xform);   // the liquid windows (WmoWindow.frag): which of Cataclysm's two, the time
+            }
+
+            // Retail's material UV animation (MOUV; SXC::Wmo::UvScroll): the first and second UV sets' offsets in the
+            // fourth column (Wmo.vert), zero without; the shaders using that column for their own settings keep it.
+            // TODO: MOUV on 16 and 22 (none in patch-V).
+            if (wmoShader != 16 && wmoShader != 22 && wmoShader != 10 && wmoShader != 14) {
+                float scroll[4];
+                SXC::Wmo::UvScroll(scroll);
+                for (int k = 0; k < 4; k++) draw.xform[12 + k] = scroll[k];
             }
             const uint32_t used = s_vertexRowsWritten < 256 ? s_vertexRowsWritten : 256;
             draw.vertexRowsUsed = used < draw.vertexRows ? used : draw.vertexRows;
@@ -601,6 +700,78 @@ uint32_t CGxDeviceVulkan::IShaderPrograms(pipelines::Draw& draw) {
                          static_cast<uint32_t>(draw.blend), wmoBlend, draw.wmoOptions, vsShader->m_key.m_str, psShader->m_key.m_str);
 
             return wmo::SamplerMask(draw.wmoOptions);
+        }
+    }
+
+    // SXC: our model shader (Shaders/Model.vert, Model.frag; kb: model-uber-shader) for a retail model's batch it covers,
+    // when Model/OurShader is on. The batch (retail's combiner, the stages' coordinates, the edge fade) comes from
+    // SXC::ModelShader (CM2SceneRender::DrawBatch); lit, the stock local lights and the bones from the vertex record's
+    // permutation (n = lit + 2 (lights + 5 (bones + 3 shadow)), CM2Scene::ComputeElementShaders), the shadow mode from the
+    // pixel record's (m mod 4). It reads the registers up to the bone palettes and the shadow matrices, and our lights.
+    SXC::ModelShader::Batch modelBatch;
+    if (vsTranslated && psTranslated && SXC::ModelShader::Drawing(modelBatch) && gxvk::vk::lights::Ready()) {
+        const CGxShader* vsShader = static_cast<const CGxShader*>(this->m_appRenderStates[GxRs_VertexShader].m_value.m_data.p);
+        const CGxShader* psShader = static_cast<const CGxShader*>(this->m_appRenderStates[GxRs_PixelShader].m_value.m_data.p);
+        char vsFamily[64], psFamily[64];
+        uint32_t n = 0, m = 0;
+
+        if (SplitName(vsShader->m_key.m_str, vsFamily, sizeof(vsFamily), n) && SplitName(psShader->m_key.m_str, psFamily, sizeof(psFamily), m) && n < 90) {
+            namespace model = pipelines::model;
+            const uint32_t lights = (n / 2u) % 5u, bones = (n / 10u) % 3u;
+            draw.vertex = pipelines::VertexProgram::Model;
+            draw.fragment = pipelines::FragmentProgram::Model;
+            draw.vertexRecord = vs->record;
+            const uint32_t sources = modelBatch.sources[0] | (modelBatch.sources[1] << 2) | (modelBatch.sources[2] << 4) | (modelBatch.sources[3] << 6);
+            draw.modelOptions = (modelBatch.combiner & model::kCombinerMask) | ((sources & model::kSourceMask) << model::kSourceShift) |
+                                (modelBatch.edgeFade ? model::kEdgeFade : 0u) | (bones << model::kBonesShift) | ((n & 1u) ? model::kLit : 0u) |
+                                (lights << model::kLightsShift) | ((m % 4u) << model::kShadowShift) |
+                                (((m / 8u) & 1u) ? model::kAlphaTest : 0u);   // m = shadow + 4 (pcf + 2 alpha test)
+            // The edge fade's x, y, z (the material's EDGF) in the push block's first column (Model.vert).
+            draw.xform[0] = modelBatch.edge[0];
+            draw.xform[1] = modelBatch.edge[1];
+            draw.xform[2] = modelBatch.edge[2];
+            draw.xform[3] = 0.0f;
+
+            // Retail's depth-based opacity (Vulkan/SceneDepth): the scene's depth copied at the frame's first such batch, before
+            // the draw takes the pass; the push block's second column the scale, the power, the viewport's depth range. Without
+            // the copy the batch draws unfaded.
+            if (modelBatch.depthOpacity && gxvk::vk::scenedepth::Copy()) {
+                VkViewport viewport = {};
+                VkRect2D scissor = {};
+                const bool placed = this->IPlaceD3d(viewport, scissor);
+                draw.fragment = pipelines::FragmentProgram::ModelDepth;
+                draw.xform[4] = modelBatch.depth[0];
+                draw.xform[5] = modelBatch.depth[1];
+                draw.xform[6] = placed ? viewport.minDepth : 0.0f;
+                draw.xform[7] = placed ? viewport.maxDepth : 1.0f;
+                draw.xform[3] = static_cast<float>(SXC::ModelShader::DepthDebug());   // Model.frag's debug view (0 off)
+                // The native projection's P22, P32, P23, P33 (row-major, row vectors), the third column: the window depth back
+                // to the view's distance as the water's and the fog's copies do (the shader registers' copy didn't match).
+                const float* proj = reinterpret_cast<const float*>(&this->m_projNative);
+                draw.xform[8] = proj[2 * 4 + 2];
+                draw.xform[9] = proj[3 * 4 + 2];
+                draw.xform[10] = proj[2 * 4 + 3];
+                draw.xform[11] = proj[3 * 4 + 3];
+            }
+            // The registers as for a translated module: past 256 rows only the bone palettes (and the shadow matrices
+            // below them), up to the end of the last palette.
+            draw.vertexRows = pipelines::kVertexRowsLarge;
+            uint32_t used = s_vertexRowsWritten < 256 ? s_vertexRowsWritten : 256;
+            used = CGxDevice::s_paletteEnd > used ? CGxDevice::s_paletteEnd : used;
+            used = used < s_vertexRowsWritten ? used : s_vertexRowsWritten;
+            draw.vertexRowsUsed = used < draw.vertexRows ? used : draw.vertexRows;
+
+            if (g_modelDraws++ == 0) {
+                SXC::LogOnce("gxvk-model-on", "vulkan: our model shader draws retail models (first: combiner %u, %s / %s)", modelBatch.combiner,
+                             vsShader->m_key.m_str, psShader->m_key.m_str);
+            }
+
+            char key[64];
+            SStrPrintf(key, sizeof(key), "gxvk-model %u %u %u", modelBatch.combiner, model::Sources(draw.modelOptions), modelBatch.edgeFade ? 1u : 0u);
+            SXC::LogOnce(key, "vulkan: our model shader: combiner %u, options 0x%06x (%s / %s)", modelBatch.combiner, draw.modelOptions,
+                         vsShader->m_key.m_str, psShader->m_key.m_str);
+
+            return model::SamplerMask(draw.modelOptions);
         }
     }
 

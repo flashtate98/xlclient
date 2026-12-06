@@ -5,6 +5,8 @@
 // shader id, chosen by specialization constants; the engine's registers read here and in Wmo.frag only
 // (the contract on the kb page):
 //   v2..v5    the projection             v10, v11, v12  ambient, direct, the sun's direction (view space)
+//                                        v13, v14       retail's ambient volumes: up, down (v10 then the
+//                                                       sides; v13.w 1 when the group has them; SetLighting)
 //   v6..v9    Cataclysm's two texture    v28, v29       the material's diffuse, emissive
 //             matrices (MapObjCata::     v30            fog: scale, offset, power
 //             ApplyMatrices)             v31..v33       world x view
@@ -47,9 +49,17 @@ layout(std140, set = 1, binding = 0) uniform Regs {
 // The group's vertex data past 3.3.5's formats (Vulkan/WmoExtra): two vec4 per vertex, the third UV set (xy)
 // and Dragonflight's MOC2 (z, as uint bits), then the fourth UV set (xy); where the group's starts in
 // pc.xform[0].x, whether it has any in .y.
+// The liquid windows' build (WINDOW: 10 and 14, replayed late with the water's scene copy as set 2, Vulkan/
+// WmoWindows) reads none.
+#if WINDOW
+vec4 Extra(uint i) { return vec4(0.0); }
+#else
 layout(std430, set = 2, binding = 0) readonly buffer WmoExtra {
     vec4 extra[];
 };
+
+vec4 Extra(uint i) { return extra[i]; }
+#endif
 
 #include "Push.glsl"
 
@@ -82,7 +92,16 @@ void main()
 
     if (kLit)
     {
-        vec3 light = clamp(clamp(dot(-regs.v[12].xyz, n), 0.0, 1.0) * regs.v[11].xyz + regs.v[10].xyz, 0.0, 1.0);
+        // Retail's ambient volumes (v13.w): a hemispheric ambient by the normal in the WMO's frame (+z up) -
+        // the sides' colour (v10) toward up (v13) or down (v14).
+        vec3 ambient = regs.v[10].xyz;
+        if (regs.v[13].w > 0.5)
+        {
+            float up = dot(inNormal, inNormal) > 0.0 ? normalize(inNormal).z : 0.0;
+            ambient = up >= 0.0 ? mix(ambient, regs.v[13].xyz, up) : mix(ambient, regs.v[14].xyz, -up);
+        }
+
+        vec3 light = clamp(clamp(dot(-regs.v[12].xyz, n), 0.0, 1.0) * regs.v[11].xyz + ambient, 0.0, 1.0);
         colour.rgb = clamp(regs.v[28].xyz * light + inColor0.rgb + regs.v[29].xyz, 0.0, 1.0);
         colour.a = clamp(inColor0.a, 0.0, 1.0);
     }
@@ -93,8 +112,11 @@ void main()
     // The texture coordinates of retail's vertex shader for the id.
     vec3 eye = normalize(view.xyz);
     vec2 reflection = reflect(eye, n).xy;
-    vec2 uv0 = CataMatrices() ? Matrix(6, inTex0) : inTex0;
-    vec2 uv1 = CataMatrices() ? Matrix(8, inTex1) : inTex1;
+    // Retail's material UV animation (MOUV): the first and second sets' offsets in the push block's fourth column
+    // (CGxDeviceVulkanShader; zero without, and not for 16 and 22, which keep their settings there).
+    vec4 scroll = (kShader == 16 || kShader == 22) ? vec4(0.0) : pc.xform[3];
+    vec2 uv0 = (CataMatrices() ? Matrix(6, inTex0) : inTex0) + scroll.xy;
+    vec2 uv1 = (CataMatrices() ? Matrix(8, inTex1) : inTex1) + scroll.zw;
     outTex0 = uv0;
     outTex3 = vec2(0.0);
     outWeights = vec4(0.0);
@@ -117,16 +139,16 @@ void main()
     {
         // Comp plus the third UV set as it is (retail's MapObjDiffuse_CompAlpha: out_tc2 = in_tc2).
         outTex1 = uv1;
-        outTex2 = hasExtra ? extra[extraAt].xy : vec2(0.0);
+        outTex2 = hasExtra ? Extra(extraAt).xy : vec2(0.0);
     }
     else if (kShader == 23)
     {
         // Our reconstruction of Dragonflight's 23 (wow.export's MapObjDFShader): four layers on the four UV
         // sets, weighted by MOC2.
         outTex1 = uv1;
-        outTex2 = hasExtra ? extra[extraAt].xy : vec2(0.0);
-        outTex3 = hasExtra ? extra[extraAt + 1u].xy : vec2(0.0);
-        outWeights = hasExtra ? unpackUnorm4x8(floatBitsToUint(extra[extraAt].z)) : vec4(0.0);
+        outTex2 = hasExtra ? Extra(extraAt).xy : vec2(0.0);
+        outTex3 = hasExtra ? Extra(extraAt + 1u).xy : vec2(0.0);
+        outWeights = hasExtra ? unpackUnorm4x8(floatBitsToUint(Extra(extraAt).z)) : vec4(0.0);
     }
     else if (kShader == 11 || kShader == 12 || kShader == 22)
     {

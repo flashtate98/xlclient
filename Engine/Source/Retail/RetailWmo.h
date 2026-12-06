@@ -22,6 +22,9 @@ using PathOfFileDataId = std::function<bool(uint32_t id, std::string& path)>;
 struct WmoRoot {
     std::vector<uint8_t> bytes;          // in 3.3.5's chunk order
     std::vector<uint32_t> groupFiles;    // the groups' FileDataIDs, in group order (0: none)
+    // Retail's lower details (MOHD flag 0x10, numLod with the base counted): per level from lod1, the groups' FileDataIDs
+    // (GFID's later sets), published as <root>_NNN_lodN.wmo.
+    std::vector<std::vector<uint32_t>> lodGroupFiles;
     std::vector<std::string> notes;      // what isn't carried yet, and names not resolved
 };
 

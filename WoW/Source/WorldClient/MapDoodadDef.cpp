@@ -21,6 +21,29 @@
 #include "Engine/Source/Model2/M2Scene.h"
 #include "WoW/Source/WorldClient/DayNight.h"
 #include "Engine/Source/Tempest/C3Segment.h"
+#include "SXC/Settings/Settings.h"
+
+namespace {
+    SXC::Settings::Bool& DaylightLive() {
+        static SXC::Settings::Bool s_setting("World", "DoodadDaylightLive", true, "Doodads: daylight follows the time of day",
+            "Interior doodads near an opening (over a transition face) get a share of the day's light. Stock works it out "
+            "once, as the doodad loads, and keeps it - noon light into the night until the area reloads. On: the share is "
+            "kept and blended toward the current daylight whenever the doodad is lit. Off: stock's.");
+        return s_setting;
+    }
+}
+
+void CMapDoodadDef::SxcSetOutdoor(uint8_t share) {
+    this->m_sxcOutdoor = share;
+    this->m_sxcDiffuseBase = this->m_m2DiffuseColor;
+    this->m_sxcAmbientBase = this->m_m2AmbientColor;
+
+    DayNight::DNInfo* info = DayNight::GetInfo();
+    this->m_m2DiffuseColor.InterpColor(share, &info->m_light1.m_diffuse);
+    this->m_m2AmbientColor.InterpColor(share, &info->m_light1.m_ambient);
+    this->m_staticFlags |= 0x1000;
+    this->m_m2DiffuseColor.a = share;
+}
 
 // VERIFY: 4012bf37 manual
 // OFFSET: 0x007B4FA0
@@ -113,6 +136,19 @@ void CMapDoodadDef::UpdateBounds() {
 // OFFSET: 0x007C1150
 void CMapDoodadDef::SelectLights(CM2Lighting* lighting) {
     if (this->m_flags & 0x2) {
+        // SXC: daylight through an opening, blended toward the current day's light (see SxcSetOutdoor).
+        if (this->m_sxcOutdoor && DaylightLive().Get()) {
+            DayNight::DNInfo* info = DayNight::GetInfo();
+            CImVector diffuse = this->m_sxcDiffuseBase;
+            CImVector ambient = this->m_sxcAmbientBase;
+            diffuse.InterpColor(this->m_sxcOutdoor, &info->m_light1.m_diffuse);
+            ambient.InterpColor(this->m_sxcOutdoor, &info->m_light1.m_ambient);
+            this->m_m2DiffuseColor.r = diffuse.r;
+            this->m_m2DiffuseColor.g = diffuse.g;
+            this->m_m2DiffuseColor.b = diffuse.b;
+            this->m_m2AmbientColor = ambient;
+        }
+
         lighting->AddAmbient(C3Vector(this->m_m2AmbientColor));
         lighting->AddDiffuse(C3Vector(this->m_m2DiffuseColor), CMapStaticEntity::s_interiorSunDir);
     } else {
@@ -327,22 +363,15 @@ bool CMapDoodadDef::QueryInteriorLighting(CMapObjDef* mapObjDef, int32_t groupNu
     CImVector limit;
     *reinterpret_cast<uint32_t*>(&limit) = MIN_INTERIOR_DIRCOLOR;
     this->AdjustLightmap(&color, &this->m_m2DiffuseColor, limit, &this->m_m2AmbientColor, MAX_AMBIENT);
+    this->m_sxcOutdoor = 0;   // SXC: no stale share from an earlier lighting (SxcSetOutdoor)
 
     if (!flag) {
         this->m_staticFlags &= ~0x1000;
         return result;
     }
 
-    DayNight::DNInfo* info = DayNight::GetInfo();
-    uint8_t alpha = color.a;
-
-    if (alpha) {
-        this->m_m2DiffuseColor.InterpColor(alpha, &info->m_light1.m_diffuse);
-        this->m_m2AmbientColor.InterpColor(alpha, &info->m_light1.m_ambient);
-    }
-
-    this->m_staticFlags |= 0x1000;
-    this->m_m2DiffuseColor.a = color.a;
+    // SXC: the same blend, with the doodad's own light and the share kept so it follows the time of day.
+    this->SxcSetOutdoor(color.a);
     return result;
 }
 

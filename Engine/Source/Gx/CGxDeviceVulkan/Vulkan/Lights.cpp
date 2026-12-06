@@ -39,7 +39,7 @@ namespace
     constexpr VkDeviceSize kHeaderBytes = 96;
     constexpr uint32_t kBindings = 9;   ///< + the water's shore (4: its values, 5..8: field, cells, waves, ripples)
     constexpr uint32_t kShoreImages = 4;
-    constexpr VkDeviceSize kShoreBytes = 6 * 16;   ///< Shaders/Lights.glsl's LightShore
+    constexpr VkDeviceSize kShoreBytes = (6 + 1 + 24) * 16;   ///< Shaders/Lights.glsl's LightShore (with the light per surface)
     constexpr VkDeviceSize kLightsBytes = kHeaderBytes + kMaxLights * kLightBytes;
     constexpr VkDeviceSize kCellsBytes  = static_cast<VkDeviceSize>(kMaxCells) * kMaxCells * kMaxPerCell * sizeof(uint32_t);
     /// Binding 2 (LightSurface): one vec4 per surface class, each at its own aligned offset.
@@ -338,7 +338,7 @@ namespace gxvk::vk::lights
         {
             const gxvk::vk::water::ShoreShared shore = gxvk::vk::water::Shore();
             const bool have = shore.valid && s.whiteReady;
-            float values[24] = {};
+            float values[kShoreBytes / sizeof(float)] = {};
             if (have)
             {
                 std::memcpy(values + 0, shore.grid, 16);
@@ -348,6 +348,9 @@ namespace gxvk::vk::lights
                 std::memcpy(values + 16, shore.wave, 12);
                 values[19] = shore.wind[3];
                 std::memcpy(values + 20, shore.camera, 16);
+                // SXC: the light per surface (Lights.glsl's LightsUnderwater): its header and the light at each depth.
+                std::memcpy(values + 24, shore.lightInfo, sizeof shore.lightInfo);
+                std::memcpy(values + 28, shore.lightTable, sizeof shore.lightTable);
             }
             std::memcpy(slot.shore.block.mapped, values, sizeof values);
             memory::FlushHost(slot.shore.block);

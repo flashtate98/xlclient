@@ -4,6 +4,8 @@
 
 #include <cstring>
 
+#include "SXC/Log.h"  // SXC: the builds in sxc.log
+
 namespace
 {
     using namespace gxvk::vk::pipelines::detail;
@@ -249,6 +251,7 @@ namespace
             // SXC: our WMO shader (Shaders/Wmo.vert) reads position0, normal0, color0, color1, texcoord0 and
             // texcoord1; a group without vertex colours or a second UV set reads white and zero.
             case VertexProgram::Wmo:
+            case VertexProgram::WmoWindow:   // the liquid windows: the same inputs
                 if (!(k.attribMask & (1u << kAttribNormal)))
                 {
                     why = "the WMO vertex has no normal";
@@ -260,6 +263,46 @@ namespace
                 AddAttribute(k, in, 3, kAttribColor1, VK_FORMAT_B8G8R8A8_UNORM, kConstantColourOffset);
                 AddAttribute(k, in, 4, kAttribTexCoord0, VK_FORMAT_R32G32_SFLOAT, kConstantTexcoordOffset);
                 AddAttribute(k, in, 5, kAttribTexCoord1, VK_FORMAT_R32G32_SFLOAT, kConstantTexcoordOffset);
+                return true;
+
+            // SXC: our model shader (Shaders/Model.vert) reads position0, normal0, texcoord0, texcoord1 and the bones'
+            // blendweight0 / blendindices0 (zero from the constant stream where the vertex has none: the bones'
+            // specialization then reads neither).
+            case VertexProgram::Model:
+                if (!(k.attribMask & (1u << kAttribNormal)))
+                {
+                    why = "the model vertex has no normal";
+                    return false;
+                }
+                AddAttribute(k, in, 0, kAttribPosition, VK_FORMAT_R32G32B32_SFLOAT, 0);
+                AddAttribute(k, in, 1, kAttribNormal, VK_FORMAT_R32G32B32_SFLOAT, 0);
+                AddAttribute(k, in, 4, kAttribTexCoord0, VK_FORMAT_R32G32_SFLOAT, kConstantTexcoordOffset);
+                AddAttribute(k, in, 5, kAttribTexCoord1, VK_FORMAT_R32G32_SFLOAT, kConstantTexcoordOffset);
+                AddAttribute(k, in, 6, kAttribBlendWeight, VK_FORMAT_R32G32_SFLOAT, kConstantTexcoordOffset);
+                AddAttribute(k, in, 7, kAttribBlendIndices, VK_FORMAT_R32G32_SFLOAT, kConstantTexcoordOffset);
+                return true;
+
+            // SXC: our particle shader (Shaders/Particle.vert) reads position0, normal0 (the third texture's coordinates and
+            // the alpha cutoff), color0, texcoord0 and texcoord1: PNCT2 (CParticleEmitter2::RenderParticles).
+            case VertexProgram::Particle:
+                if (!(k.attribMask & (1u << kAttribNormal)) || !(k.attribMask & (1u << kAttribTexCoord1)))
+                {
+                    why = "the particle vertex isn't PNCT2";
+                    return false;
+                }
+                AddAttribute(k, in, 0, kAttribPosition, VK_FORMAT_R32G32B32_SFLOAT, 0);
+                AddAttribute(k, in, 1, kAttribNormal, VK_FORMAT_R32G32B32_SFLOAT, 0);
+                AddAttribute(k, in, 2, kAttribColor0, VK_FORMAT_B8G8R8A8_UNORM, kConstantColourOffset);
+                AddAttribute(k, in, 4, kAttribTexCoord0, VK_FORMAT_R32G32_SFLOAT, kConstantTexcoordOffset);
+                AddAttribute(k, in, 5, kAttribTexCoord1, VK_FORMAT_R32G32_SFLOAT, kConstantTexcoordOffset);
+                return true;
+
+            // SXC: our projected-texture shader (Shaders/Projected.vert) reads position0, normal0 (lit) and color0 (unlit):
+            // the terrain squares' and doodads' vertices (zero / white from the constant stream where they have none).
+            case VertexProgram::Projected:
+                AddAttribute(k, in, 0, kAttribPosition, VK_FORMAT_R32G32B32_SFLOAT, 0);
+                AddAttribute(k, in, 1, kAttribNormal, VK_FORMAT_R32G32B32_SFLOAT, 0);
+                AddAttribute(k, in, 2, kAttribColor0, VK_FORMAT_B8G8R8A8_UNORM, kConstantColourOffset);
                 return true;
 
             case VertexProgram::Translated:
@@ -388,6 +431,34 @@ namespace
             return false;
         }
         if (v == VertexProgram::Wmo) return true;
+        // SXC: and our model shader's.
+        if ((v == VertexProgram::Model) != (f == FragmentProgram::Model || f == FragmentProgram::ModelDepth))
+        {
+            why = "our model shader is paired with another program";
+            return false;
+        }
+        if (v == VertexProgram::Model) return true;
+        // SXC: and our particle shader's.
+        if ((v == VertexProgram::Particle) != (f == FragmentProgram::Particle))
+        {
+            why = "our particle shader is paired with another program";
+            return false;
+        }
+        if (v == VertexProgram::Particle) return true;
+        // SXC: and our projected-texture shader's.
+        if ((v == VertexProgram::Projected) != (f == FragmentProgram::Projected))
+        {
+            why = "our projected-texture shader is paired with another program";
+            return false;
+        }
+        if (v == VertexProgram::Projected) return true;
+        // SXC: and the liquid windows' (Vulkan/WmoWindows).
+        if ((v == VertexProgram::WmoWindow) != (f == FragmentProgram::WmoWindow || f == FragmentProgram::WmoGlass || f == FragmentProgram::WmoGlassFar))
+        {
+            why = "the liquid windows' shader is paired with another program";
+            return false;
+        }
+        if (v == VertexProgram::WmoWindow) return true;
 
         uint32_t outputs = 0xFFFFFFFFu;
         if (v == VertexProgram::Translated)
@@ -425,8 +496,13 @@ namespace
     const char* ProgramName(uint32_t program, uint16_t record, bool vertex)
     {
         if (const manifest::Record* r = manifest::At(record)) return manifest::FirstName(*r);
-        static const char* kVertex[]   = { "FixedFunction", "Ui", "FixedFunctionSemantic", "Translated", "Terrain", "Decal", "Water" };
-        static const char* kFragment[] = { "FixedFunction", "Ui", "Desaturate", "FixedFunctionTranslated", "Translated", "Terrain", "Decal", "Water" };
+        // SXC: every program named, checked against the enums (the tables once stopped at Water and Model read past them,
+        // a crash in the pipeline log, Seyri 2026-11-30).
+        static const char* kVertex[]   = { "FixedFunction", "Ui", "FixedFunctionSemantic", "Translated", "Terrain", "Decal", "Water", "Wmo", "WmoWindow", "Model", "Particle", "Projected" };
+        static const char* kFragment[] = { "FixedFunction", "Ui", "Desaturate", "FixedFunctionTranslated", "Translated", "Terrain", "Decal", "Water",
+                                           "Wmo", "WmoWindow", "WmoGlass", "WmoGlassFar", "Model", "ModelDepth", "Particle", "Projected" };
+        static_assert(sizeof kVertex / sizeof *kVertex == static_cast<size_t>(VertexProgram::Count), "a vertex program without a name");
+        static_assert(sizeof kFragment / sizeof *kFragment == static_cast<size_t>(FragmentProgram::Count), "a fragment program without a name");
         if (vertex) return program < kVertexPrograms ? kVertex[program] : "?";
         return program < kFragmentPrograms ? kFragment[program] : "?";
     }
@@ -605,6 +681,11 @@ namespace
         info.renderPass          = k.pass;
         info.subpass             = 0;
 
+        // SXC: every build in sxc.log, which is written at once (gx.log is lost in a crash): the driver's compiler crashed on a
+        // thread of its own (nvgpucomp64.dll, Seyri 2026-11-30), and the last lines name what it was given.
+        SXC::Log("vulkan: pipeline %u: vertex %s, pixel %s, model 0x%05x, wmo 0x%x, terrain 0x%x/0x%x, blend %u, depth %u%u, layout %u",
+                 static_cast<uint32_t>(s.stats.pipelineBuilds + 1), ProgramName(k.vertex, k.vertexRecord, true), ProgramName(k.fragment, k.fragmentRecord, false),
+                 k.modelOptions, k.wmoOptions, k.terrainVertex, k.terrainFragment, k.blend, k.depthTest, k.depthWrite, k.layoutIndex);
         const VkResult r = s.dapi->CreateGraphicsPipelines(s.device, s.cache, 1, &info, nullptr, &out);
         if (r != VK_SUCCESS)
         {

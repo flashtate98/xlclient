@@ -28,4 +28,17 @@ layout(std140, set = 2, binding = 2) uniform WaterScene {
     vec4 domeRows[2];
     vec4 domeColour[122];
     vec4 mirror;      // the world drawn mirrored at the water (SXC/View; binding 9): x 1 when drawn this frame, y its plane (world z), z its share (fading in)
+    // The water and the liquid windows (SXC/Water/Portals.h): x 1 when the camera is inside a hull with liquid
+    // windows and dry (no world water in its rooms), y unused, z bit 0 an Underwater Map and bit 1 the hulls'
+    // handling on ([Liquid] DryHulls), w 1 when this frame's glass is there to read (WaterGlass.glsl).
+    vec4 portal;
+    vec4 hullBox[3];   // the camera's hull (while x is 1): world to its WMO's box as a unit cube
 } scene;
+
+// Whether a world point lies in the camera's hull's box (scene.hullBox).
+bool InCameraHull(vec3 p)
+{
+    vec3 u = vec3(dot(scene.hullBox[0].xyz, p) + scene.hullBox[0].w, dot(scene.hullBox[1].xyz, p) + scene.hullBox[1].w,
+                  dot(scene.hullBox[2].xyz, p) + scene.hullBox[2].w);
+    return all(greaterThanEqual(u, vec3(0.0))) && all(lessThanEqual(u, vec3(1.0)));
+}

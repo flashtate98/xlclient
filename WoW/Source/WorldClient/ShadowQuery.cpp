@@ -93,6 +93,31 @@ namespace {
     }
 }
 
+#include "SXC/Settings/Settings.h"  // SXC: [Shadows] SunTerrain
+
+// SXC: the terrain as a caster of the sun's shadow (kb: light-shadows). 3.3.5 never draws it into the cascades
+// (QueryTerrain walks the chunks only for their doodads; the ground's sun shadow was the baked one, on the ground
+// alone), so trees on a cliff threw their shadows across onto a rock face while the cliff threw none (Kul Tiras, Seyri
+// 2026-11-30). Drawn after the WMO groups in each band, pushed SunTerrainBias yd away from the sun so the ground doesn't
+// shadow itself (the cascades are compared without a slope bias).
+namespace {
+    SXC::Settings::Bool& SunTerrain() {
+        static SXC::Settings::Bool s_setting("Shadows", "SunTerrain", true, "Sun shadows: the terrain casts",
+            "Draw the terrain into the sun's shadow cascades, so hills and cliffs throw shadows like models and WMOs do. Off: 3.3.5's "
+            "(the terrain casts no sun shadow; its baked shadow is gone from most maps).");
+        return s_setting;
+    }
+
+    SXC::Settings::Float& SunTerrainBias() {
+        static SXC::Settings::Float s_setting("Shadows", "SunTerrainBias", 1.0f, 0.0f, 8.0f, "Sun shadows: terrain push (yd)",
+            "How far the terrain is pushed away from the sun in the shadow cascades, so it doesn't shadow its own sunlit slopes "
+            "(acne). Larger: cleaner ground, the cliffs' shadows start a little later.");
+        return s_setting;
+    }
+}
+
+static void RenderTerrainShadowMap(CShadowCacheQueryData& data, int32_t band, const C44Matrix& translation);
+
 // STATIC: 0x00D25300
 uint8_t CShadowQuery::s_stamp;
 
@@ -385,7 +410,7 @@ int32_t CShadowQuery::QueryCallback(CShadowCacheQueryData& data, uint32_t frame)
 int32_t CShadowQuery::RenderCallback(CShadowCacheQueryData& data, int32_t band, CGxTex* target, CGxTex* colorTarget, C3Vector& direction) {
     ShadowQueryBuffers& buffers = CShadowQuery::s_bandBuffers[band];
 
-    if (!buffers.m_groupCount && !buffers.m_untextured.m_count && !buffers.m_textured.m_count) {
+    if (!buffers.m_groupCount && !buffers.m_untextured.m_count && !buffers.m_textured.m_count && !SunTerrain().Get()) {   // SXC: the terrain casts
         CShadowQuery::Clear(target, colorTarget, data.m_texBounds[band]);
         return 1;
     }
@@ -470,6 +495,10 @@ int32_t CShadowQuery::RenderCallback(CShadowCacheQueryData& data, int32_t band, 
     if (buffers.m_groupCount) {
         SXC::Profiler::Scope p(SunRow(0));
         CMapObj::RenderMapObjGroupsShadowMap(buffers.m_groups, buffers.m_groupCount, buffers.m_groupData, translation, data.m_frustums[band]);
+    }
+
+    if (SunTerrain().Get()) {
+        RenderTerrainShadowMap(data, band, translation);   // SXC: the terrain casts too
     }
 
     if (buffers.m_untextured.m_count || buffers.m_textured.m_count) {
@@ -1016,4 +1045,132 @@ void CShadowQuery::QueryTerrain(CShadowCacheQueryData& data, int32_t firstBand, 
             }
         }
     }
+}
+
+// SXC: the terrain into band `band`'s map (see SunTerrain): the chunks in the band's extents and frustum, built as
+// CMapRenderChunk builds them (CreateVerticesWorld: world positions, 145 vertices; CreateIndices: the holes left out),
+// 64 a draw (16-bit indices), untextured like the WMO groups' solid batches, pushed away from the sun.
+static constexpr uint32_t kTerrainVertices = 145, kTerrainIndices = 768, kTerrainChunksPerDraw = 64;
+
+static void RenderTerrainShadowMap(CShadowCacheQueryData& data, int32_t band, const C44Matrix& translation) {
+    constexpr uint32_t kVertices = kTerrainVertices, kIndices = kTerrainIndices, kChunksPerDraw = kTerrainChunksPerDraw;
+    CMapChunk* chunks[kChunksPerDraw];
+    uint32_t count = 0;
+
+    const C3Vector& sun = CShadowCache::s_sunDir;
+    const float bias = SunTerrainBias().Get();
+    C44Matrix world = translation;
+    world.d0 += sun.x * bias;
+    world.d1 += sun.y * bias;
+    world.d2 += sun.z * bias;
+    CGxMatrixStack& stack = g_theGxDevicePtr->m_xforms[GxXform_World];
+    stack.m_dirty = 1;
+    stack.m_flags[stack.m_level] &= ~CGxMatrixStack::F_Identity;
+    stack.m_mtx[stack.m_level] = world;
+    CShaderEffect::UpdateWorldViewMatrix();
+    CShaderEffect::SetAlphaRef(0.0f);
+    CShaderEffect::SetDefaultShaders(0);
+    GxRsSet(GxRs_Texture0, 0);
+    float constants[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+    g_theGxDevicePtr->ShaderConstantsSet(GxSh_Pixel, 2, constants, 1);
+
+    const auto flush = [&]() {
+        if (!count) {
+            return;
+        }
+
+        // GxVBF_PNT: the shadow pass's vertex shader (ShadowMap) reads a texture coordinate, so a vertex without one is
+        // refused by the device (gx.log, 2026-11-30); zero here (the solid draw samples nothing).
+        struct VertexPNT {
+            C3Vector position;
+            C3Vector normal;
+            C2Vector texture;
+        };
+        static_assert(sizeof(VertexPNT) == 32, "GxVBF_PNT is 32 bytes");
+        CGxBuf* vertexBuf = g_theGxDevicePtr->BufStream(GxPoolTarget_Vertex, sizeof(VertexPNT), count * kVertices);
+        CGxBuf* indexBuf = g_theGxDevicePtr->BufStream(GxPoolTarget_Index, 2, count * kIndices);
+        char* vertices = g_theGxDevicePtr->BufLock(vertexBuf);
+        char* indices = g_theGxDevicePtr->BufLock(indexBuf);
+
+        if (!vertices || !indices) {
+            count = 0;
+            return;
+        }
+
+        uint32_t total = 0;
+        CGxVertexPN scratch[kTerrainVertices];
+
+        for (uint32_t i = 0; i < count; i++) {
+            chunks[i]->CreateVerticesWorld(scratch, C3Vector(0.0f, 0.0f, 0.0f));
+            VertexPNT* out = reinterpret_cast<VertexPNT*>(vertices) + i * kVertices;
+
+            for (uint32_t v = 0; v < kVertices; v++) {
+                out[v].position = scratch[v].m_position;
+                out[v].normal = scratch[v].m_normal;
+                out[v].texture = C2Vector(0.0f, 0.0f);
+            }
+
+            total += static_cast<uint16_t>(chunks[i]->CreateIndices(indices + total * 2, static_cast<int32_t>(i * kVertices)));
+        }
+
+        g_theGxDevicePtr->BufUnlock(vertexBuf, 0);
+        g_theGxDevicePtr->BufUnlock(indexBuf, 0);
+        vertexBuf->m_hasData = 1;
+        indexBuf->m_hasData = 1;
+        GxPrimVertexPtr(vertexBuf, GxVBF_PNT);
+        g_theGxDevicePtr->PrimIndexPtr(indexBuf);
+
+        if (total) {
+            CGxBatch batch;
+            batch.m_primType = GxPrim_Triangles;
+            batch.m_start = 0;
+            batch.m_count = total;
+            batch.m_minIndex = 0;
+            batch.m_maxIndex = static_cast<uint16_t>(count * kVertices - 1);
+            g_theGxDevicePtr->Draw(&batch, 1);
+        }
+
+        count = 0;
+    };
+
+    const CAaBox& extents = data.m_extents[band];
+    CiRect rect;
+    rect.minY = 0;
+    rect.minX = 0;
+    rect.maxY = 0;
+    rect.maxX = 0;
+    GetChunkRect(extents, rect);
+
+    for (int32_t row = rect.minY; row <= rect.maxY; row++) {
+        for (int32_t col = rect.minX; col <= rect.maxX; col++) {
+            CMapArea* area = CMap::m_areaTable[(((row >> 4) & 0x3F) << 6) + ((col >> 4) & 0x3F)];
+
+            if (!area || area->m_asyncObject) {
+                continue;
+            }
+
+            CMapChunk* chunk = area->m_mapChunks[(col & 0xF) + 16 * (row & 0xF)];
+
+            if (!chunk || !chunk->m_height || !chunk->m_normals || !chunk->m_header) {
+                continue;
+            }
+
+            if (!(extents.t.x >= chunk->m_bbox.b.x && extents.t.y >= chunk->m_bbox.b.y && extents.t.z >= chunk->m_bbox.b.z && extents.b.x <= chunk->m_bbox.t.x &&
+                  extents.b.y <= chunk->m_bbox.t.y && extents.b.z <= chunk->m_bbox.t.z)) {
+                continue;
+            }
+
+            if (!data.m_frustums[band].Cull(chunk->m_bbox)) {
+                continue;
+            }
+
+            chunks[count++] = chunk;
+
+            if (count == kChunksPerDraw) {
+                flush();
+            }
+        }
+    }
+
+    flush();
 }

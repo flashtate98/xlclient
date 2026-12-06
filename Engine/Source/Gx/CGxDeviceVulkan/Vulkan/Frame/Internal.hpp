@@ -72,8 +72,12 @@ namespace gxvk::vk::frame::detail
     {
         VkCommandBuffer cmd            = nullptr;   ///< the main buffer: the render passes and the draws
         VkCommandBuffer pre            = nullptr;   ///< the pre-pass buffer: uploads ahead of the draws
-        VkCommandBuffer second         = nullptr;   ///< SXC: a second view's draws (secondary; made on first use)
+        VkCommandBuffer second         = nullptr;   ///< SXC: the secondary being recorded (one of `seconds`)
         bool            secondOpen     = false;     ///< SXC: begun and not yet run (ended with the frame if never run)
+        /// SXC: the frame's secondary buffers (made on first use), one per pass of their own (the mirror, the liquid
+        /// windows' glass): a buffer the frame already executed must not be recorded again before it is submitted.
+        VkCommandBuffer seconds[6]     = {};
+        uint32_t        secondsUsed    = 0;
         VkSemaphore     imageAvailable = VK_NULL_HANDLE;
         VkFence         fence          = VK_NULL_HANDLE;
         uint64_t        serial         = 0;

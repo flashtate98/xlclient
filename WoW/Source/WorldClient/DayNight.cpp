@@ -167,6 +167,10 @@ static float s_savedFogEnd;
 // STATIC: 0x00D38ACC
 static int32_t s_fogMode;
 
+// SXC: the WMO fog ApplyFogSettings reads now is read in the soft mode (as s_fogMode 1) although the map draws
+// linear fog: a modern WMO's fog authored for Cataclysm's soft fog (UpdateFog, [Fog] SoftModernWmo).
+static bool s_softGroupFog = false;
+
 // STATIC: 0x00D38AD0
 static int32_t s_fogOverride;
 
@@ -636,7 +640,7 @@ void DayNight::ApplyFogSettings(const SMOFog::Fog* fog) {
         DayNight::g_dnInfo.m_fogGroup.m_end = end;
     }
 
-    if (s_fogMode == 1) {
+    if (s_fogMode == 1 || s_softGroupFog) {   // SXC: or a modern WMO's fog (s_softGroupFog)
         DayNight::g_dnInfo.m_fogGroup.m_density = DayNight::CalcFogRate(start, end);
         DayNight::g_dnInfo.m_fogGroup.m_end = DayNight::g_dnInfo.m_farClip;
 
@@ -2155,6 +2159,20 @@ static SXC::Settings::Bool s_stockFog("Fog", "StockFog", true, "Stock distance f
     "Off: the sky's and the WMOs' distance fog end far past the far clip (to look at a place; our fog stays).");
 static SXC::Settings::Bool s_wmoFog("Fog", "WmoFog", true, "WMO fog",
     "Off: a WMO's own fog (MFOG) is ignored when the camera is inside it. The log names the WMO whose fog the camera is in.");
+// SXC: the two fog modes (kb: underwater, Next 4's fog look). 3.3.5 draws linear fog on maps below 530 (the old
+// continents) and the soft mode from Outland on (start and end as a density reaching to the far clip); Cataclysm
+// draws the soft mode on every map, and its WMOs' fogs were authored for it (Seyri, 2026-11-21: the Uldum dam's and
+// the Crestfall tunnel's far too thick on maps 1 and 0).
+static SXC::Settings::Bool s_softFogEverywhere("Fog", "SoftEverywhere", false, "Soft fog on every map (as Cataclysm)",
+    "On: the soft fog mode on every map, as Cataclysm draws it (3.3.5 draws linear fog on maps below 530, the old "
+    "continents; their light data was set up for it).");
+static SXC::Settings::Bool s_softModernWmoFog("Fog", "SoftModernWmo", true, "Soft fog in modern WMOs",
+    "While the soft mode isn't on everywhere: a modern (unified, Cataclysm and later) WMO's own fog is read in the soft "
+    "mode it was authored for, also on maps that draw linear fog. Off: as 3.3.5 reads it (far too thick there).");
+
+bool DayNight::SoftFogEverywhere() {
+    return s_softFogEverywhere.Get();
+}
 
 // VERIFY: 729edd43 manual
 // OFFSET: 0x007F16F0
@@ -2196,14 +2214,21 @@ void DayNight::UpdateFog() {
     {
         static CMapObjDef* s_lastFogDef = nullptr;
         static float s_lastFogEnd = -1.0f;
-        CMapObjDef* def = inside ? mapObjDef : nullptr;
+        // Without a counting group (all of the camera's groups exterior, as at Orgrimmar's gates) the query leaves
+        // mapObjDef unset; the WMO is still the viewer's (the query returns 1 only with one and its owner).
+        CMapObjDef* def = inside ? (found ? mapObjDef : CWorldScene::s_viewerMapObjDef) : nullptr;
         const float fogEnd = inside ? fog.m_fog.m_end : -1.0f;
+        // A modern WMO's fog in the soft mode it was authored for, where the map draws linear fog.
+        const bool modern = def && def->m_owner && def->m_owner->m_header && (def->m_owner->m_header->m_flags & 0x2);
+        s_softGroupFog = modern && s_fogMode != 1 && s_softModernWmoFog.Get();
 
         if (def != s_lastFogDef || fogEnd != s_lastFogEnd) {
             if (inside) {
-                SXC::Log("Fog: the camera is in a WMO's fog: %s (end %.1f yd, start %.2f of it, radii %.1f / %.1f yd, flags 0x%x)%s",
-                    def && def->m_owner ? def->m_owner->m_wmoName : "?", fog.m_fog.m_end, fog.m_fog.m_startScalar,
-                    fog.m_smallerRadius, fog.m_largerRadius, fog.m_flags, s_wmoFog.Get() ? "" : "; ignored (Settings, Fog)");
+                SXC::Log("Fog: the camera is in a WMO's fog: %s%s (end %.1f yd, start %.2f of it, radii %.1f / %.1f yd, flags 0x%x; read %s)%s",
+                    def && def->m_owner ? def->m_owner->m_wmoName : "?", found ? "" : ", exterior groups only",
+                    fog.m_fog.m_end, fog.m_fog.m_startScalar, fog.m_smallerRadius, fog.m_largerRadius, fog.m_flags,
+                    s_fogMode == 1 ? "soft (the map's mode)" : (s_softGroupFog ? "soft (a modern WMO)" : "linear"),
+                    s_wmoFog.Get() ? "" : "; ignored (Settings, Fog)");
             } else if (s_lastFogDef || s_lastFogEnd >= 0.0f) {
                 SXC::Log("Fog: the camera left the WMO's fog");
             }
@@ -2254,6 +2279,7 @@ void DayNight::UpdateFog() {
 
         if (apply) {
             DayNight::ApplyFogSettings(underwater ? &fog.m_underwaterFog : &fog.m_fog);
+            s_softGroupFog = false;   // SXC: only for this WMO's fog
 
             if (underwater && liquid && (liquid->m_flags & 0x40)) {
                 info.m_fog.m_end = info.m_fogGroup.m_end;
@@ -2713,6 +2739,29 @@ void DayNight::SetColors() {
     int32_t liquidStatus = World::SceneCamLiquidStatus(&liquidDepth);
     const LiquidTypeRec* liquid = liquidStatus ? g_liquidTypeDB.GetRecord(liquidStatus) : nullptr;
     bool liquidLight = liquid && liquid->m_lightID != 0;
+
+    // SXC: the light per surface (SXC/Water/Medium.h): under our water the frame keeps the air's light set (each
+    // surface darkens by its own depth); the underwater set's fog is blended aside for the medium's colours.
+    if (liquidStatus && DayNight::g_areaLights.m_count && SXC::Water::LightBySurface() && SXC::Water::MediumTakesLight()) {
+        const float progression = info.m_dayProgression * 2880.0f;
+        const int32_t time = CMath::fint_(progression - 0.5f);
+        CurrentLight aside;
+
+        if (liquidLight) {
+            DayNight::CalcColors(time, &aside, g_lightParamsDB.GetRecord(liquid->m_lightID));
+        } else {
+            DayNight::CalcColors(time, &aside, DayNight::GetLightParams(DayNight::g_areaLights.m_data[0], 1));
+            DayNight::DoAreaLights(&aside, liquidStatus);
+        }
+
+        const float colour[3] = { aside.m_skyColors[5].r / 255.0f, aside.m_skyColors[5].g / 255.0f, aside.m_skyColors[5].b / 255.0f };
+        // Its end clamped to the far clip, as UpdateFog clamps the frame's.
+        const float end = info.m_farClip > 1.0f && info.m_farClip < aside.m_fogEnd ? info.m_farClip : aside.m_fogEnd;
+        SXC::Water::SetStockUnderwaterFog(colour, end, aside.m_fogStartMul);
+        liquidStatus = 0;
+        liquid = nullptr;
+        liquidLight = false;
+    }
 
     for (int32_t i = 0; i < 3; i++) {
         info.m_blendSkyboxWeight[i] = 0.0f;

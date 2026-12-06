@@ -1,0 +1,25 @@
+#version 450
+// SXC: the scene's depth copied for the models' depth-based opacity (Vulkan/SceneDepth; kb: model-uber-shader): the
+// target's depth buffer, as it stands at the frame's first depth-faded model batch, into an R32F image Model.frag (DEPTH)
+// reads by its pixel. The raw window depth; the shader turns it back into the view's distance with the projection.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D depthIn;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D depthOut;
+
+layout(push_constant) uniform Push {
+    ivec2 size;
+} pc;
+
+void main()
+{
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+
+    if (p.x >= pc.size.x || p.y >= pc.size.y)
+    {
+        return;
+    }
+
+    imageStore(depthOut, p, vec4(texelFetch(depthIn, p, 0).r, 0.0, 0.0, 0.0));
+}

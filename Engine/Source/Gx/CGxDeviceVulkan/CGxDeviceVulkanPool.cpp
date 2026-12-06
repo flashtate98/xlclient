@@ -56,9 +56,11 @@ namespace {
     using gxvk::log::Error;
 
     /// Chunks one pool may rename through. Two frames in flight need three at a steady one wrap per
-    /// frame; a frame that wraps W times needs about 2 (W + 1). In-world frames wrap the 2.75 MiB
-    /// vertex ring several times, so 32 -- and when even those are all still read, the rename waits
-    /// for the oldest earlier frame instead of writing in place (FreeChunk).
+    /// frame; a frame that wraps W times needs about 2 (W + 1). The stock rings (2.75 MiB vertex,
+    /// 256 KiB index) wrapped ~20 times a frame at our view distances and ran out (2026-12-05: models
+    /// stretched across the screen), so they are 16 / 4 MiB now (CGxDevice.cpp); when all 32 are
+    /// still read, the rename waits for the oldest earlier frame, and only when every chunk is the
+    /// open frame's does it write in place (FreeChunk; logged once per pool).
     constexpr uint32_t kMaxChunks = 32;
 
     /// Byte ranges of a dynamic pool one frame's draws bound, before the list gives up and calls
@@ -83,6 +85,12 @@ namespace {
         uint32_t       current    = 0;
         uint64_t       chunkUsed[kMaxChunks] = {};   ///< serial of the last frame a draw bound the chunk in
         memory::Buffer chunks[kMaxChunks];
+
+        // Stream pools: wraps per frame, to find a ring too small for what a frame streams.
+        uint64_t       wrapSerial  = 0;         ///< the frame `wraps` counts
+        uint32_t       wraps       = 0;
+        uint32_t       mostWraps   = 0;         ///< the most in one frame
+        bool           loggedHazard = false;
 
         // Dynamic pools: the shadow the lock hands out, and what this frame's draws bound.
         uint8_t*       shadow      = nullptr;   ///< `size` bytes; null when it could not be had (then written in place)
@@ -318,6 +326,19 @@ namespace {
 
     /// The stream wrap's rename: a chunk no unfinished frame named, or a new one (FreeChunk).
     void Rename(PoolRec& r) {
+        const uint64_t serial = frame::Serial();
+
+        if (r.wrapSerial != serial) {
+            r.wrapSerial = serial;
+            r.wraps = 0;
+        }
+
+        r.wraps++;
+
+        if (r.wraps > r.mostWraps) {
+            r.mostWraps = r.wraps;
+        }
+
         if (r.chunkUsed[r.current] <= frame::Completed()) {
             return;   // nothing in flight reads it: keep writing here
         }
@@ -326,6 +347,13 @@ namespace {
 
         if (next == kMaxChunks) {
             g_stats.renameHazards++;   // every chunk is read by this very frame: written in place
+
+            if (!r.loggedHazard) {
+                r.loggedHazard = true;
+                Write(Warn, "vulkan: pools: \"%s\" (%u bytes) wrapped %u times in one frame and has no chunk left: written in place, earlier draws of the frame may show the new bytes (logged once per pool)",
+                      r.pool->m_name ? r.pool->m_name : "?", r.size, r.wraps);
+            }
+
             return;
         }
 
@@ -637,6 +665,11 @@ void CGxDeviceVulkan::IReleasePools() {
 
         if (!r) {
             continue;
+        }
+
+        if (r->usage == GxPoolUsage_Stream) {
+            Write(Debug, "vulkan: pools: stream \"%s\" (%u bytes): %u chunk(s), at most %u wrap(s) in one frame",
+                  pool->m_name ? pool->m_name : "?", r->size, r->chunkCount, r->mostWraps);
         }
 
         if (context::Live()) {

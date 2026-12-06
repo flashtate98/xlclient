@@ -701,6 +701,35 @@ namespace SXC::Water {
         return Rank(ParseScope(scope), AreaChain(s_area), s_tileX, s_tileY);
     }
 
+    bool PlaceAt(float x, float y, Place& place) {
+        UpdatePlace();   // the map (s_map)
+        place = Place();
+        int32_t cx = -1, cy = -1;
+
+        if (!ChunkOf(x, y, cx, cy)) {
+            return false;
+        }
+
+        CMapChunk* chunk = ChunkAt(cx, cy);
+
+        if (!chunk) {
+            return false;
+        }
+
+        place.area = static_cast<uint32_t>(chunk->m_areaId);
+
+        if (CMapArea* tile = TileOf(cx, cy)) {
+            place.tileX = tile->m_index.x;
+            place.tileY = tile->m_index.y;
+        }
+
+        return true;
+    }
+
+    int32_t ScopeRankAt(const std::string& scope, const Place& place) {
+        return Rank(ParseScope(scope), AreaChain(place.area), place.tileX, place.tileY);
+    }
+
     bool WriteSurfaceRow(uint32_t liquidType, const std::string& place, const Look& l) {
         if (!s_table) {
             return false;

@@ -34,6 +34,14 @@ namespace SXC::Ui {
     // Whether the overlay is showing.
     bool Visible();
 
+    // Markers over the world that show with the overlay hidden too (a web page's selection): while `active` answers true,
+    // an ImGui frame runs every frame and `draw` paints into the background draw list - no windows, no input taken.
+    // With the overlay showing, `draw` runs after the panels.
+    void AddMarkers(bool (*active)(), DrawFn draw);
+
+    // ImGui::SetItemTooltip, wrapped at 35 characters' width (long tooltips ran off the screen). printf-style.
+    void ItemTooltip(const char* format, ...);
+
     // The game window's message procedure hands every message here first. True when the overlay used
     // it and the game must not see it (Ctrl+F9; mouse and keyboard input while ImGui wants it).
     bool WndProc(void* hwnd, uint32_t message, uintptr_t wparam, intptr_t lparam);

@@ -1,3 +1,4 @@
+#include "SXC/Ui/Ui.h"
 #include "SXC/Data/Data.h"
 
 #include <cstring>
@@ -135,8 +136,8 @@ namespace {
             ImGui::TableSetColumnIndex(static_cast<int>(c));
             ImGui::TableHeader(field.label.c_str());
 
-            if (ImGui::IsItemHovered() && !field.tooltip.empty()) {
-                ImGui::SetTooltip("%s\n%s", field.name.c_str(), field.tooltip.c_str());
+            if (!field.tooltip.empty()) {
+                SXC::Ui::ItemTooltip("%s\n%s", field.name.c_str(), field.tooltip.c_str());   // wrapped
             }
         }
 

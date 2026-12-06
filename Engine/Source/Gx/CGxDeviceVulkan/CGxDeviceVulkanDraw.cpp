@@ -11,13 +11,14 @@
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/Frame.hpp"
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/Pipelines.hpp"
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/View.hpp"  // SXC: a second view's copies
+#include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/WmoWindows.hpp"  // SXC: the liquid windows, drawn late
 #include "Engine/Source/Gx/CGxBuf.h"
 #include "Engine/Source/Gx/CGxPool.h"
 #include "Engine/Source/Gx/CGxTex.h"
 #include "SXC/Cover/Cover.h"  // SXC: projected textures on the raised covers
+#include "SXC/ModelShader/ProjectedShader.h"  // SXC: retail's projected maths there too
 #include "SXC/Lights/Lights.h"  // SXC: the draw's glow
 #include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's draw count
-
 namespace frame     = gxvk::vk::frame;
 namespace pipelines = gxvk::vk::pipelines;
 
@@ -244,6 +245,24 @@ void CGxDeviceVulkan::Draw(CGxBatch* batch, int32_t count) {
         if (gxvk::vk::view::Recording() && !colourTarget && !this->m_textureTarget[GxBuffers_Depth].m_texture) {
             gxvk::vk::view::Copy(underlay, reinterpret_cast<const float*>(&this->m_projNative));
         }
+    }
+
+    // SXC: the liquid windows (WMO shaders 10, 14): kept for the window pass after the water's scene copy, as
+    // Cataclysm draws them after the scene (Vulkan/WmoWindows); the screen's only.
+    const uint32_t wmoId = pipelines::wmo::Shader(d.wmoOptions);
+
+    if (d.fragment == pipelines::FragmentProgram::Wmo && (wmoId == 10 || wmoId == 14) && !colourTarget && !this->m_textureTarget[GxBuffers_Depth].m_texture) {
+        gxvk::vk::wmowindows::Record(d, frame::Serial());
+
+        for (uint32_t stream = 0; stream < d.streamCount; stream++) {
+            this->INoteBufDrawn(streamBufs[stream]);
+        }
+
+        if (indexBuf) {
+            this->INoteBufDrawn(indexBuf);
+        }
+
+        return;
     }
 
     if (!pipelines::Record(cmd, frame::RenderPass(), frame::PassGeneration(), frame::Serial(), frame::Slot(), d)) {
@@ -481,6 +500,28 @@ bool CGxDeviceVulkan::IDecalOnCover(pipelines::Draw& d, const SXC::Cover::Decal&
         memcpy(&s_pixel[0], &this->m_vertexRegs[6 * 4], 4 * 4 * sizeof(float));   // c6, c7 (decal), c8, c9 (fade)
         d.params[2] = 0.0f;   // modulate, modulate
         d.params[3] = 0.0f;
+
+        // SXC: a retail model's projected batch under our projected-texture shader (SXC::ProjectedShader): retail's maths in
+        // Decal.frag as in Projected.frag. Row 7 the batch's textures (0: the stock stages), rows 8-11 t0's and t1's texture
+        // transforms (u, v; xyz over (u, v, 1)), row 12 the clip (the UV range the projected mesh spans).
+        SXC::ProjectedShader::Batch projected;
+
+        if (SXC::ProjectedShader::Drawing(projected)) {
+            s_pixel[28] = static_cast<float>(projected.textures);
+
+            for (uint32_t k = 0; k < 2; k++) {
+                float* u = &s_pixel[32 + k * 8];
+                float* v = u + 4;
+                u[0] = projected.transform[k][0];
+                u[1] = projected.transform[k][1];
+                u[2] = projected.transform[k][2];
+                v[0] = projected.transform[k][3];
+                v[1] = projected.transform[k][4];
+                v[2] = projected.transform[k][5];
+            }
+
+            memcpy(&s_pixel[48], projected.box, 4 * sizeof(float));
+        }
     }
 
     d.params[1] = static_cast<float>(d.textureMask & 3u);
@@ -520,6 +561,7 @@ bool CGxDeviceVulkan::IDecalOnCover(pipelines::Draw& d, const SXC::Cover::Decal&
 // GxRs_PolygonOffset, a depth-range value, scaled to the depth buffer's step) and D3D's BLENDFACTOR
 // (the GxRs_BlendFactor value replicated to every channel).
 void CGxDeviceVulkan::IRenderStates(pipelines::Draw& d) {
+    constexpr float kOffsetSlope = 2.0f;   // SXC: the slope factor with a polygon offset (below)
     const uint32_t master = this->m_appMasterEnables;
 
     d.depthTest = (master & (1 << GxMasterEnable_DepthTest)) && this->m_appRenderStates[GxRs_DepthTest].m_value.m_data.i[0];
@@ -546,7 +588,13 @@ void CGxDeviceVulkan::IRenderStates(pipelines::Draw& d) {
             default:                   step = 16777216.0f; break;
         }
 
-        d.depthBias = -this->m_appRenderStates[GxRs_PolygonOffset].m_value.m_data.f[0] * step;
+        const float offset = this->m_appRenderStates[GxRs_PolygonOffset].m_value.m_data.f[0];
+        d.depthBias = -offset * step;
+        // SXC: and a slope factor wherever the engine asks for an offset (the projected textures redraw the terrain's own
+        // triangles over it): D3D9's constant bias was enough while the copy's depths matched the terrain's exactly; our
+        // terrain shader computes its own, and at grazing angles a pixel spans more depth than the constant covers - the
+        // grasslines' burning band showed only looking down or up close (Seyri 2026-11-30).
+        d.depthBiasSlope = offset > 0.0f ? -kOffsetSlope : (offset < 0.0f ? kOffsetSlope : 0.0f);
     }
 
     const float factor = this->m_appRenderStates[GxRs_BlendFactor].m_value.m_data.f[0];

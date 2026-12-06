@@ -25,6 +25,7 @@
 #include "SXC/Settings/Settings.h"  // [Lights] ScanCarriers
 #include "SXC/Water/Liquid.h"
 #include "SXC/Profiler/Profiler.h"
+#include "SXC/Settings/Settings.h"
 #include "Engine/Source/Model2/M2Data.h"
 #include "Engine/Source/Model2/M2Model.h"
 #include "Engine/Source/Model2/M2ModelLight.h"
@@ -206,6 +207,8 @@ namespace {
         C3Vector color;
         float radius = 0.0f;       // yd, scaled with the model; 0: the settings' radius
         float falloff = 1.0f;
+        float attenStart = -1.0f;  // yd: retail's attenuation (full to here, fading to nothing at the radius); < 0 ours
+        bool wmo = false;          // a WMO's own light (MNLD): kept before the models' when the pool is full
         C3Vector spotDir = C3Vector(0.0f, 0.0f, -1.0f);
         float cosOuter = -2.0f, spotScale = 1.0f;
         int flickerMode = SXC_LIGHTS_FLICKER_DEFAULT;
@@ -713,6 +716,205 @@ namespace {
         }
     }
 
+    // --- retail WMOs' own lights (kb: modern-wmos) ----------------------------------------------------
+    // Retail roots (Legion on) carry their dynamic lights in MNLD, which Retail::PrepareWmoRoot passes on after
+    // what 3.3.5 reads. 184 bytes each (the layout from Seyri's wow-converter, versions/12.0/chunks/wmo/MNLD.ts;
+    // checked against patch-V's 42 roots, 5,668 lights). Each becomes one of our point or spot lights in the
+    // placed WMO's frame, while its doodad set is shown (0: always). The baked vertex colours stay: retail lights
+    // over them too. TODO (parity): the colour gradient (flag 0x1: the outer colour from blendStart to blendEnd,
+    // 22 lights), light cookies (328), attenStart, the spot falloff exponent, the shadow flag 0x2 (none in
+    // patch-V; ours follow our shadow rules); the older retail roots' MOLT (48 roots) and the stock WMOs' (a table,
+    // kb: wmo-dynamic-lights).
+    struct WmoLight {
+        uint32_t type, index, flags, doodadSet;
+        uint8_t inner[4];   // B, G, R, A
+        float pos[3], rot[3];   // rot: Euler radians; a spot points along +Z turned by Z . Y . X
+        float attenStart, attenEnd, intensity;
+        uint8_t outer[4];
+        float blendStart, blendEnd;
+        uint32_t gap0;
+        float flickerIntensity, flickerSpeed;
+        uint32_t flickerMode;   // 0 off, 1 sine, 2 noise, 3 noise steps: our modes' numbers
+        float field54[3];
+        uint32_t gap1, cookie;
+        uint8_t gap2[20];
+        float falloff, innerAngle, outerAngle;   // the angles in radians
+        uint16_t scale, multiplier;   // half floats; a multiplier of 0 is 1
+        uint32_t unused[11];
+    };
+    static_assert(sizeof(WmoLight) == 184, "MNLD's entry");
+
+    SXC::Settings::Bool& WmoLightsSetting() {
+        static SXC::Settings::Bool s_setting("Wmo", "RetailLights", true, "WMOs: retail WMOs' own lights",
+            "Retail WMOs (Legion on) carry dynamic lights (MNLD: lamps, spots, signs); drawn as our point and spot lights in "
+            "the placed WMO, over its baked vertex colours, while their doodad set is shown.");
+        return s_setting;
+    }
+
+    SXC::Settings::Float& WmoLightsBrightness() {
+        static SXC::Settings::Float s_setting("Wmo", "RetailLightsBrightness", 1.0f, 0.0f, 4.0f, "WMOs: retail lights' brightness",
+            "x their colour and intensity as the file gives them (retail's light model differs from ours: tune by eye).");
+        return s_setting;
+    }
+
+    SXC::Settings::Float& WmoFlickerRate() {
+        static SXC::Settings::Float s_setting("Wmo", "RetailFlickerRate", 0.1f, 0.0f, 1.0f, "WMOs: retail lights' flicker rate",
+            "Flickers per second for each unit of a retail light's flicker speed (the file's 5 to 112; the unit is unknown, so "
+            "0.1 takes 30 as 3 a second). Their flicker intensity is a percentage.");
+        return s_setting;
+    }
+
+    float Half(uint16_t h) {
+        const uint32_t sign = (h & 0x8000u) << 16, exponent = (h >> 10) & 0x1Fu, mantissa = h & 0x3FFu;
+        uint32_t bits;
+
+        if (exponent == 0) {
+            bits = sign;   // zero and the denormals (none expected)
+        } else if (exponent == 31) {
+            bits = sign | 0x7F800000u | (mantissa << 13);
+        } else {
+            bits = sign | ((exponent + 112) << 23) | (mantissa << 13);
+        }
+
+        float f;
+        std::memcpy(&f, &bits, sizeof f);
+        return f;
+    }
+
+    // The root's MNLD, in the file the map object keeps (its chunks point into it).
+    const WmoLight* WmoLights(const CMapObj* obj, uint32_t& count) {
+        count = 0;
+        const uint8_t* at = static_cast<const uint8_t*>(obj->m_pWmoData);
+        const uint8_t* end = at ? at + obj->m_wmoFileSize : nullptr;
+
+        while (at && at + 8 <= end) {
+            uint32_t token, size;
+            std::memcpy(&token, at, 4);
+            std::memcpy(&size, at + 4, 4);
+
+            if (size > static_cast<size_t>(end - at - 8)) {
+                break;
+            }
+
+            if (token == 0x4D4E4C44) {   // 'MNLD'
+                count = size / sizeof(WmoLight);
+                return reinterpret_cast<const WmoLight*>(at + 8);
+            }
+
+            at += 8 + size;
+        }
+
+        return nullptr;
+    }
+
+    std::unordered_map<const CMapObj*, std::string> s_wmoNames;   // the editor's path for a WMO light (trimmed with s_files)
+
+    bool BoxReaches(const CAaBox& b, const C3Vector& c, float r);
+
+    void VisitWmos(const C3Vector& camera, float reach) {
+        if (!WmoLightsSetting().Get()) {
+            return;
+        }
+
+        const float brightness = WmoLightsBrightness().Get();
+
+        for (CMapObjDef* def = CMap::mapObjDefHash.m_fulllist.Head(); def; def = CMap::mapObjDefHash.m_fulllist.Next(def)) {
+            if ((static_cast<uint32_t>(def->m_flags) & 0x20) || !BoxReaches(def->m_bbox, camera, reach)) {
+                continue;
+            }
+
+            const CMapObj* obj = def->m_owner;
+
+            if (!obj || !obj->m_isGroupLoaded) {
+                continue;
+            }
+
+            uint32_t count = 0;
+            const WmoLight* lights = WmoLights(obj, count);
+
+            if (!count) {
+                continue;
+            }
+
+            const C44Matrix& m = def->m_mat;
+            const float scale = std::sqrt(m.a0 * m.a0 + m.a1 * m.a1 + m.a2 * m.a2);
+            const C3Vector origin = C3Vector(0.0f, 0.0f, 0.0f) * m;
+            std::string& name = s_wmoNames[obj];
+
+            if (name.empty()) {
+                name = Normalize(obj->m_wmoName);
+            }
+
+            for (uint32_t i = 0; i < count; i++) {
+                const WmoLight& L = lights[i];
+
+                if (L.doodadSet && static_cast<int32_t>(L.doodadSet) != def->m_doodadSet && L.doodadSet != def->m_doodadSetOverrides[0] &&
+                    L.doodadSet != def->m_doodadSetOverrides[1] && L.doodadSet != def->m_doodadSetOverrides[2]) {
+                    continue;
+                }
+
+                Found f;
+                f.pos = C3Vector(L.pos[0], L.pos[1], L.pos[2]) * m;
+
+                if (!Finite(f.pos)) {
+                    continue;
+                }
+
+                f.distance = Length(f.pos - camera);
+
+                if (f.distance > reach) {
+                    continue;
+                }
+
+                float multiplier = Half(L.multiplier);
+                multiplier = multiplier > 0.0f && std::isfinite(multiplier) ? multiplier : 1.0f;
+                const float k = L.intensity * multiplier * brightness / 255.0f;
+                f.color = C3Vector(L.inner[2] * k, L.inner[1] * k, L.inner[0] * k);
+                const float placed = std::isfinite(scale) && scale > 0.0f ? scale : 1.0f;
+                f.radius = std::fmax(L.attenEnd, 0.0f) * placed;
+                f.attenStart = std::fmax(L.attenStart, 0.0f) * placed;
+                // Retail's flicker: the intensity a percentage (100, 80, 40 ...; read as 0..1 it flickered every light
+                // fully), the speed in units of unknown size (5 .. 112; as a multiplier of our rate it ran 30 times too
+                // fast: the casino's roulette room flickered all over, Seyri 2026-11-27). Our modes' base rates: the
+                // smooth one's main sine ~1.13 a second, the noise ~6 levels a second.
+                const float rate = std::fmax(L.flickerSpeed, 0.0f) * WmoFlickerRate().Get();
+                f.flickerMode = L.flickerMode <= 3 ? static_cast<int>(L.flickerMode) : SXC_LIGHTS_FLICKER_OFF;
+                f.flickerAmount = L.flickerMode ? std::fmin(std::fmax(L.flickerIntensity * 0.01f, 0.0f), 1.0f) : 0.0f;
+                f.flickerSpeed = L.flickerMode ? rate / (L.flickerMode == SXC_LIGHTS_FLICKER_SMOOTH ? 1.13f : 6.0f) : -1.0f;
+
+                if (L.type == 1) {
+                    // +Z turned by X, then Y, then Z (the most common spot, (-180, 0, 0), hangs from a ceiling pointing
+                    // down), then by the placement.
+                    const float cx = std::cos(L.rot[0]), sx = std::sin(L.rot[0]);
+                    const float cy = std::cos(L.rot[1]), sy = std::sin(L.rot[1]);
+                    const float cz = std::cos(L.rot[2]), sz = std::sin(L.rot[2]);
+                    const C3Vector afterX(0.0f, -sx, cx);
+                    const C3Vector afterY(afterX.x * cy + afterX.z * sy, afterX.y, -afterX.x * sy + afterX.z * cy);
+                    const C3Vector local(afterY.x * cz - afterY.y * sz, afterY.x * sz + afterY.y * cz, afterY.z);
+                    C3Vector dir = local * m - origin;
+                    const float len = Length(dir);
+                    f.spotDir = len > 1e-6f ? dir * (1.0f / len) : C3Vector(0.0f, 0.0f, -1.0f);
+                    const float outer = std::fmax(L.outerAngle, 1e-3f);
+                    const float inner = std::cos(std::fmin(std::fmax(L.innerAngle, 0.0f), outer));
+                    f.cosOuter = std::cos(outer);
+                    f.spotScale = inner - f.cosOuter > 1e-4f ? 1.0f / (inner - f.cosOuter) : 1e4f;
+                }
+
+                if (Brightest(f.color) <= 0.001f || f.radius <= 0.0f) {
+                    continue;
+                }
+
+                uint64_t key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(def)) * 0x9E3779B97F4A7C15ull;
+                key ^= (static_cast<uint64_t>(i) + 0x40000001ull) * 0xC2B2AE3D27D4EB4Full;
+                f.key = key ? key : 1;
+                f.still = true;   // placed once: may get a shadow map (our rules)
+                f.path = &name;
+                f.wmo = true;
+                s_found.push_back(f);
+            }
+        }
+    }
+
     // Point lights closer than the merge distance become one (Blizzard's torch groups): the colours
     // summed, the position weighted by them, the larger radius. Spots never merge (their cones differ).
     // Neighbours through a hash of merge-distance cells (a city holds thousands of lights: comparing every
@@ -968,8 +1170,10 @@ namespace {
     // WMO group's triangles through its placement; the terrain chunks' heights, holes left open) and
     // drawn once into a slot; kept while the light stays within kShadowMoved of where it was drawn and
     // its surroundings don't change (a signature of the groups and chunks it reaches, rechecked every
-    // few seconds: a WMO group or a chunk finishing loading). WMO faces that only collide (material
-    // 0xFF) or are see-through (blended materials: windows) cast nothing. Models cast nothing.
+    // few seconds: a WMO group or a chunk finishing loading). WMO faces that only collide (no material),
+    // are additive or whose material says so (flag 0x100) cast nothing; alpha-keyed and blended ones cast
+    // through their texture (glass mostly under the cut, a blended tarp roof solid).
+    // Models cast nothing.
     std::vector<uint32_t> s_lightFound;   // per drawn light: its index in s_found
 
     uint32_t s_shadowSlotCount = 0;       // the device's
@@ -1106,7 +1310,13 @@ namespace {
         const auto cover = [&](int32_t t, int32_t c[6]) {
             const SMOPoly& poly = group->m_polyList[t];
 
-            if (poly.m_materialId == 0xFF || (obj->m_materialList && obj->m_materialList[poly.m_materialId].m_blendMode >= 2)) {
+            // (Material flag 0x100: casts no shadow, as Cataclysm's sun shadow skips it - the casino's grates, 24 materials
+            // in patch-V's retail WMOs.)
+            // Alpha-blended materials (2) cast through their texture like alpha-keyed ones (a dragonskin roof is blended
+            // but solid; glass is mostly under the cut); additive and the other blends cast nothing.
+            if (poly.m_materialId == SMOPoly::kNoMaterial || poly.m_materialId >= static_cast<uint32_t>(obj->m_materialsCount) ||
+                (obj->m_materialList && (obj->m_materialList[poly.m_materialId].m_blendMode >= 3 ||
+                                         (obj->m_materialList[poly.m_materialId].m_flags & 0x100)))) {
                 return false;
             }
 
@@ -1385,9 +1595,32 @@ namespace {
                 CMapObjGroup* group = obj->GetGroup(defGroup->m_groupNum, 0);
                 h = Mix(h, group ? reinterpret_cast<uintptr_t>(group) : 2);
 
+                // Alpha-keyed and blended materials cast through their texture (cut at half opaque, as the models'):
+                // the texture per material, its readiness in the signature (a map drawn before it loaded is drawn
+                // again); a triangle whose texture isn't there yet casts nothing rather than a solid blob.
+                static std::vector<CGxTex*> materialTexture;
+                materialTexture.assign(obj->m_materialList ? static_cast<size_t>(std::max(obj->m_materialsCount, 0)) : 0, nullptr);
+
+                for (int32_t b = 0; group && b < group->m_batchListCount; b++) {
+                    const uint32_t m = group->m_batchList[b].m_material;
+
+                    if (m >= materialTexture.size() || obj->m_materialList[m].m_blendMode < 1 || obj->m_materialList[m].m_blendMode > 2) {
+                        continue;
+                    }
+
+                    if (!materialTexture[m]) {
+                        materialTexture[m] = TextureGetGxTex(obj->m_materialList[m].Textures()[0], 0, nullptr);
+                    }
+
+                    h = Mix(h, materialTexture[m] ? 5 : 6);
+                }
+
                 if (!g.out || !group || !group->m_vertexList || !group->m_indices || !group->m_polyList || group->m_vertexListCount <= 0) {
                     continue;
                 }
+
+                const C2Vector* uvs = group->m_textureVertexList;
+                const uint32_t uvCount = uvs ? static_cast<uint32_t>(std::max(group->m_textureVertexListCount, 0)) : 0;
 
                 // The triangles of the cells the light's sphere reaches (GroupIndex; casting ones only), each once.
                 const C3Vector* local = group->m_vertexList;
@@ -1420,7 +1653,23 @@ namespace {
                                 index.stamp[t] = index.query;
                                 const uint16_t* i = &group->m_indices[t * 3];
 
-                                if (TriangleReaches(local[i[0]], local[i[1]], local[i[2]], localCentre, localRadius)) {
+                                if (!TriangleReaches(local[i[0]], local[i[1]], local[i[2]], localCentre, localRadius)) {
+                                    continue;
+                                }
+
+                                const uint32_t m = group->m_polyList[t].m_materialId;
+                                const uint16_t blend = m < materialTexture.size() ? obj->m_materialList[m].m_blendMode : 0;
+
+                                if (blend == 1 || blend == 2) {
+                                    CGxTex* texture = materialTexture[m];
+
+                                    if (!texture || i[0] >= uvCount || i[1] >= uvCount || i[2] >= uvCount) {
+                                        continue;
+                                    }
+
+                                    const C2Vector uv[3] = { uvs[i[0]], uvs[i[1]], uvs[i[2]] };
+                                    g.Add(local[i[0]] * def->m_mat, local[i[1]] * def->m_mat, local[i[2]] * def->m_mat, texture, uv);
+                                } else {
                                     g.Add(local[i[0]] * def->m_mat, local[i[1]] * def->m_mat, local[i[2]] * def->m_mat);
                                 }
                             }
@@ -1519,8 +1768,11 @@ namespace {
     void GatherDoodad(Gathered& g, const CMapBaseObjLink* link, uint32_t& h) {
         CMapDoodadDef* def = static_cast<CMapDoodadDef*>(link->m_owner);
 
-        // The cheap tests before the set (a city's groups link hundreds of doodads each).
-        if (!def || !def->m_model || !BoxReaches(def->m_bbox, g.centre, g.radius) || Holds(def->m_bbox, g.centre, 0.1f) || !g.doodads->insert(def).second) {
+        // The cheap tests before the set (a city's groups link hundreds of doodads each). A hidden doodad (a doodad set
+        // switched off: game objects, transports, the Ray panel's set switch) casts nothing - and leaves the signature,
+        // so the cached map is drawn again.
+        if (!def || !def->m_model || (def->m_flags & MAPOBJ_FLAG_DISABLED) || !BoxReaches(def->m_bbox, g.centre, g.radius) ||
+            Holds(def->m_bbox, g.centre, 0.1f) || !g.doodads->insert(def).second) {
             return;
         }
 
@@ -2313,6 +2565,10 @@ namespace SXC::Lights {
         if (s_files.size() > 16384) {
             s_files.clear();
         }
+
+        if (s_wmoNames.size() > 4096) {
+            s_wmoNames.clear();
+        }
         const CM2Scene* scene = World::s_m2Scene;
 
         if (!Settled() || !scene) {
@@ -2358,19 +2614,22 @@ namespace SXC::Lights {
             }
         }
 
+        VisitWmos(camera, range);
         s_emitterStamp = scene->m_frameStamp ? scene->m_frameStamp : 1;
 
         s_stats.in_range = static_cast<uint32_t>(s_found.size());
         SXC::Profiler::Enter(SXC::Profiler::kLightsMerge);
         Merge(set.merge_distance);
 
-        // The nearest kMaxPool, kept in the scan's order (stable between frames: the grid doesn't reshuffle).
+        // The nearest kMaxPool, kept in the scan's order (stable between frames: the grid doesn't reshuffle). A WMO's own
+        // lights (large, they carry a room) go before the models' lamps: past the pool the farthest lamps go first
+        // (Seyri 2026-11-27, the casino raid's ~1,500 lights in range).
         static std::vector<std::pair<float, uint32_t>> order;
         order.clear();
 
         for (uint32_t k = 0; k < s_found.size(); k++) {
             if (!s_found[k].merged) {
-                order.emplace_back(s_found[k].distance, k);
+                order.emplace_back(s_found[k].distance + (s_found[k].wmo ? 0.0f : 1.0e6f), k);
             }
         }
 
@@ -2405,7 +2664,9 @@ namespace SXC::Lights {
             l.color[0] = f.color.x * scale;
             l.color[1] = f.color.y * scale;
             l.color[2] = f.color.z * scale;
-            l.falloff = f.falloff;
+            // Retail's attenuation (a WMO's MNLD lights) as a negative falloff: -(1 + start / radius); Lights.glsl.
+            const float lightRadius = std::fmax(f.radius > 0.0f ? f.radius : radius, 0.5f);
+            l.falloff = f.attenStart >= 0.0f ? -(1.0f + std::fmin(f.attenStart / lightRadius, 0.999f)) : f.falloff;
             l.spotDir[0] = f.spotDir.x;
             l.spotDir[1] = f.spotDir.y;
             l.spotDir[2] = f.spotDir.z;

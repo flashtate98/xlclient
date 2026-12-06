@@ -24,6 +24,8 @@
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/Timings.hpp"  // SXC: the frame profiler's GPU times
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/Water.hpp"  // SXC: our water
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/Medium.hpp"  // SXC: the underwater medium
+#include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/SceneDepth.hpp"  // SXC: the models' depth-based opacity
+#include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/WmoWindows.hpp"  // SXC: the liquid windows
 #include "SXC/Water/Medium.h"  // SXC: the underwater medium
 #include "Engine/Source/Gx/CGxPool.h"
 #include "Engine/Source/Gx/Gx.h"
@@ -37,6 +39,7 @@
 #include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler
 #include "SXC/Water/Water.h"  // SXC: our water
 #include "SXC/View/View.h"  // SXC: a second view (the water's mirror)
+#include "SXC/Wmo/Wmo.h"  // SXC: the liquid windows' pass
 #include "Engine/Source/Gx/CGxDeviceVulkan/Vulkan/View.hpp"
 
 namespace context   = gxvk::vk::context;
@@ -274,6 +277,7 @@ void CGxDeviceVulkan::ICreateDrawPath() {
         SXC::Water::SetDevice(gxvk::vk::lights::Ready(), &CGxDeviceVulkan::SxcWaterCapture,  // SXC: our water reads the lights' set
                               &gxvk::vk::water::Status);
         SXC::Water::SetMediumRenderer(&CGxDeviceVulkan::SxcMediumRender, &gxvk::vk::medium::Status);  // SXC: the underwater medium
+        SXC::Wmo::SetWindowPass([]() { return gxvk::vk::wmowindows::Pending(gxvk::vk::frame::Serial()); }, &CGxDeviceVulkan::SxcWmoWindows);  // SXC: the liquid windows, after the water's scene copy
         // SXC: a second view of the world (the water's mirror): the scene's draws copied through its projection.
         static const SXC::View::Device s_view = {
             [](const float mirror[16], const float plane[4], const float sky[16], const float proj[16], uint32_t divisor, bool grass, float grassReach) {
@@ -713,17 +717,42 @@ bool CGxDeviceVulkan::SxcMediumRender(const SXC::Water::MediumFrame& in) {
     std::memcpy(f.viewProj, &viewProj, sizeof f.viewProj);
     std::memcpy(f.loss, in.loss, sizeof f.loss);
     std::memcpy(f.glow, in.glow, sizeof f.glow);
+    static_assert(sizeof f.glowByDepth == sizeof in.glowByDepth, "the glow by depth's samples");   // SXC: the glow by depth
+    std::memcpy(f.glowByDepth, in.glowByDepth, sizeof f.glowByDepth);
+    std::memcpy(f.glowDepth, in.glowDepth, sizeof f.glowDepth);
+    f.farClip = in.farClip;
     f.desaturate = in.desaturate;
-    f.fade = in.fade;
+    f.fadeStart = in.fadeStart;
+    f.fadeEnd = in.fadeEnd;
+    f.fadeCurve = in.fadeCurve;
     f.debug = in.debug;
     std::memcpy(f.origin, in.origin, sizeof f.origin);
     f.halo = in.halo;
     f.haloRange = in.haloRange;
     f.haloGlow = in.haloGlow;
+    f.haloFade = in.haloFade;
     std::memcpy(f.line, in.line, sizeof f.line);
     std::memcpy(f.lens, in.lens, sizeof f.lens);
     f.still = in.still;
     return gxvk::vk::medium::Record(f);
+}
+
+// SXC: the liquid windows (WMO shaders 10, 14; Vulkan/WmoWindows): the frame's recorded windows drawn into the scene's
+// pass, after the water's scene copy (SXC::Wmo::DrawWindows asks for one first).
+bool CGxDeviceVulkan::SxcWmoWindows() {
+    CGxDeviceVulkan* device = static_cast<CGxDeviceVulkan*>(g_theGxDevicePtr);
+
+    if (!device || !device->m_context || !device->m_drawPath) {
+        return false;
+    }
+
+    VkCommandBuffer cmd = gxvk::vk::frame::Pass();
+
+    if (!cmd) {
+        return false;
+    }
+
+    return gxvk::vk::wmowindows::Flush(cmd, gxvk::vk::frame::Serial(), gxvk::vk::frame::Slot());
 }
 
 // SXC: our water (SXC/Water): the scene behind it, copied at the frame's first water draw (Vulkan/Water),
@@ -764,6 +793,8 @@ bool CGxDeviceVulkan::SxcWaterCapture(const SXC::Water::Waves& waves, bool* firs
     in.waves.mirror = waves.mirror;
     in.waves.mirrorZ = waves.mirrorZ;
     in.waves.mirrorFade = waves.mirrorFade;
+    std::memcpy(in.waves.portalInfo, waves.portalInfo, sizeof in.waves.portalInfo);   // SXC: the liquid windows' hull
+    std::memcpy(in.waves.hullBox, waves.hullBox, sizeof in.waves.hullBox);
     in.looks.index = waves.lookIndex;
     in.looks.palette = waves.lookPalette;
     in.looks.count = waves.lookCount;
@@ -789,8 +820,11 @@ bool CGxDeviceVulkan::SxcWaterCapture(const SXC::Water::Waves& waves, bool* firs
     std::memcpy(in.shore.sunColour, waves.sunColour, sizeof in.shore.sunColour);
     std::memcpy(in.shore.underGlow, waves.underGlow, sizeof in.shore.underGlow);
     in.shore.causticDebug = waves.causticDebug;
+    std::memcpy(in.shore.lightInfo, waves.lightInfo, sizeof in.shore.lightInfo);   // SXC: the light per surface
+    std::memcpy(in.shore.lightTable, waves.lightTable, sizeof in.shore.lightTable);
     in.query.ask = waves.queryAsk;
     in.prepareOnly = waves.prepareOnly;
+    in.fresh = waves.fresh;
     std::memcpy(in.query.camera, waves.queryCamera, sizeof in.query.camera);
     std::memcpy(in.query.look, waves.queryLook, sizeof in.query.look);
     in.query.sink = waves.querySink;
@@ -861,8 +895,10 @@ void CGxDeviceVulkan::IDestroyVulkan() {
     gxvk::vk::grass::Shutdown();
     gxvk::vk::water::Shutdown();  // SXC:
     gxvk::vk::medium::Shutdown();  // SXC:
+    gxvk::vk::scenedepth::Shutdown();  // SXC: the models' depth-based opacity
     gxvk::vk::ripples::Shutdown();  // SXC:
     gxvk::vk::view::Shutdown();  // SXC:
+    gxvk::vk::wmowindows::Shutdown();  // SXC: the liquid windows' glass targets
     frame::Destroy();
     pipelines::Shutdown();
     present::Shutdown();

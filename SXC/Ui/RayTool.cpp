@@ -3,19 +3,25 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #include "SXC/Api/sxc_world.h"
 #include "SXC/ThirdParty/imgui/imgui.h"
 #include "SXC/World/World.h"
 #include "SXC/Wmo/Wmo.h"
+#include "SXC/Ui/OcclusionView.h"
 #include "WoW/Source/WorldClient/Map.h"
 #include "WoW/Source/WorldClient/MapObj.h"
 #include "WoW/Source/WorldClient/MapObjDef.h"
 #include "WoW/Source/WorldClient/MapObjGroup.h"
 #include "WoW/Source/WorldClient/Types.h"
 #include "WoW/Source/WorldClient/World.h"
+#include "Engine/Source/Gx/CGxTex.h"
+#include "Engine/Source/Services/Texture.h"
+#include <algorithm>
 
 namespace SXC::WorldApi {
     const sxc_world_api* Api();
@@ -200,7 +206,7 @@ namespace {
                 const uint32_t faces = static_cast<uint32_t>(group->m_polyListSize);
 
                 for (uint32_t f = 0; f < faces && 3 * f + 2 < static_cast<uint32_t>(group->m_indicesCount); f++) {
-                    if (group->m_polyList[f].m_materialId == 0xFF) continue;
+                    if (group->m_polyList[f].m_materialId == SMOPoly::kNoMaterial) continue;
 
                     const uint16_t* i = &group->m_indices[3 * f];
                     const uint32_t n = static_cast<uint32_t>(group->m_vertexListCount);
@@ -229,9 +235,27 @@ namespace {
         Line(out, "group %u %s, flags 0x%08x (%s)", groupNum, group->m_groupName ? group->m_groupName : "",
             static_cast<uint32_t>(group->m_flags), (group->m_flags & 0x2000) ? "interior" : (group->m_flags & 0x8) ? "exterior" : "neither");
 
+        // The ambient its interior lights with: the WMO's (MOHD), or the group's own (MDAL) where it has one.
+        const CImVector& rootAmbient = mapObj->m_argbColor;
+
+        if (group->m_sxcHasAmbient) {
+            const CImVector& own = group->m_sxcAmbient;
+            Line(out, "ambient: the group's own %u,%u,%u (MDAL; the WMO's %u,%u,%u)%s", own.r, own.g, own.b, rootAmbient.r, rootAmbient.g,
+                rootAmbient.b, SXC::Wmo::GroupAmbient() == 0 ? " - off, the WMO's used" :
+                SXC::Wmo::GroupAmbient() == 2 ? " - for doodads and units only, the walls use the WMO's" : "");
+        } else {
+            Line(out, "ambient: the WMO's %u,%u,%u (MOHD)", rootAmbient.r, rootAmbient.g, rootAmbient.b);
+        }
+
         const SMOPoly& poly = group->m_polyList[face];
-        Line(out, "triangle %u (%s), MOPY flags 0x%02x, material %u", face,
-            drawn ? "the nearest drawn one" : g_drawnFaces ? "collision; no drawn one on the ray" : "collision", poly.m_flags, poly.m_materialId);
+        Line(out, "triangle %u (%s), face flags 0x%04x, material %u of %d", face,
+            drawn ? "the nearest drawn one" : g_drawnFaces ? "collision; no drawn one on the ray" : "collision",
+            poly.m_flags | (poly.m_flagsHigh << 8), poly.m_materialId, mapObj->m_materialsCount);
+
+        // A retail query face (flag 0x100): its own ground type (MOQG), what footsteps play over it.
+        if ((poly.m_flagsHigh & 0x1) && group->m_sxcQueryTypes && face >= group->m_sxcQueryStart && face - group->m_sxcQueryStart < group->m_sxcQueryCount) {
+            Line(out, "query face: ground type %u (TerrainType)", group->m_sxcQueryTypes[face - group->m_sxcQueryStart]);
+        }
 
         const uint32_t index = static_cast<uint32_t>(face) * 3;
 
@@ -241,8 +265,32 @@ namespace {
             if (index >= batch.m_indexStart && index < batch.m_indexStart + batch.m_indexCount) {
                 const char* kind = i < group->m_transparencyBatchesCount ? "transition"
                     : i < group->m_transparencyBatchesCount + group->m_intBatchCount ? "interior" : "exterior";
-                Line(out, "batch %d (%s), vertices %u-%u", i, kind, batch.m_vertexStart, batch.m_vertexEnd);
+                Line(out, "batch %d (%s), vertices %u-%u, material %u", i, kind, batch.m_vertexStart, batch.m_vertexEnd, batch.m_material);
                 break;
+            }
+        }
+
+        // Retail's shadow batches (MOBS): which one casts this triangle into the sun's shadow, if any.
+        if (group->m_sxcShadowBatchCount) {
+            int32_t casting = -1;
+
+            for (uint32_t i = 0; i < group->m_sxcShadowBatchCount; i++) {
+                const CMapObjGroup::SxcShadowBatch& shadow = group->m_sxcShadowBatches[i];
+
+                if (index >= shadow.indexStart && index < shadow.indexStart + shadow.indexCount) {
+                    casting = static_cast<int32_t>(i);
+                    break;
+                }
+            }
+
+            const SMOMaterial* material = poly.m_materialId < mapObj->m_materialsCount ? &mapObj->m_materialList[poly.m_materialId] : nullptr;
+
+            if (casting >= 0) {
+                Line(out, "shadow batch %d of %u (MOBS), material %u", casting, group->m_sxcShadowBatchCount, group->m_sxcShadowBatches[casting].material);
+            } else if (material && material->m_blendMode == 2 && !(material->m_flags & 0x100)) {
+                Line(out, "in no shadow batch of %u (MOBS); blended: casts through the alpha key's test", group->m_sxcShadowBatchCount);
+            } else {
+                Line(out, "in no shadow batch of %u (MOBS): casts no sun shadow", group->m_sxcShadowBatchCount);
             }
         }
 
@@ -296,6 +344,52 @@ namespace {
 
             const C2Vector uv = v < group->m_textureVertexListCount ? group->m_textureVertexList[v] : C2Vector(0.0f, 0.0f);
             Line(out, "corner %u (vertex %u): MOCV %s, blend alpha %s, uv %.2f,%.2f%s", k, v, colour, blend, uv.x, uv.y, uv2);
+        }
+
+        // Retail's lower details (CMapObj::SxcLodGroup): the level the group draws at from the camera, and that lower
+        // detail's batches, their materials and the textures bound (the GPU texture's size and kind). Everything above
+        // is the full group's: collision stays its own.
+        if (def && mapObj->m_header && (mapObj->m_header->m_flags & 0x10) && groupNum < static_cast<uint32_t>(mapObj->m_groupInfoCount)) {
+            const C3Vector cam = start * def->m_invMat;
+            // The box the level is chosen by (World.cpp's SxcLodDistance): the group's, or the whole WMO's.
+            const CAaBox& box = SXC::Wmo::LodPerGroup() ? mapObj->m_groupInfo[groupNum].m_boundingBox : mapObj->m_bbox;
+            const float dx = std::max({ box.b.x - cam.x, 0.0f, cam.x - box.t.x });
+            const float dy = std::max({ box.b.y - cam.y, 0.0f, cam.y - box.t.y });
+            const float dz = std::max({ box.b.z - cam.z, 0.0f, cam.z - box.t.z });
+            const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const uint32_t numLod = mapObj->m_header->m_numLod;
+            const uint32_t level = SXC::Wmo::LodLevel(distance, numLod);
+            CMapObjGroup* lod = mapObj->SxcLodGroup(static_cast<int32_t>(groupNum), distance);
+            Line(out, "lower detail: level %u (numLod %u) at %.0f yd%s", level, numLod, distance,
+                 level && lod == group ? ": not loaded or missing, the full group draws" : "");
+
+            for (int32_t i = 0; lod && lod != group && i < lod->m_batchListCount; i++) {
+                const SMOBatch& batch = lod->m_batchList[i];
+                Line(out, "  lod batch %d: indices %u+%u, vertices %u-%u, material %u", i, batch.m_indexStart, batch.m_indexCount,
+                     batch.m_vertexStart, batch.m_vertexEnd, batch.m_material);
+
+                if (batch.m_material >= mapObj->m_materialsCount) {
+                    continue;
+                }
+
+                SMOMaterial& material = mapObj->m_materialList[batch.m_material];
+                const MapObjCata::ShaderNote note = MapObjCata::Note(material);
+                Line(out, "    shader %u (drawn %u), blend %u, flags 0x%x", note.known ? note.retail : material.m_shader,
+                     MapObjCata::OurShaderId(material, material.m_shader), material.m_blendMode, material.m_flags);
+
+                for (uint32_t k = 0; k < 2; k++) {
+                    CTexture* texture = material.Textures()[k];
+                    CGxTex* gx = texture ? TextureGetGxTex(texture, 0, nullptr) : nullptr;
+                    Line(out, "    texture %u: %s; GPU %ux%u, target %d, format %d", k + 1, texture ? texture->m_filename : "-",
+                         gx ? gx->m_width : 0, gx ? gx->m_height : 0, gx ? static_cast<int>(gx->m_target) : -1,
+                         gx ? static_cast<int>(gx->m_format) : -1);
+                }
+            }
+
+            if (lod && lod != group) {
+                Line(out, "  lod group: %d vertices, %d indices, %s", lod->m_vertexListCount, lod->m_indicesCount,
+                     lod->m_colorVertexList ? "vertex colours" : "no vertex colours");
+            }
         }
 
         return out;
@@ -401,6 +495,289 @@ namespace {
         }
     }
 
+    // WMO faces by their flags (all 16 bits: MOPY's 8 and retail MPY2's high byte), drawn hot pink over the world and
+    // through walls: to find what retail's unknown face flags (0x100 on invisible collision faces in the goblin WMOs,
+    // kb: modern-wmos) mark. Loaded groups of the placed WMOs within the radius, each group's matching faces cached.
+    bool g_flagFaces = false;
+    uint32_t g_flagMask = 0x100;
+    float g_flagRadius = 150.0f;
+    constexpr uint32_t kMaxFlagFaces = 30000;   // per frame: ImGui's lists, not the GPU's
+
+    struct FlagCache {
+        const SMOPoly* polys = nullptr;
+        int32_t count = 0;
+        uint32_t mask = 0;
+        std::vector<uint32_t> faces;
+    };
+
+    std::unordered_map<const CMapObjGroup*, FlagCache> g_flagCache;
+
+    const std::vector<uint32_t>& FlaggedFaces(const CMapObjGroup* group) {
+        FlagCache& c = g_flagCache[group];
+
+        if (c.polys != group->m_polyList || c.count != group->m_polyListSize || c.mask != g_flagMask) {
+            c.polys = group->m_polyList;
+            c.count = group->m_polyListSize;
+            c.mask = g_flagMask;
+            c.faces.clear();
+
+            for (int32_t f = 0; f < group->m_polyListSize && 3 * f + 2 < group->m_indicesCount; f++) {
+                const SMOPoly& poly = group->m_polyList[f];
+
+                if ((poly.m_flags | (poly.m_flagsHigh << 8)) & g_flagMask) {
+                    c.faces.push_back(static_cast<uint32_t>(f));
+                }
+            }
+        }
+
+        return c.faces;
+    }
+
+    // Returns the faces drawn; `found` the matching faces within the radius (more than drawn past the cap).
+    uint32_t FlagFaces(ImDrawList* draw, const float centre[3], uint32_t& found) {
+        const ImVec2 size = ImGui::GetIO().DisplaySize;
+        const float r2 = g_flagRadius * g_flagRadius;
+        uint32_t drawn = 0;
+        found = 0;
+
+        if (g_flagCache.size() > 4096) {
+            g_flagCache.clear();
+        }
+
+        for (CMapObjDef* def = CMap::mapObjDefHash.m_fulllist.Head(); def; def = CMap::mapObjDefHash.m_fulllist.Next(def)) {
+            CMapObj* obj = def->m_owner;
+            const CAaBox& box = def->m_bbox;
+            const float dx = std::max({ box.b.x - centre[0], 0.0f, centre[0] - box.t.x });
+            const float dy = std::max({ box.b.y - centre[1], 0.0f, centre[1] - box.t.y });
+            const float dz = std::max({ box.b.z - centre[2], 0.0f, centre[2] - box.t.z });
+
+            if (!obj || !obj->m_isGroupLoaded || dx * dx + dy * dy + dz * dz > r2) {
+                continue;
+            }
+
+            for (int32_t g = 0; g < static_cast<int32_t>(obj->m_mapObjGroupCount); g++) {
+                const CMapObjGroup* group = obj->m_mapObjGroupArray[g];
+
+                if (!group || !(group->m_unkLoadedFlag & 1) || !group->m_polyList || !group->m_indices || !group->m_vertexList) {
+                    continue;
+                }
+
+                for (uint32_t f : FlaggedFaces(group)) {
+                    const uint16_t* i = &group->m_indices[3 * f];
+                    const int32_t n = group->m_vertexListCount;
+
+                    if (i[0] >= n || i[1] >= n || i[2] >= n) {
+                        continue;
+                    }
+
+                    const C3Vector a = group->m_vertexList[i[0]] * def->m_mat;
+                    const C3Vector b = group->m_vertexList[i[1]] * def->m_mat;
+                    const C3Vector c = group->m_vertexList[i[2]] * def->m_mat;
+                    const float mx = (a.x + b.x + c.x) / 3.0f - centre[0], my = (a.y + b.y + c.y) / 3.0f - centre[1], mz = (a.z + b.z + c.z) / 3.0f - centre[2];
+
+                    if (mx * mx + my * my + mz * mz > r2) {
+                        continue;
+                    }
+
+                    found++;
+                    float ax, ay, bx, by, cx, cy;
+
+                    if (drawn >= kMaxFlagFaces || !SXC::WorldApi::ToWindow(a.x, a.y, a.z, ax, ay) ||
+                        !SXC::WorldApi::ToWindow(b.x, b.y, b.z, bx, by) || !SXC::WorldApi::ToWindow(c.x, c.y, c.z, cx, cy)) {
+                        continue;
+                    }
+
+                    const ImVec2 pa(ax * size.x, ay * size.y), pb(bx * size.x, by * size.y), pc(cx * size.x, cy * size.y);
+                    draw->AddTriangleFilled(pa, pb, pc, IM_COL32(255, 20, 147, 60));
+                    draw->AddTriangle(pa, pb, pc, IM_COL32(255, 20, 147, 200), 1.0f);
+                    drawn++;
+                }
+            }
+        }
+
+        return drawn;
+    }
+
+    // A group's name only when that group is loaded: CMapObj::GetGroupName reads the group unchecked, and while a
+    // teleport loads the overlay still draws, with the old WMO's groups gone (crash in Crestfall, 2026-11-27).
+    const char* LoadedGroupName(const CMapObj* obj, uint32_t index) {
+        if (!obj || !obj->m_isGroupLoaded || index >= static_cast<uint32_t>(std::min(obj->m_groupInfoCount, 512))) {
+            return nullptr;
+        }
+
+        const CMapObjGroup* group = obj->m_mapObjGroupArray[index];
+        return group && (group->m_unkLoadedFlag & 1) ? group->m_groupName : nullptr;
+    }
+
+    // Whether a placement is still in the map's list (the viewer's placement outlives its unloading by a frame or more).
+    bool StillPlaced(const CMapObjDef* wanted) {
+        for (CMapObjDef* def = CMap::mapObjDefHash.m_fulllist.Head(); def; def = CMap::mapObjDefHash.m_fulllist.Next(def)) {
+            if (def == wanted) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // WMO portals (MOPT/MOPR) as surfaces over the world: each portal once, from the side the camera is on, coloured by
+    // the group it leads into - pink an exterior group, yellow an interior one - with the target group's number and name
+    // when near. Loaded groups of the placed WMOs within the radius. 3.3.5's walk looks through a portal only from the
+    // side its ref faces (CMapObj::RenderThruPortals), as drawn here.
+    bool g_portals = false;
+    bool g_portalLabels = true;
+    float g_portalRadius = 200.0f;
+
+    uint32_t PortalsDraw(ImDrawList* draw, const float centre[3]) {
+        const ImVec2 size = ImGui::GetIO().DisplaySize;
+        const float r2 = g_portalRadius * g_portalRadius;
+        const C3Vector cam = CWorldScene::s_activeWorldView;
+        uint32_t drawn = 0;
+
+        for (CMapObjDef* def = CMap::mapObjDefHash.m_fulllist.Head(); def; def = CMap::mapObjDefHash.m_fulllist.Next(def)) {
+            CMapObj* obj = def->m_owner;
+            const CAaBox& box = def->m_bbox;
+            const float dx = std::max({ box.b.x - centre[0], 0.0f, centre[0] - box.t.x });
+            const float dy = std::max({ box.b.y - centre[1], 0.0f, centre[1] - box.t.y });
+            const float dz = std::max({ box.b.z - centre[2], 0.0f, centre[2] - box.t.z });
+
+            if (!obj || !obj->m_isGroupLoaded || !obj->m_portalList || !obj->m_portalRefList || !obj->m_portalVertexList ||
+                dx * dx + dy * dy + dz * dz > r2) {
+                continue;
+            }
+
+            const C3Vector camLocal = cam * def->m_invMat;
+
+            for (int32_t g = 0; g < std::min(obj->m_groupInfoCount, 512); g++) {
+                const CMapObjGroup* group = obj->m_mapObjGroupArray[g];
+
+                if (!group || !(group->m_unkLoadedFlag & 1) || !group->m_portalCount) {
+                    continue;
+                }
+
+                for (uint32_t r = 0; r < static_cast<uint32_t>(group->m_portalCount); r++) {
+                    const uint32_t refIndex = static_cast<uint32_t>(group->m_portalStart) + r;
+
+                    if (refIndex >= static_cast<uint32_t>(obj->m_portalRefCount)) {
+                        break;
+                    }
+
+                    const SMOPortalRef& ref = obj->m_portalRefList[refIndex];
+
+                    if (ref.m_portalIndex >= obj->m_portalsCount || ref.m_groupIndex == 0xFFFF || ref.m_groupIndex >= obj->m_groupInfoCount) {
+                        continue;
+                    }
+
+                    const SMOPortal& portal = obj->m_portalList[ref.m_portalIndex];
+                    float side = portal.m_plane.n.x * camLocal.x + portal.m_plane.n.y * camLocal.y + portal.m_plane.n.z * camLocal.z + portal.m_plane.d;
+
+                    if (ref.m_side < 0) {
+                        side = -side;
+                    }
+
+                    if (side < 0.0f || portal.m_count < 3) {
+                        continue;
+                    }
+
+                    ImVec2 points[16];
+                    C3Vector mid(0.0f, 0.0f, 0.0f);
+                    const uint32_t n = std::min<uint32_t>(portal.m_count, 16);
+                    bool onScreen = true;
+
+                    for (uint32_t k = 0; k < n && onScreen; k++) {
+                        const C3Vector p = obj->m_portalVertexList[portal.m_startVertex + k] * def->m_mat;
+                        float x, y;
+                        onScreen = SXC::WorldApi::ToWindow(p.x, p.y, p.z, x, y);
+                        points[k] = ImVec2(x * size.x, y * size.y);
+                        mid = C3Vector(mid.x + p.x / n, mid.y + p.y / n, mid.z + p.z / n);
+                    }
+
+                    const float mx = mid.x - centre[0], my = mid.y - centre[1], mz = mid.z - centre[2];
+
+                    if (!onScreen || mx * mx + my * my + mz * mz > r2) {
+                        continue;
+                    }
+
+                    const bool exterior = (obj->GetGroupFlags(ref.m_groupIndex) & 0x8) != 0;
+                    const ImU32 colour = exterior ? IM_COL32(255, 60, 200, 255) : IM_COL32(255, 220, 40, 255);
+                    draw->AddConvexPolyFilled(points, static_cast<int>(n), (colour & 0x00FFFFFF) | 0x40000000);
+                    draw->AddPolyline(points, static_cast<int>(n), colour, ImDrawFlags_Closed, 2.0f);
+                    drawn++;
+
+                    float lx, ly;
+
+                    if (g_portalLabels && mx * mx + my * my + mz * mz < 80.0f * 80.0f && SXC::WorldApi::ToWindow(mid.x, mid.y, mid.z, lx, ly)) {
+                        const char* name = LoadedGroupName(obj, ref.m_groupIndex);
+                        char label[160];
+                        std::snprintf(label, sizeof label, "portal %u: %d -> %u %s", ref.m_portalIndex, g, ref.m_groupIndex, name ? name : "");
+                        const ImVec2 at(lx * size.x, ly * size.y);
+                        draw->AddText(ImVec2(at.x + 1.0f, at.y + 1.0f), IM_COL32(0, 0, 0, 220), label);
+                        draw->AddText(at, colour, label);
+                    }
+                }
+            }
+        }
+
+        return drawn;
+    }
+
+    // 3.3.5's occlusion, last frame (SXC/Ui/OcclusionView): the edges that fed the clip buffer and what it culled. Red: a
+    // terrain chunk's far edge that hid what's behind it; dim yellow: one that hid nothing more; green: a chunk with holes
+    // (opens its columns); cyan: occluder lines (antiportals' top edges, the world occluders), bright where they hid.
+    // Orange circles: what the buffer culled (models, groups, chunks, liquids).
+    float g_occlusionRadius = 400.0f;
+    bool g_occlusionCulled = true;
+
+    void OcclusionDraw(ImDrawList* draw, const float centre[3], uint32_t counts[4]) {
+        const ImVec2 size = ImGui::GetIO().DisplaySize;
+        const float r2 = g_occlusionRadius * g_occlusionRadius;
+        auto near = [&](const C3Vector& p) {
+            const float dx = p.x - centre[0], dy = p.y - centre[1], dz = p.z - centre[2];
+            return dx * dx + dy * dy + dz * dz <= r2;
+        };
+
+        for (const SXC::OcclusionView::Segment& s : SXC::OcclusionView::Segments()) {
+            if (!near(s.a) && !near(s.b)) {
+                continue;
+            }
+
+            float ax, ay, bx, by;
+
+            if (!SXC::WorldApi::ToWindow(s.a.x, s.a.y, s.a.z, ax, ay) || !SXC::WorldApi::ToWindow(s.b.x, s.b.y, s.b.z, bx, by)) {
+                continue;
+            }
+
+            ImU32 colour;
+            float width = 1.0f;
+
+            if (s.kind == SXC::OcclusionView::kTerrainHoles) {
+                colour = IM_COL32(60, 230, 90, 200);
+                counts[1]++;
+            } else if (s.kind == SXC::OcclusionView::kOccluder) {
+                colour = s.raised ? IM_COL32(40, 230, 255, 255) : IM_COL32(40, 230, 255, 110);
+                width = s.raised ? 3.0f : 1.5f;
+                counts[2]++;
+            } else {
+                colour = s.raised ? IM_COL32(255, 40, 40, 255) : IM_COL32(255, 220, 60, 90);
+                width = s.raised ? 3.0f : 1.0f;
+                counts[0] += s.raised ? 1 : 0;
+            }
+
+            draw->AddLine(ImVec2(ax * size.x, ay * size.y), ImVec2(bx * size.x, by * size.y), colour, width);
+        }
+
+        for (const SXC::OcclusionView::Culled& c : SXC::OcclusionView::CulledThings()) {
+            counts[3]++;
+            float x, y;
+
+            if (!g_occlusionCulled || !near(c.centre) || !SXC::WorldApi::ToWindow(c.centre.x, c.centre.y, c.centre.z, x, y)) {
+                continue;
+            }
+
+            draw->AddCircle(ImVec2(x * size.x, y * size.y), c.box ? 7.0f : 4.0f, IM_COL32(255, 150, 30, 230), 0, 2.0f);
+        }
+    }
+
     // A circle on the ground around the character, drawn segment by segment where both ends show.
     void Ring(ImDrawList* draw, const float centre[3], float radius) {
         const ImVec2 size = ImGui::GetIO().DisplaySize;
@@ -432,7 +809,10 @@ namespace SXC::RayTool {
         ImGuiIO& io = ImGui::GetIO();
         float player[3] = {};
         const bool hasPlayer = Player(player);
-        const bool overUi = ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow) || ImGui::IsAnyItemActive();
+        // WantCaptureMouse also holds while a popup is open (a combo's list): the readout must not follow the mouse
+        // over the world behind an open list - its lines move the list, and the two chased each other every frame.
+        const bool overUi = io.WantCaptureMouse || ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow) || ImGui::IsAnyItemActive() ||
+                            ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
         const ImVec2 mouse = io.MousePos;
         const bool mouseInWindow = mouse.x >= 0.0f && mouse.y >= 0.0f && io.DisplaySize.x > 0.0f && io.DisplaySize.y > 0.0f;
 
@@ -450,6 +830,19 @@ namespace SXC::RayTool {
         ImGui::Checkbox("WMOs: drawn triangles", &g_drawnFaces);
         ImGui::SetItemTooltip("On a WMO, read the nearest drawn triangle along the ray instead of the collision face the ray "
             "stops at (often an invisible collision hull, material 255). Off: the collision face, as before.");
+        ImGui::SameLine();
+
+        static uint32_t s_relit = 0xFFFFFFFF;
+        if (ImGui::Button("Relight WMO doodads")) {
+            s_relit = CMapObj::SxcRelightDoodads();
+        }
+
+        ImGui::SetItemTooltip("Light every placed WMO's interior doodads again with the current settings (doodad light, group "
+            "ambient, ambient volumes) - the doodads' light is otherwise worked out only as a WMO loads.");
+        if (s_relit != 0xFFFFFFFF) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%u relit", s_relit);
+        }
 
         if (g_armed && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
             g_armed = false;
@@ -488,6 +881,153 @@ namespace SXC::RayTool {
         ImGui::SetNextItemWidth(200.0f);
         ImGui::SliderFloat("radius (yd)", &g_ring, 0.0f, 500.0f, g_ring > 0.0f ? "%.0f" : "off");
         ImGui::SetItemTooltip("A circle on the ground around the character, to see where a reach ends. Ctrl+click to type a value.");
+
+        ImGui::SeparatorText("WMO faces by flag");
+        ImGui::Checkbox("show (hot pink)", &g_flagFaces);
+        ImGui::SetItemTooltip("Every WMO triangle within the radius whose face flags meet the mask, drawn over the world and "
+            "through walls. 0x100: retail's unknown flag on invisible collision faces (goblin WMOs). MOPY's own: 0x01 "
+            "transition, 0x02 no camera collision, 0x04 detail, 0x08 collision, 0x10 hint, 0x20 render, 0x40 cull objects.");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(70.0f);
+        ImGui::InputScalar("mask", ImGuiDataType_U32, &g_flagMask, nullptr, nullptr, "%04X", ImGuiInputTextFlags_CharsHexadecimal);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(120.0f);
+        ImGui::SliderFloat("within (yd)", &g_flagRadius, 10.0f, 1000.0f, "%.0f");
+        uint32_t flagFound = 0, flagDrawn = 0;
+        ImDrawList* world = ImGui::GetBackgroundDrawList(ImGui::GetMainViewport());
+
+        if (g_flagFaces && hasPlayer) {
+            flagDrawn = FlagFaces(world, player, flagFound);
+            ImGui::TextDisabled("%u faces within %.0f yd, %u on screen%s", flagFound, g_flagRadius, flagDrawn,
+                                flagDrawn >= kMaxFlagFaces ? " (capped)" : "");
+        }
+
+        ImGui::SeparatorText("Occlusion (3.3.5's terrain culling)");
+        bool recording = SXC::OcclusionView::Recording();
+
+        if (ImGui::Checkbox("show what culls", &recording)) {
+            SXC::OcclusionView::SetRecording(recording);
+        }
+
+        ImGui::SetItemTooltip("3.3.5 hides what lies behind and below a screen-space horizon raised by the terrain chunks' far "
+            "edges and the occluder lines. Red: a terrain edge that hid something; dim yellow: one that hid nothing more; green: "
+            "a chunk with holes (opens its span); cyan: occluder lines (antiportals, the world occluders). Orange circles: "
+            "what got culled.");
+        ImGui::SameLine();
+        bool culling = (CWorld::enables & Enable_Culling) != 0;
+
+        if (ImGui::Checkbox("terrain culling on", &culling)) {
+            CWorld::enables = culling ? (CWorld::enables | Enable_Culling) : (CWorld::enables & ~Enable_Culling);
+        }
+
+        ImGui::SetItemTooltip("The console's showCull: off draws everything the frustum and portals leave.");
+
+        // Where 3.3.5 thinks the camera is (CWorldScene::LocateViewer3: the first WMO face straight below it). Inside an
+        // interior group, the outside is only drawn through that group's portals.
+        if (CMapObjDef* viewer = CWorldScene::s_viewerMapObjDef; viewer && CWorldScene::s_viewerMapObjGroups.m_count && StillPlaced(viewer) && viewer->m_owner) {
+            CMapObj* mapObj = viewer->m_owner;
+            const uint32_t groupNum = CWorldScene::s_viewerMapObjGroups.m_data[0];
+            const char* groupName = LoadedGroupName(mapObj, groupNum);
+            const char* file = std::strrchr(mapObj->m_wmoName, '\\');
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "camera counts as inside %s, group %u%s%s%s", file ? file + 1 : mapObj->m_wmoName,
+                               groupNum, groupName ? " (" : "", groupName ? groupName : "", groupName ? ")" : "");
+            ImGui::SetItemTooltip("3.3.5 places the camera in the WMO group whose face lies first straight below it. In an interior "
+                "group the outside is drawn only through that group's portals.");
+
+            // The WMO's doodad sets: show one beside set 0, to look through them.
+            if (mapObj->m_isGroupLoaded && mapObj->m_doodadSetList && mapObj->m_doodadSetCount > 1) {
+                const auto setName = [&](uint32_t i) {
+                    char text[64];
+                    const SMODoodadSet& set = mapObj->m_doodadSetList[i];
+                    std::snprintf(text, sizeof(text), "%u %.20s (%u)", i, set.m_name, set.m_count);
+                    return std::string(text);
+                };
+
+                const uint32_t current = static_cast<uint32_t>(viewer->m_doodadSet) < mapObj->m_doodadSetCount ? static_cast<uint32_t>(viewer->m_doodadSet) : 0;
+                ImGui::SetNextItemWidth(260.0f);
+
+                if (ImGui::BeginCombo("doodad set", setName(current).c_str())) {
+                    for (uint32_t i = 0; i < mapObj->m_doodadSetCount; i++) {
+                        if (ImGui::Selectable(setName(i).c_str(), i == current) && i != current) {
+                            CMapObj::SxcShowDoodadSet(viewer, i);
+                        }
+                    }
+
+                    ImGui::EndCombo();
+                }
+
+                ImGui::SetItemTooltip("This WMO's doodad sets. Set 0 (the global doodads) always draws; the chosen set draws beside "
+                    "it. Others are hidden, not freed; a set is made the first time it's chosen. Back to normal when the WMO "
+                    "reloads.");
+            }
+        } else {
+            ImGui::TextDisabled("camera counts as outside");
+        }
+
+        if (recording) {
+            ImGui::Checkbox("mark what got culled", &g_occlusionCulled);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(120.0f);
+            ImGui::SliderFloat("draw within (yd)", &g_occlusionRadius, 20.0f, 2000.0f, "%.0f");
+            uint32_t counts[4] = {};
+
+            if (hasPlayer) {
+                OcclusionDraw(world, player, counts);
+            }
+
+            ImGui::TextDisabled("%u hiding terrain edges, %u hole edges, %u occluder edges near you; %u things culled",
+                                counts[0], counts[1], counts[2], counts[3]);
+
+            // The portal fills: screen areas written with depth after terrain and WMOs, so the sky, units, M2s and
+            // water drawn later can't show there. Magenta: the screen outside the portals the outside is seen through;
+            // blue: portals into rooms seen from outside.
+            const ImGuiViewport* vp = ImGui::GetMainViewport();
+            uint32_t fills[2] = {};
+
+            for (const SXC::OcclusionView::Fill& f : SXC::OcclusionView::Fills()) {
+                const ImVec2 a(vp->Pos.x + f.minX * vp->Size.x, vp->Pos.y + (1.0f - f.maxY) * vp->Size.y);
+                const ImVec2 b(vp->Pos.x + f.maxX * vp->Size.x, vp->Pos.y + (1.0f - f.minY) * vp->Size.y);
+                const ImU32 colour = f.exterior ? IM_COL32(255, 60, 255, 220) : IM_COL32(80, 140, 255, 220);
+                world->AddRectFilled(a, b, (colour & 0x00FFFFFF) | 0x30000000);
+                world->AddRect(a, b, colour, 0.0f, 0, 2.0f);
+                fills[f.exterior ? 1 : 0]++;
+            }
+
+            ImGui::TextDisabled("portal fills: %u outside the portals (magenta), %u into rooms (blue)", fills[1], fills[0]);
+
+            static const char* const kVerdicts[] = { "not tested (linked to nothing visited this frame)", "drawn (terrain's list)",
+                "culled by the view frustum", "culled by an occlusion volume", "culled by the clip buffer",
+                "drawn (a WMO group's portal frustums)", "culled by a WMO group's portal frustums" };
+            const uint32_t verdict = SXC::OcclusionView::PlayerVerdict();
+            ImGui::Text("your character: %s", verdict < 7 ? kVerdicts[verdict] : "?");
+        }
+
+        ImGui::Checkbox("show portals", &g_portals);
+        ImGui::SetItemTooltip("Every WMO portal near you as a surface, seen from the side the camera is on and coloured by the "
+            "group it leads into: pink an exterior group, yellow an interior one. Labels near you: portal index, from group -> "
+            "to group and its name.");
+
+        if (g_portals) {
+            ImGui::SameLine();
+            ImGui::Checkbox("labels", &g_portalLabels);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(120.0f);
+            ImGui::SliderFloat("within (yd)##portals", &g_portalRadius, 20.0f, 1000.0f, "%.0f");
+
+            if (hasPlayer) {
+                ImGui::TextDisabled("%u portal faces drawn", PortalsDraw(world, player));
+            }
+        }
+
+        bool skipFills = SXC::OcclusionView::SkipFills();
+
+        if (ImGui::Checkbox("skip portal fills", &skipFills)) {
+            SXC::OcclusionView::SetSkipFills(skipFills);
+        }
+
+        ImGui::SetItemTooltip("Debug: 3.3.5 writes fog-coloured screen areas with depth after the terrain and WMOs (where the "
+            "outside is hidden behind portals); the sky, units, M2s and water drawn later can't show there. Skipping them shows "
+            "whether they hide something they shouldn't.");
 
         ImGui::SeparatorText("Pinned");
 

@@ -10,6 +10,7 @@
 #include "SXC/Wmo/Wmo.h"
 
 #include <cstring>
+#include <deque>
 #include <unordered_map>
 
 namespace
@@ -24,13 +25,23 @@ namespace
     using gxvk::log::Error;
     using gxvk::vk::ResultName;
 
-    constexpr uint32_t     kVec4s = 2u * 1024u * 1024u;   ///< 32 MiB: about 2 million vertices
+    constexpr uint32_t     kVec4s = 8u * 1024u * 1024u;   ///< 128 MiB: about 4 million vertices (patch-V's 23 WMOs: 4.5 million)
     constexpr VkDeviceSize kBytes = static_cast<VkDeviceSize>(kVec4s) * 16;
 
     struct Entry
     {
-        uint64_t serial = 0;
-        uint32_t index  = 0;
+        uint64_t serial   = 0;   ///< the group's extra data's serial (SXC::Wmo::GroupExtra)
+        uint32_t index    = 0;
+        uint32_t size     = 0;
+        uint64_t lastUsed = 0;   ///< the last frame that drew with it
+    };
+
+    /// A region in the ring, oldest first (its group's Entry may since have moved to a newer one).
+    struct Region
+    {
+        const void* group = nullptr;
+        uint32_t    index = 0;
+        uint32_t    size  = 0;
     };
 
     constexpr uint32_t kSets = gxvk::vk::frame::kFramesInFlight;
@@ -47,8 +58,9 @@ namespace
         VkDescriptorSet       sets[kSets] = {};     ///< one per frame slot (the table changes each frame)
         uint64_t              serials[kSets] = {};
         memory::Buffer        buffer;
-        uint32_t              cursor = 0;
-        uint32_t              restarts = 0;
+        uint32_t              head = 0;        ///< where the next region goes
+        uint32_t              misses = 0;
+        std::deque<Region>    ring;            ///< the regions in the order they were written
         std::unordered_map<const void*, Entry> groups;
     };
     State s;
@@ -176,28 +188,71 @@ namespace gxvk::vk::wmoextra
             return false;
         }
 
-        Entry& e = s.groups[group];
+        const uint64_t frame = gxvk::vk::frame::Serial();
+        const auto found = s.groups.find(group);
 
-        if (e.serial == extra->serial)
+        if (found != s.groups.end() && found->second.serial == extra->serial)
         {
-            vec4Index = e.index;
+            found->second.lastUsed = frame;
+            vec4Index = found->second.index;
             return true;
         }
 
-        // A fresh region; when the buffer is full, start over (the groups upload again at their next draw).
-        if (s.cursor + vec4s > kVec4s)
+        // A fresh region in the ring: the oldest regions give way, but only once no frame the GPU may still be
+        // drawing used them (it used to start over when full, overwriting groups drawn earlier in the same frame:
+        // a row of goblin buildings flickered black, their UVs scrambled, Seyri 2026-11-25). When what's on screen
+        // doesn't fit, this group draws without its extra data this frame (its third and fourth layers wrong).
+        const uint64_t done = gxvk::vk::frame::Completed();
+        uint32_t at = 0;
+
+        for (;;)
         {
-            if (s.restarts++ == 0)
+            if (s.ring.empty())
             {
-                Write(Warn, "vulkan: WMO extra data: the buffer is full; starting over (logged once)");
+                s.head = 0;
+                at = 0;
+                break;
             }
 
-            s.groups.clear();
-            s.cursor = 0;
+            const Region& oldest = s.ring.front();
+            const uint32_t room = oldest.index >= s.head ? oldest.index - s.head : kVec4s - s.head;
+
+            if (room >= vec4s)
+            {
+                at = s.head;
+                break;
+            }
+
+            if (oldest.index < s.head)
+            {
+                s.head = 0;   // the tail can't hold it: wrap, in front of the oldest region
+                continue;
+            }
+
+            const auto owner = s.groups.find(oldest.group);
+            const bool current = owner != s.groups.end() && owner->second.index == oldest.index;
+
+            if (current && owner->second.lastUsed > done)
+            {
+                if (s.misses++ == 0)
+                {
+                    Write(Warn, "vulkan: WMO extra data: more on screen than the buffer holds (%u MiB); some groups draw without "
+                                "their third and fourth UV sets (logged once)", static_cast<uint32_t>(kBytes >> 20));
+                }
+
+                return false;
+            }
+
+            if (current)
+            {
+                s.groups.erase(owner);
+            }
+
+            s.ring.pop_front();
         }
 
         Entry& fresh = s.groups[group];
-        float* out = reinterpret_cast<float*>(static_cast<uint8_t*>(s.buffer.block.mapped) + static_cast<size_t>(s.cursor) * 16);
+        float* out = reinterpret_cast<float*>(static_cast<uint8_t*>(s.buffer.block.mapped) + static_cast<size_t>(at) * 16);
         const size_t uv3 = extra->uv3.size() / 2, uv4 = extra->uv4.size() / 2;
 
         for (uint32_t v = 0; v < extra->vertices; ++v, out += 8)
@@ -216,9 +271,12 @@ namespace gxvk::vk::wmoextra
 
         memory::FlushHost(s.buffer.block);
         fresh.serial = extra->serial;
-        fresh.index = s.cursor;
-        s.cursor += vec4s;
-        vec4Index = fresh.index;
+        fresh.index = at;
+        fresh.size = vec4s;
+        fresh.lastUsed = frame;
+        s.ring.push_back(Region{group, at, vec4s});
+        s.head = at + vec4s;
+        vec4Index = at;
         return true;
     }
 

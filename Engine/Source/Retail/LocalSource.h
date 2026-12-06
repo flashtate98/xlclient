@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "Engine/Source/Retail/RetailModel.h"
 #include "Engine/Source/Retail/SourceContext.h"
 
 namespace Retail {
@@ -40,6 +41,17 @@ public:
     bool PathOf(uint32_t id, std::string& path);
     // Drops the published dependency names once the last CM2Shared using the model goes away.
     void ReleaseModel(const char* name);
+    // A prepared model's EXP2 records, one per particle emitter (RetailModel.h, ParticleExtra). False when the
+    // model isn't a retail one this source prepared or has no EXP2.
+    bool ParticleExtras(const char* name, std::vector<ParticleExtra>& extras);
+    // A prepared model's EDGF entries (the edge fade per material, RetailModel.h EdgeFade). False without.
+    bool EdgeFades(const char* name, std::vector<EdgeFade>& fades);
+    // A prepared model's DBOC entries (the depth-based opacity per material, RetailModel.h DepthOpacity). False without.
+    bool DepthOpacities(const char* name, std::vector<DepthOpacity>& entries);
+    // SXC: a prepared model's physics, a whole .phys (kb: item-physics): PFDC's payload, or the file its PFID names, read by
+    // FileDataID. `from` says which ("PFDC" or "PFID <id>"). False when the model has neither, or the PFID file can't be read
+    // (`error` then says why).
+    bool Physics(const char* name, std::vector<uint8_t>& bytes, std::string& from, std::string& error);
 
 private:
     struct Impl;

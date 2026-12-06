@@ -1833,6 +1833,10 @@ int32_t PumpBlpTextureAsync(CTexture* texture, void* data) {
     if (width == 6 * height) {
         target = GxTex_CubeMap;
         faceWidth = width / 6;
+    } else if (((width & (width - 1)) || (height & (height - 1))) && g_theGxDevicePtr->Caps().m_texTarget[GxTex_NonPow2] == 1) {
+        // SXC: a size that isn't a power of two (retail's WMO lower details: 768x768, 1280x1024 atlases) as the
+        // non-power-of-two target: GxTexCreate refuses it for GxTex_2d, and the texture drew the green default.
+        target = GxTex_NonPow2;
     }
 
     texture->m_gxHeight = height;
@@ -1840,6 +1844,16 @@ int32_t PumpBlpTextureAsync(CTexture* texture, void* data) {
     texture->m_gxTexTarget = target;
     texture->m_gxWidth = faceWidth;
     texture->m_gxTexFormat = gxTexFormat;
+
+    // SXC: a BLP without mipmaps from 256 up (retail's WMO lower details, *_lodN.blp: 256x256, hasMips 0) draws Linear,
+    // one level, as the stock line below makes smaller ones Nearest. With a mipmapped filter the device takes a whole
+    // chain (CGxDevice::ITexWHDStartEnd) and asked the BLP for levels it doesn't have, reading past its end (crashes in
+    // Kul Tiras, 2026-11-22). A generated chain can't be had here: GxTexCreate refuses it for DXT and the GX texture
+    // cache (TextureAllocGxTex) hands out a mipmapped one of the same size and filter. TODO(modern-wmos): a chain made
+    // on the CPU, so far lower details don't shimmer.
+    if (image.m_numLevels == 1 && faceWidth >= 256 && texture->m_gxTexFlags.m_filter != GxTex_Nearest) {
+        texture->m_gxTexFlags.m_filter = GxTex_Linear;
+    }
 
     if (faceWidth < 256 && image.m_numLevels == 1 && !texture->m_gxTexFlags.m_generateMipMaps) {
         texture->m_gxTexFlags.m_filter = GxTex_Nearest;

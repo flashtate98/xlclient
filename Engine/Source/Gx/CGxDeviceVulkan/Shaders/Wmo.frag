@@ -18,6 +18,7 @@ layout(constant_id = 0) const int  kShader     = 0;
 layout(constant_id = 1) const bool kLit        = false;
 layout(constant_id = 2) const int  kShadowMode = 0;
 layout(constant_id = 5) const bool kAlphaKey   = false; // blend mode 1: cut where texture 0's alpha < 128/255
+layout(constant_id = 6) const int  kTransition = 0;     // blend mode 2 in a transition batch: 1 its exterior pass, 2 its interior one
 
 layout(location = 0) in vec4 inColor;
 layout(location = 1) in float inBlend;
@@ -354,6 +355,14 @@ void main()
         }
 #endif
     }
+    else if (kShader == 21)
+    {
+        // Lod (retail's MapObjLod: a lower detail's baked look): the baked diffuse lit as usual, its second texture (the
+        // group's baked light, <group>_lodN_l.blp, sampled by the first UV set as retail does) x 2 added to the ambient,
+        // so x the diffuse and unshadowed; black where the material has none. Retail's third texture (emissive, added
+        // last) isn't used by the materials seen (Kul Tiras: 109, none).
+        added = material * texture(s1, inTex0).rgb * 2.0;
+    }
     else if (kShader == 18)
     {
         // TwoLayerDiffuseMod2x: the second layer over the first by its alpha, the first back by the blend,
@@ -407,7 +416,8 @@ void main()
     {
         // Dragonflight's 23: OUR RECONSTRUCTION, after wow.export's MapObjDFShader (retail's program isn't in
         // any file we can name; kb: our-shaders). Four layers (texture_2, texture_3, color_3, flags_3 on the
-        // four UV sets) weighted by MOC2 (bytes 2, 1, 0; the fourth takes the rest) times each layer's height
+        // four UV sets) weighted by MOC2 (bytes 2, 1, 0 as wow.export reads them, the fourth takes the rest; Seyri
+        // 2026-11-25: 0, 1, 2 put the casino's metal parts on stucco) times each layer's height
         // (the alpha of runTimeData[0..3], its _s map), blended as retail's terrain: the highest wins with a
         // soft edge. MOC2's alpha darkens. texture_1 is a stand-in for older clients and isn't read.
         // The layers and heights the material has (MapObjCata::LayerMask in pc.xform[0].z): an empty layer gets no
@@ -432,8 +442,11 @@ void main()
     // The alpha test. An alpha-key material (blend mode 1) as retail cuts it: texture 0's alpha below 128/255,
     // whatever the vertex alpha (MapObjTwoLayerDiffuseMod2xNA and the others' alpha-tested programs); neither
     // the stock nor Cataclysm's records cut the two-layer ones (Kul Tiras' hanging roots, 2026-11-19). Else
-    // the stock's alpha-test reference in p2.w.
-    if (kAlphaKey ? t0.a < 0.501960814 : (regs.p[2].w > 0.0 && alpha < regs.p[2].w))
+    // the stock's alpha-test reference in p2.w. In a transition batch's blended passes the vertex alpha is the light
+    // mix, not opacity: the material's own share (the texture's alpha where it takes it) is what covers.
+    float opacity = inColor.a > 1.0e-4 ? clamp(alpha / inColor.a, 0.0, 1.0) : t0.a;
+    float tested = kTransition != 0 ? opacity : alpha;
+    if (kAlphaKey ? t0.a < 0.501960814 : (regs.p[2].w > 0.0 && tested < regs.p[2].w))
     {
         discard;
     }
@@ -474,4 +487,15 @@ void main()
     // The stock fog: toward the fog colour as the factor falls.
     colour = mix(regs.p[2].rgb, colour, inFog);
     oC0 = vec4(colour, alpha);
+
+    // An alpha-blended material in a transition batch (CGxDeviceVulkanShader): the exterior pass premultiplied over
+    // the wall (blend 12), the interior pass added (blend 10), each by its share of the light mix.
+    if (kTransition == 1)
+    {
+        oC0 = vec4(colour * inColor.a * opacity, opacity);
+    }
+    else if (kTransition == 2)
+    {
+        oC0 = vec4(colour * (1.0 - inColor.a) * opacity, 0.0);
+    }
 }

@@ -61,10 +61,15 @@ static const char** s_shaderTargetNames[GxShTargets_Last] = { CGxDevice::s_verte
 uint32_t CGxDevice::s_alphaRef[12] = { 0, 224, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0 };
 
 // STATIC: 0x00AD8BAC
-int32_t s_streamVertexPoolSize = 0x2C0000;
+// SXC: 16 MiB instead of stock 0x2C0000 (2.75 MiB), and the index ring 4 MiB instead of 0x40000
+// (256 KiB). D3D's DISCARD renamed these rings without limit; the Vulkan backend renames through a
+// fixed number of chunks (CGxDeviceVulkanPool.cpp), and at our view distances a frame wrapped the
+// stock rings ~20 times, ran out of chunks and overwrote vertices earlier draws of the same frame
+// still read (models stretched across the screen).
+int32_t s_streamVertexPoolSize = 0x1000000;
 
 // STATIC: 0x00AD8BB0
-int32_t s_streamIndexPoolSize = 0x40000;
+int32_t s_streamIndexPoolSize = 0x400000;
 
 // STATIC: 0x00AD8BB4
 C3Vector CGxDevice::s_pointScaleAttenuation(1.0f, 0.0f, 0.0f);

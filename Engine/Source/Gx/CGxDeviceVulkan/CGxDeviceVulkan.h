@@ -191,6 +191,7 @@ class CGxDeviceVulkan : public CGxDevice {
     // SXC: index ranges of one draw under one state sync (SXC::g_drawRanges, Gx.h).
     static bool SxcDrawRanges(CGxBatch* batches, uint32_t count);
     static bool SxcWaterCapture(const SXC::Water::Waves& waves, bool* first);  // SXC: our water: the scene behind it and the waves, once per frame
+    static bool SxcWmoWindows();  // SXC: the liquid windows (10, 14), drawn after the water's scene copy
     // SXC: the underwater medium (SXC/Water/Medium.h -> Vulkan/Medium) with this device's view of the draws.
     static bool SxcMediumRender(const SXC::Water::MediumFrame& in);
 };

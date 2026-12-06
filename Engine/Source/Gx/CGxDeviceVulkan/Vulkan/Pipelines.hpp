@@ -72,6 +72,10 @@ namespace gxvk::vk::pipelines
         Decal         = 5,   // SXC: projected textures on the raised covers (step 5e)
         Water         = 6,   // SXC: our water (SXC/Water)
         Wmo           = 7,   // SXC: our WMO shader (kb: our-shaders)
+        WmoWindow     = 8,   // SXC: the liquid windows (10, 14): Wmo.vert's WINDOW build (Vulkan/WmoWindows)
+        Model         = 9,   // SXC: our model shader for retail models (kb: model-uber-shader)
+        Particle      = 10,  // SXC: our particle shader for retail emitters (kb: modern-model-shaders, Particles)
+        Projected     = 11,  // SXC: our projected-texture shader for retail models' projected batches
         Count
     };
 
@@ -86,8 +90,58 @@ namespace gxvk::vk::pipelines
         Decal         = 6,   // SXC: projected textures on the raised covers (step 5e)
         Water         = 7,   // SXC: our water (SXC/Water)
         Wmo           = 8,   // SXC: our WMO shader (kb: our-shaders)
+        WmoWindow     = 9,   // SXC: the liquid windows (10, 14), reading the water's scene copy (Vulkan/WmoWindows)
+        WmoGlass      = 10,  // SXC: the liquid windows' glass depth (WmoWindow.frag's GLASS build; Vulkan/WmoWindows)
+        WmoGlassFar   = 11,  // SXC: ... the next window the view enters after leaving the first (GLASS and FAR)
+        Model         = 12,  // SXC: our model shader for retail models (kb: model-uber-shader)
+        ModelDepth    = 13,  // SXC: ... a depth-faded batch: Model.frag's DEPTH build, reading the scene's depth (Vulkan/SceneDepth)
+        Particle      = 14,  // SXC: our particle shader for retail emitters (kb: modern-model-shaders, Particles)
+        Projected     = 15,  // SXC: our projected-texture shader for retail models' projected batches
         Count
     };
+
+    // SXC: our model shader's options, packed (Shaders/Model.vert, Model.frag; kb: model-uber-shader). The same word for
+    // both stages: bits 0-4 retail's pixel combiner (SXC::ModelShader's list), 5-6 / 7-8 / 9-10 the three texture stages'
+    // coordinates (0 T1, 1 T2, 2 Env, 3 none), 11 the edge fade (Diffuse_EdgeFade_*), 12-13 the bones (the stock
+    // permutation's: 0 the c31 matrix, 1 one bone, 2 four weights), 14 lit (the stock local-lighting permutation), 15-17 the
+    // stock local lights (0-4), 18-19 the shadow mode (as the WMOs'), 20 the alpha test (the pixel permutation's: an alpha-key
+    // material, cut below pixel c2.w, the [Models] AlphaKeyRetail threshold).
+    namespace model
+    {
+        // Bits 0-5 the combiner (SXC::ModelShader's index, 0-63), 6-13 the four texture stages' coordinates (2 bits each:
+        // 0 T1, 1 T2, 2 Env, 3 none), 14 the edge fade, 15-16 the bones, 17 lit, 18-20 the stock local lights, 21-22 the
+        // shadow mode, 23 the alpha test.
+        constexpr uint32_t kCombinerMask = 0x3Fu, kSourceShift = 6, kSourceMask = 0xFFu, kEdgeFade = 1u << 14, kBonesShift = 15;
+        constexpr uint32_t kLit = 1u << 17, kLightsShift = 18, kShadowShift = 21, kAlphaTest = 1u << 23;
+        inline uint32_t Combiner(uint32_t o) { return o & kCombinerMask; }
+        inline uint32_t Sources(uint32_t o) { return (o >> kSourceShift) & kSourceMask; }
+        inline uint32_t Source(uint32_t o, uint32_t stage) { return (o >> (kSourceShift + 2u * stage)) & 3u; }
+        inline uint32_t Bones(uint32_t o) { return (o >> kBonesShift) & 3u; }
+        inline uint32_t Lights(uint32_t o) { return (o >> kLightsShift) & 7u; }
+        inline uint32_t ShadowMode(uint32_t o) { return (o >> kShadowShift) & 3u; }
+        /// The samplers the pixel module declares: the batch's textures (0-3; 3 the masked crossfade's mask) and the stock
+        /// shadow cascades (4; 4-7 in modes 2 and 3).
+        inline uint32_t SamplerMask(uint32_t o)
+        {
+            const uint32_t mode = ShadowMode(o);
+            return 0xFu | (mode >= 1 ? 1u << 4 : 0u) | (mode >= 2 ? 0xEu << 4 : 0u);
+        }
+    }
+
+    // SXC: our particle shader's options (Shaders/Particle.vert, Particle.frag; SXC::ParticleShader), in Draw::modelOptions:
+    // bit 0 the program (0 Particle_Mod, 1 multi-texture), 1-2 its bits (1 the third texture's colour and colour x4, 2 alpha
+    // x4), 3 lit.
+    namespace particle
+    {
+        constexpr uint32_t kProgramMask = 0x1u, kBitsShift = 1, kLit = 1u << 3;
+    }
+
+    // SXC: our projected-texture shader's options (Shaders/Projected.vert, Projected.frag; SXC::ProjectedShader), in
+    // Draw::modelOptions: bits 0-1 the batch's textures (1-3), 2 lit (the stock Diffuse_Proj_Proj records).
+    namespace projected
+    {
+        constexpr uint32_t kTexturesMask = 0x3u, kLit = 1u << 2;
+    }
 
     // SXC: our WMO shader's options, packed (Shaders/Wmo.vert, Wmo.frag; kb: our-shaders). The same word
     // for both stages: bits 0-4 the material's retail shader id (0-31), 5 lit (the stock lighting mode
@@ -98,6 +152,10 @@ namespace gxvk::vk::pipelines
     {
         constexpr uint32_t kShaderMask = 0x1Fu, kLit = 1u << 5, kShadowShift = 6, kSecondSet = 1u << 8, kThirdTexture = 1u << 9;
         constexpr uint32_t kAlphaKey = 1u << 10;
+        /// An alpha-blended material (mode 2) in a transition batch: which of its two passes (1 the exterior light,
+        /// premultiplied over; 2 the interior light, added). The stock passes (blends 9, 7) drew it opaque.
+        constexpr uint32_t kTransitionShift = 11, kTransitionExterior = 1u << kTransitionShift, kTransitionInterior = 2u << kTransitionShift;
+        inline uint32_t TransitionPass(uint32_t o) { return (o >> kTransitionShift) & 3u; }
         inline uint32_t Shader(uint32_t o) { return o & kShaderMask; }
         inline uint32_t ShadowMode(uint32_t o) { return (o >> kShadowShift) & 3u; }
         /// The samplers the pixel module declares: the material's textures (0, 1, 2), the stock shadow
@@ -208,6 +266,7 @@ namespace gxvk::vk::pipelines
         /// The dynamic states: D3D9's DEPTHBIAS, as Vulkan's constant depth bias factor (units of
         /// the depth buffer's smallest step); D3D9's BLENDFACTOR, for the ConstantAlpha blend.
         float depthBias        = 0.0f;
+        float depthBiasSlope   = 0.0f;    ///< SXC: the slope factor with it (CGxDeviceVulkan::IRenderStates)
         float blendConstant[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 
         VertexProgram           vertex         = VertexProgram::FixedFunction;
@@ -218,6 +277,7 @@ namespace gxvk::vk::pipelines
         uint32_t terrainFragment = 0;   ///< SXC: with FragmentProgram::Terrain, terrain::kFragment* options
         bool     terrainUnderlay = false; ///< SXC: a raised terrain chunk: draw it flat and lowered first (kVertexSunk)
         uint32_t wmoOptions      = 0;     ///< SXC: with VertexProgram::Wmo, wmo::k* options (both stages)
+        uint32_t modelOptions    = 0;     ///< SXC: with VertexProgram::Model, model::k* options (both stages)
         uint32_t lightsSurface = 0;       ///< SXC: which of our lights a lit translated module takes (lights::Surface: any, outdoor, indoor, off)
 
         /// The push constants (Shaders/Push.glsl): the transform (the row-major matrix, or c0..c3),
@@ -275,6 +335,10 @@ namespace gxvk::vk::pipelines
     /// effect between the engine's draws): the next draw binds everything again.
     void ForgetBound();
 
+    /// SXC: the draws recorded next are a second view's copies (Vulkan/View.cpp): they may not take the uniform
+    /// ring's last chunks, kept for the frame's own draws.
+    void SetSecondView(bool on);
+
     /**
      * Records one draw into an open render pass: the pipeline for the draw's key (built on first
      * use), the descriptor sets of its textures and constants, the vertex and index buffers, the
@@ -307,6 +371,7 @@ namespace gxvk::vk::pipelines
         uint64_t regsReused     = 0;   ///< draws that bound the previous slice again
         uint64_t regsBytes      = 0;
         uint64_t regsFull       = 0;   ///< draws refused because the frame's uniform ring was exhausted
+        uint64_t regsSecondRefused = 0;   ///< SXC: second-view copies refused at the ring's reserve
     };
     void GetStats(Stats& out);
 }

@@ -1,4 +1,5 @@
 #include "WorldFrame.h"
+#include "SXC/Wmo/Wmo.h"  // SXC: the liquid windows' pass
 #include "SXC/Fog/Fog.h"  // SXC:
 #include "SXC/Water/Medium.h"  // SXC: the underwater medium
 #include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler
@@ -1807,12 +1808,14 @@ void CGWorldFrame::OnWorldRender() {
         { prof::Scope p(prof::kModels); scene->Draw(M2PASS_1); }
         { prof::Scope p(prof::kWeather); CWorldScene::RenderWeather(); }
         { prof::Scope p(prof::kLiquids); CWorldScene::RenderLiquidPass(); }
+        { prof::Scope p(prof::kLiquids); SXC::Wmo::DrawWindows(*World::GetCamPos()); }  // SXC: the liquid windows, after all water
         { prof::Scope p(prof::kModels); scene->Draw(M2PASS_2); }
         { prof::Scope p(prof::kLiquids); SXC::Water::MediumComposite(); }  // SXC: the underwater medium, over the world and the surface
     } else {
         { prof::Scope p(prof::kModels); scene->Draw(M2PASS_2); }
         { prof::Scope p(prof::kMirror); SXC::View::WorldEnd(); }  // SXC: the world's opaque part is drawn: the mirror's copies run
         { prof::Scope p(prof::kLiquids); CWorldScene::RenderLiquidPass(); }
+        { prof::Scope p(prof::kLiquids); SXC::Wmo::DrawWindows(*World::GetCamPos()); }  // SXC: the liquid windows, after all water
         { prof::Scope p(prof::kLiquids); SXC::Water::MediumComposite(); }  // SXC: the waterline: a crest over the lens, the wet lens
         { prof::Scope p(prof::kFog); SXC::Fog::Composite(); }  // SXC: volumetric fog, over the opaque world and the water
         { prof::Scope p(prof::kWeather); CWorldScene::RenderWeather(); }
