@@ -1,4 +1,5 @@
 #include "TradeSkillFrame.h"
+#include "WoW/Source/Magic/MagicClient/Mastercraft.h"
 #include <cstdint>
 #include "Engine/Source/FrameScript/FrameScript.h"
 #include "Engine/Source/FrameScript/FrameScript_Object.h"
@@ -1055,6 +1056,9 @@ static int32_t Script_GetTradeSkillTools(lua_State* L) {
     SpellRec spell;
 
     if (g_spellDB.GetRecord(info->m_spellId, &spell)) {
+        // Not in the original: FlashWOW's Mastercraft (Mastercraft.h) counts as every tool.
+        bool mastercraft = Mastercraft_IgnoresTools(player, info->m_spellId);
+
         if (spell.m_requiresSpellFocus) {
             SpellFocusObjectRec* focus = g_spellFocusObjectDB.GetRecord(spell.m_requiresSpellFocus);
 
@@ -1094,7 +1098,7 @@ static int32_t Script_GetTradeSkillTools(lua_State* L) {
                 lua_checkstack(L, 2);
                 lua_pushstring(L, stats->m_name[0]);
 
-                if (player->m_bag.FindItemOfType(spell.m_totem[i], 0)) {
+                if (mastercraft || player->m_bag.FindItemOfType(spell.m_totem[i], 0)) {
                     lua_pushnumber(L, 1.0);
                 } else {
                     lua_pushnil(L);
@@ -1111,7 +1115,7 @@ static int32_t Script_GetTradeSkillTools(lua_State* L) {
                 lua_checkstack(L, 2);
                 lua_pushstring(L, category->m_name);
 
-                if (player->m_bag.FindTotemCategory(spell.m_requiredTotemCategoryID[i], 0)) {
+                if (mastercraft || player->m_bag.FindTotemCategory(spell.m_requiredTotemCategoryID[i], 0)) {
                     lua_pushnumber(L, 1.0);
                 } else {
                     lua_pushnil(L);

@@ -1,4 +1,5 @@
 #include "Tooltip.h"
+#include "WoW/Source/Magic/MagicClient/Mastercraft.h"
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -2803,6 +2804,8 @@ static void AddSpellToolLine(CGTooltip* tooltip, const SpellRec* spell, CGPlayer
     char text[4096];
     int32_t first = 1;
     int32_t allFound = 1;
+    // Not in the original: FlashWOW's Mastercraft (Mastercraft.h) counts as every tool.
+    bool mastercraft = Mastercraft_IgnoresTools(player, spell->m_id);
 
     for (uint32_t i = 0; i < 2; i++) {
         int32_t itemId = spell->m_totem[i];
@@ -2827,15 +2830,16 @@ static void AddSpellToolLine(CGTooltip* tooltip, const SpellRec* spell, CGPlayer
         }
 
         CGItem_C* item = player->m_bag.FindItemOfType(spell->m_totem[i], 0);
+        bool found = item || mastercraft;
 
-        if (!item) {
+        if (!found) {
             SStrPack(text, s_tooltipRedColorString, sizeof(text));
             allFound = 0;
         }
 
         SStrPack(text, stats->m_name[0], sizeof(text));
 
-        if (!item) {
+        if (!found) {
             SStrPack(text, "|r", sizeof(text));
         }
     }
@@ -2854,7 +2858,7 @@ static void AddSpellToolLine(CGTooltip* tooltip, const SpellRec* spell, CGPlayer
             SStrPack(text, ", ", sizeof(text));
         }
 
-        if (player->m_bag.FindTotemCategory(spell->m_requiredTotemCategoryID[i], 0)) {
+        if (mastercraft || player->m_bag.FindTotemCategory(spell->m_requiredTotemCategoryID[i], 0)) {
             SStrPack(text, category->m_name, sizeof(text));
         } else {
             SStrPack(text, s_tooltipRedColorString, sizeof(text));

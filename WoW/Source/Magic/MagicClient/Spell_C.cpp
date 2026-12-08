@@ -1,4 +1,5 @@
 #include "Spell_C.h"
+#include "WoW/Source/Magic/MagicClient/Mastercraft.h"
 #include "WoW/Source/Magic/MagicClient/SpellEnums.h"
 #include "WarcraftXL/Seams.h"
 #include "WoW/Source/Magic/Types.h"
@@ -6912,6 +6913,11 @@ bool Spell_C_HaveSpellTokens(CGUnit_C* unit, const SpellRec* spell, bool report,
     }
 
     CGPlayer_C* player = static_cast<CGPlayer_C*>(unit);
+
+    // Not in the original: FlashWOW's Mastercraft (Mastercraft.h).
+    if (Mastercraft_IgnoresTools(player, spell->m_id)) {
+        return true;
+    }
 
     for (uint32_t i = 0; i < sizeof(spell->m_totem) / sizeof(spell->m_totem[0]); i++) {
         if (spell->m_totem[i] && !player->m_bag.FindItemOfType(spell->m_totem[i], 0)) {
