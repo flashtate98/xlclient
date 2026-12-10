@@ -5309,6 +5309,17 @@ void CGUnit_C::PlayBaseAnimation(uint32_t animId, int32_t flags) {
         return;
     }
 
+    // Not in the original: FlashWOW, the seated holds. SitGroundDown hands over to SitGround by itself when it ends,
+    // without asking ChooseStandStateAnim (Animations.log: "asked for 97, flags 0x10"), so the hold takes its place
+    // here too.
+    if (animId == ANIM_SIT_GROUND && this->GetClientStandState() == UNIT_SITTING) {
+        uint32_t hold;
+
+        if (ChooseSeatedHoldAnim(this, &hold)) {
+            animId = hold;
+        }
+    }
+
     if (this->GetObjectModel()->m_lastAnimTime || (this->GetVehicleRec() && this->m_vehicle->IsSpecialBoneAnimPlaying())) {
         return;
     }
