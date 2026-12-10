@@ -5500,10 +5500,16 @@ void CGUnit_C::PlayBaseAnimation(uint32_t animId, int32_t flags) {
     } else if (IsSeatedHoldAnim(anim) && this->GetClientStandState() == UNIT_SITTING) {
         // Not in the original: FlashWOW, the seated holds. The hold goes on the torso as eating does; the legs sit
         // in SitGround (97), whatever the base had last.
-        keepTorso = 0;
-        updateTorso = 1;
-        torsoSlot = newSlot;
         uint32_t sit = this->ResolveAnimForModel(97, nullptr);
+
+        if (torso.m_sequenceId == anim) {    // already holding: leave the torso's loop alone
+            keepTorso = 1;
+            updateTorso = 0;
+        } else {
+            keepTorso = 0;
+            updateTorso = 1;
+            torsoSlot = newSlot;
+        }
 
         if (this->m_obj->m_guid == ClntObjMgrGetActivePlayer()) {
             ChargeLog(this, "seated hold %u %s on the torso; base was %u %s, torso was %u %s", anim, AnimName(anim),
@@ -16709,6 +16715,15 @@ void CGUnit_C::OnKeyBoneAnimEnd(CM2Model* model, uint32_t boneId, uint32_t seque
                 unsetTorso = 1;
             }
         }
+    }
+
+    // Not in the original: FlashWOW, the seated holds. A torso animation ending is let go unless it is an upper body
+    // animation, and the hold isn't one: it came off every loop, showing the plain sit for a moment (Animations.log,
+    // every 2 sec). The hold loops on the torso instead.
+    if (static_cast<int32_t>(boneId) == this->m_torsoKeyBone && IsSeatedHoldAnim(anim) && this->GetClientStandState() == UNIT_SITTING) {
+        this->SetKeyBoneSequence(model, boneId, anim, 0xFFFFFFFF, 0, 1.0f, 0, 1, 0);
+        this->UpdateObjectEffectAnimationStates();
+        return;
     }
 
     M2BoneSequenceInfo overrideTorso;
