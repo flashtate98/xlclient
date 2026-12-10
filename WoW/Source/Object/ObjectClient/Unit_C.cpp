@@ -2605,6 +2605,56 @@ int32_t CGUnit_C::GetSpellVisualKitAnim(uint32_t* anim, uint32_t* kitFlags) {
     return 1;
 }
 
+// Not in the original: FlashWOW. Auras whose unit, once seated, holds an animation on the upper body over the sit,
+// as Retail's AnimKits do with an upper-body bone set: the legs keep SitGround, the torso plays the hold. 3.3.5 kits
+// only play animations while casting, so a seated aura can't ask for one itself.
+struct SeatedHoldAnim {
+    int32_t spellId;
+    uint32_t anim;
+};
+
+static const SeatedHoldAnim kSeatedHoldAnims[] = {
+    { 901137, 1330 },    // Quiet Contemplation (Earthen, mod-retail-racials): ArtOffLoop, the crystal held up
+};
+
+static const SeatedHoldAnim* FindSeatedHoldAura(int32_t spellId) {
+    for (const SeatedHoldAnim& hold : kSeatedHoldAnims) {
+        if (hold.spellId == spellId) {
+            return &hold;
+        }
+    }
+
+    return nullptr;
+}
+
+// The hold this unit plays while seated, if any of its auras asks for one its model has.
+static bool ChooseSeatedHoldAnim(CGUnit_C* unit, uint32_t* anim) {
+    CM2Model* model = unit->GetObjectModel();
+
+    if (!model || !model->IsLoaded(0, 0)) {
+        return false;
+    }
+
+    for (const SeatedHoldAnim& hold : kSeatedHoldAnims) {
+        if (unit->HasAuraBySpellId(hold.spellId) && model->HasSequence(hold.anim)) {
+            *anim = hold.anim;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool IsSeatedHoldAnim(uint32_t anim) {
+    for (const SeatedHoldAnim& hold : kSeatedHoldAnims) {
+        if (hold.anim == anim) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // VERIFY: 2c7afb93 auto
 // OFFSET: 0x00724330
 int32_t CGUnit_C::ChooseSpellVisualKitAnim(uint32_t mask, uint32_t* anim, uint32_t* animFlags) {
@@ -2727,7 +2777,13 @@ int32_t CGUnit_C::ChooseStandStateAnim(uint32_t mask, uint32_t* anim) {
 
             break;
         case UNIT_SITTING:
-            standAnim = (!this->m_animStandState || this->GetCurrentTorsoAnimId() == 96) ? 96 : 97;
+            // Not in the original: FlashWOW. A seated hold on the torso means she has finished sitting down too.
+            standAnim = (!this->m_animStandState || this->GetCurrentTorsoAnimId() == 96 || IsSeatedHoldAnim(this->GetCurrentTorsoAnimId())) ? 96 : 97;
+
+            if (standAnim == 96) {
+                ChooseSeatedHoldAnim(this, &standAnim);
+            }
+
             break;
         case UNIT_SLEEPING:
             standAnim = (this->m_animStandState != UNIT_STANDING) + 99;
@@ -5405,7 +5461,7 @@ void CGUnit_C::PlayBaseAnimation(uint32_t animId, int32_t flags) {
             blendBase = 0;
             keepBase = 0;
         }
-    } else if (anim == 61) {
+    } else if (anim == 61 || (IsSeatedHoldAnim(anim) && this->GetClientStandState() == UNIT_SITTING)) {    // Not in the original: FlashWOW, the seated holds
         keepTorso = 0;
         updateTorso = 1;
         torsoSlot = newSlot;
@@ -18133,6 +18189,11 @@ void CGUnit_C::OnAuraRemoved(uint32_t index, uint8_t a3, AuraData* aura, int32_t
     }
 
     UnitCombatLogAuraAddedOrRemoved(this, aura, &spell, a3, 0);
+
+    if (FindSeatedHoldAura(spellId)) {    // Not in the original: FlashWOW, the seated hold ends with its aura
+        this->UpdateBaseAnimation(0, -1);
+    }
+
     wxl::seam::Unit::OnAuraRemoved::After(this, index, a3, aura, spellId);
 }
 
@@ -18156,6 +18217,11 @@ void CGUnit_C::OnAuraAdded(uint32_t index, uint8_t a3, AuraData* aura, int32_t s
             FrameScript_SignalEvent(SCRIPT_EVENT_UPDATE_SHAPESHIFT_FORM, nullptr);
         }
     }
+
+    if (FindSeatedHoldAura(spellId)) {    // Not in the original: FlashWOW, an aura that holds an animation while seated
+        this->UpdateBaseAnimation(0, -1);
+    }
+
     wxl::seam::Unit::OnAuraAdded::After(this, index, a3, aura, spellId);
 }
 
