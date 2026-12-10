@@ -2777,10 +2777,11 @@ int32_t CGUnit_C::ChooseStandStateAnim(uint32_t mask, uint32_t* anim) {
 
             break;
         case UNIT_SITTING:
-            // Not in the original: FlashWOW. A seated hold on the torso means she has finished sitting down too.
-            standAnim = (!this->m_animStandState || this->GetCurrentTorsoAnimId() == 96 || IsSeatedHoldAnim(this->GetCurrentTorsoAnimId())) ? 96 : 97;
+            standAnim = (!this->m_animStandState || this->GetCurrentTorsoAnimId() == 96) ? 96 : 97;
 
-            if (standAnim == 96) {
+            // Not in the original: FlashWOW. Once she has sat down (SitGroundDown, 96, done), a seated hold takes
+            // the place of SitGround (97) on her upper body.
+            if (standAnim == 97) {
                 ChooseSeatedHoldAnim(this, &standAnim);
             }
 
@@ -5461,10 +5462,26 @@ void CGUnit_C::PlayBaseAnimation(uint32_t animId, int32_t flags) {
             blendBase = 0;
             keepBase = 0;
         }
-    } else if (anim == 61 || (IsSeatedHoldAnim(anim) && this->GetClientStandState() == UNIT_SITTING)) {    // Not in the original: FlashWOW, the seated holds
+    } else if (anim == 61) {
         keepTorso = 0;
         updateTorso = 1;
         torsoSlot = newSlot;
+    } else if (IsSeatedHoldAnim(anim) && this->GetClientStandState() == UNIT_SITTING) {
+        // Not in the original: FlashWOW, the seated holds. The hold goes on the torso as eating does; the legs sit
+        // in SitGround (97), whatever the base had last.
+        keepTorso = 0;
+        updateTorso = 1;
+        torsoSlot = newSlot;
+        uint32_t sit = this->ResolveAnimForModel(97, nullptr);
+
+        if (base.m_sequenceId != sit) {
+            baseSlot.m_sequenceId = sit;
+            baseSlot.m_speed = 1.0f;
+            baseSlot.m_variationIndex = 0xFFFFFFFF;
+            baseSlot.m_time = 0;
+            keepBase = 0;
+            updateBase = 1;
+        }
     } else if (anim == 62 && (this->m_movement->m_flags & 0x2200000)) {
         keepTorso = 0;
         updateTorso = 1;
