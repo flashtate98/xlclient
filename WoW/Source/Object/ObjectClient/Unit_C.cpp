@@ -2617,8 +2617,16 @@ static void ChargeLog(const CGUnit_C* unit, const char* format, ...);    // Not 
 static const char* AnimName(uint32_t anim);                             // Not in the original: FlashWOW, same place
 
 static const SeatedHoldAnim kSeatedHoldAnims[] = {
-    { 901137, 1330 },    // Quiet Contemplation (Earthen, mod-retail-racials): ArtOffLoop, the crystal held up
+    { 901137, 1330 },    // Quiet Contemplation (Earthen, mod-retail-racials): ArtOffLoop, the book held up
 };
+
+// Every few loops of the hold, the right arm alone takes a bite (EmoteEat) of what it holds and goes back, as
+// Retail's Quiet Contemplation nibbles its gem while reading. Key bone 3 is the right arm (see OnKeyBoneAnimEnd's
+// weapon unsheathing).
+static constexpr uint32_t kSeatedBiteArmKeyBone = 3;
+static constexpr uint32_t kSeatedBiteAnim = 61;           // EmoteEat
+static constexpr uint32_t kSeatedBiteEveryLoops = 3;      // ArtOffLoop is about 2 sec
+static std::unordered_map<uint64_t, uint32_t> s_seatedHoldLoops;
 
 static const SeatedHoldAnim* FindSeatedHoldAura(int32_t spellId) {
     for (const SeatedHoldAnim& hold : kSeatedHoldAnims) {
@@ -16719,9 +16727,32 @@ void CGUnit_C::OnKeyBoneAnimEnd(CM2Model* model, uint32_t boneId, uint32_t seque
 
     // Not in the original: FlashWOW, the seated holds. A torso animation ending is let go unless it is an upper body
     // animation, and the hold isn't one: it came off every loop, showing the plain sit for a moment (Animations.log,
-    // every 2 sec). The hold loops on the torso instead.
+    // every 2 sec). The hold loops on the torso instead, and every few loops the right arm takes a bite.
     if (static_cast<int32_t>(boneId) == this->m_torsoKeyBone && IsSeatedHoldAnim(anim) && this->GetClientStandState() == UNIT_SITTING) {
         this->SetKeyBoneSequence(model, boneId, anim, 0xFFFFFFFF, 0, 1.0f, 0, 1, 0);
+
+        if (s_seatedHoldLoops.size() > 4096) {
+            s_seatedHoldLoops.clear();
+        }
+
+        uint32_t& loops = s_seatedHoldLoops[this->m_obj->m_guid.m_guid];
+        uint32_t bite = this->ResolveAnimForModel(kSeatedBiteAnim, nullptr);
+
+        if (++loops % kSeatedBiteEveryLoops == 0 && bite == kSeatedBiteAnim && model->HasBone(kSeatedBiteArmKeyBone)) {
+            this->SetKeyBoneSequence(model, kSeatedBiteArmKeyBone, bite, 0xFFFFFFFF, 0, 1.0f, 1, 1, 0);
+
+            if (this->m_obj->m_guid == ClntObjMgrGetActivePlayer()) {
+                ChargeLog(this, "seated hold: a bite (%u %s) on the right arm, loop %u", bite, AnimName(bite), loops);
+            }
+        }
+
+        this->UpdateObjectEffectAnimationStates();
+        return;
+    }
+
+    // The bite done, the right arm goes back to the hold on the torso.
+    if (boneId == kSeatedBiteArmKeyBone && sequenceId == kSeatedBiteAnim && model && model->IsLoaded(0, 0)) {
+        model->UnsetBoneSequence(boneId, 1, 1);
         this->UpdateObjectEffectAnimationStates();
         return;
     }
@@ -18261,6 +18292,14 @@ void CGUnit_C::OnAuraRemoved(uint32_t index, uint8_t a3, AuraData* aura, int32_t
     if (FindSeatedHoldAura(spellId)) {    // Not in the original: FlashWOW, the seated hold ends with its aura
         if (this->m_obj->m_guid == ClntObjMgrGetActivePlayer()) {
             ChargeLog(this, "seated hold aura %d gone, stand state %u", spellId, this->GetClientStandState());
+        }
+
+        s_seatedHoldLoops.erase(this->m_obj->m_guid.m_guid);
+
+        if (CM2Model* model = this->GetObjectModel()) {    // a bite under way stops with the hold
+            if (model->IsLoaded(0, 0) && model->HasBone(kSeatedBiteArmKeyBone) && model->GetBoneSequenceId(kSeatedBiteArmKeyBone) == kSeatedBiteAnim) {
+                model->UnsetBoneSequence(kSeatedBiteArmKeyBone, 1, 1);
+            }
         }
 
         this->UpdateBaseAnimation(0, -1);
