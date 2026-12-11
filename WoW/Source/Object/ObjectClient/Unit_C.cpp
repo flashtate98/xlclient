@@ -2613,8 +2613,6 @@ struct SeatedHoldAnim {
     uint32_t anim;
 };
 
-static void ChargeLog(const CGUnit_C* unit, const char* format, ...);    // Not in the original: FlashWOW, defined later
-static const char* AnimName(uint32_t anim);                             // Not in the original: FlashWOW, same place
 
 static const SeatedHoldAnim kSeatedHoldAnims[] = {
     { 901137, 1330 },    // Quiet Contemplation (Earthen, mod-retail-racials): ArtOffLoop, the book held up
@@ -2659,14 +2657,7 @@ static bool ChooseSeatedHoldAnim(CGUnit_C* unit, uint32_t* anim) {
     }
 
     for (const SeatedHoldAnim& hold : kSeatedHoldAnims) {
-        bool aura = unit->HasAuraBySpellId(hold.spellId);
-        bool sequence = model->HasSequence(hold.anim);
-
-        if (unit->m_obj->m_guid == ClntObjMgrGetActivePlayer() && (aura || !sequence)) {
-            ChargeLog(unit, "seated hold %u %s: aura %d, model has it %d", hold.anim, AnimName(hold.anim), aura, sequence);
-        }
-
-        if (aura && sequence) {
+        if (unit->HasAuraBySpellId(hold.spellId) && model->HasSequence(hold.anim)) {
             *anim = hold.anim;
             return true;
         }
@@ -2815,10 +2806,6 @@ int32_t CGUnit_C::ChooseStandStateAnim(uint32_t mask, uint32_t* anim) {
                 ChooseSeatedHoldAnim(this, &standAnim);
             }
 
-            if (this->m_obj->m_guid == ClntObjMgrGetActivePlayer()) {
-                ChargeLog(this, "sitting: chose %u %s (last stand state %u, torso %u %s, mask 0x%x)", standAnim, AnimName(standAnim),
-                    this->m_animStandState, this->GetCurrentTorsoAnimId(), AnimName(this->GetCurrentTorsoAnimId()), mask);
-            }
 
             break;
         case UNIT_SLEEPING:
@@ -5389,11 +5376,6 @@ void CGUnit_C::PlayBaseAnimation(uint32_t animId, int32_t flags) {
 
     NoteAbilityAnim(this, animId, anim);    // Not in the original: FlashWOW Retail animations
 
-    // Not in the original: FlashWOW, what takes a seated hold's place (logged for the player)
-    if (this->m_obj->m_guid == ClntObjMgrGetActivePlayer() && IsSeatedHoldAnim(this->GetCurrentTorsoAnimId()) && anim != this->GetCurrentTorsoAnimId()) {
-        ChargeLog(this, "seated hold %u replaced by %u %s (asked for %u, flags 0x%x)", this->GetCurrentTorsoAnimId(), anim, AnimName(anim), animId, flags);
-    }
-
     M2BoneSequenceInfo mount;
     M2BoneSequenceInfo base;
     M2BoneSequenceInfo torso;
@@ -5529,11 +5511,6 @@ void CGUnit_C::PlayBaseAnimation(uint32_t animId, int32_t flags) {
             keepTorso = 0;
             updateTorso = 1;
             torsoSlot = newSlot;
-        }
-
-        if (this->m_obj->m_guid == ClntObjMgrGetActivePlayer()) {
-            ChargeLog(this, "seated hold %u %s on the torso; base was %u %s, torso was %u %s", anim, AnimName(anim),
-                base.m_sequenceId, AnimName(base.m_sequenceId), torso.m_sequenceId, AnimName(torso.m_sequenceId));
         }
 
         if (base.m_sequenceId != sit) {
@@ -16769,9 +16746,6 @@ void CGUnit_C::OnKeyBoneAnimEnd(CM2Model* model, uint32_t boneId, uint32_t seque
 
             CM2Model::SetNextBlendTime(0);
 
-            if (this->m_obj->m_guid == ClntObjMgrGetActivePlayer()) {
-                ChargeLog(this, "seated hold: a bite (%u %s) on the right arm and head, loop %u", bite, AnimName(bite), loops);
-            }
         }
 
         this->UpdateObjectEffectAnimationStates();
@@ -18334,10 +18308,6 @@ void CGUnit_C::OnAuraRemoved(uint32_t index, uint8_t a3, AuraData* aura, int32_t
     UnitCombatLogAuraAddedOrRemoved(this, aura, &spell, a3, 0);
 
     if (FindSeatedHoldAura(spellId)) {    // Not in the original: FlashWOW, the seated hold ends with its aura
-        if (this->m_obj->m_guid == ClntObjMgrGetActivePlayer()) {
-            ChargeLog(this, "seated hold aura %d gone, stand state %u", spellId, this->GetClientStandState());
-        }
-
         s_seatedHoldLoops.erase(this->m_obj->m_guid.m_guid);
 
         if (CM2Model* model = this->GetObjectModel()) {    // a bite, or the eased-back hold, stops with the aura
@@ -18380,10 +18350,6 @@ void CGUnit_C::OnAuraAdded(uint32_t index, uint8_t a3, AuraData* aura, int32_t s
     }
 
     if (FindSeatedHoldAura(spellId)) {    // Not in the original: FlashWOW, an aura that holds an animation while seated
-        if (this->m_obj->m_guid == ClntObjMgrGetActivePlayer()) {
-            ChargeLog(this, "seated hold aura %d came, stand state %u", spellId, this->GetClientStandState());
-        }
-
         this->UpdateBaseAnimation(0, -1);
     }
 
