@@ -2620,13 +2620,25 @@ static const SeatedHoldAnim kSeatedHoldAnims[] = {
     { 901137, 1330 },    // Quiet Contemplation (Earthen, mod-retail-racials): ArtOffLoop, the book held up
 };
 
-// Every few loops of the hold, the right arm alone takes a bite (EmoteEat) of what it holds and goes back, as
-// Retail's Quiet Contemplation nibbles its gem while reading. Key bone 3 is the right arm (see OnKeyBoneAnimEnd's
-// weapon unsheathing).
-static constexpr uint32_t kSeatedBiteArmKeyBone = 3;
+// Every few loops of the hold, the right arm and the head take a bite (EmoteEat) of what the hand holds while the
+// left arm keeps the book, as Retail's Quiet Contemplation nibbles its gem while reading. Key bones 3 and 6 are the
+// right arm (see OnKeyBoneAnimEnd's weapon unsheathing) and the head.
+static constexpr uint32_t kSeatedBiteKeyBones[] = { 3, 6 };
 static constexpr uint32_t kSeatedBiteAnim = 61;           // EmoteEat
 static constexpr uint32_t kSeatedBiteEveryLoops = 3;      // ArtOffLoop is about 2 sec
+static constexpr uint32_t kSeatedBiteBlendInMs = 250;
+static constexpr uint32_t kSeatedBiteBlendOutMs = 450;    // a bone let go blends in 150 ms: too snappy
 static std::unordered_map<uint64_t, uint32_t> s_seatedHoldLoops;
+
+static bool IsSeatedBiteKeyBone(uint32_t boneId) {
+    for (uint32_t bone : kSeatedBiteKeyBones) {
+        if (bone == boneId) {
+            return true;
+        }
+    }
+
+    return false;
+}
 
 static const SeatedHoldAnim* FindSeatedHoldAura(int32_t spellId) {
     for (const SeatedHoldAnim& hold : kSeatedHoldAnims) {
@@ -16738,11 +16750,19 @@ void CGUnit_C::OnKeyBoneAnimEnd(CM2Model* model, uint32_t boneId, uint32_t seque
         uint32_t& loops = s_seatedHoldLoops[this->m_obj->m_guid.m_guid];
         uint32_t bite = this->ResolveAnimForModel(kSeatedBiteAnim, nullptr);
 
-        if (++loops % kSeatedBiteEveryLoops == 0 && bite == kSeatedBiteAnim && model->HasBone(kSeatedBiteArmKeyBone)) {
-            this->SetKeyBoneSequence(model, kSeatedBiteArmKeyBone, bite, 0xFFFFFFFF, 0, 1.0f, 1, 1, 0);
+        if (++loops % kSeatedBiteEveryLoops == 0 && bite == kSeatedBiteAnim) {
+            CM2Model::SetNextBlendTime(kSeatedBiteBlendInMs);
+
+            for (uint32_t bone : kSeatedBiteKeyBones) {
+                if (model->HasBone(bone)) {
+                    this->SetKeyBoneSequence(model, bone, bite, 0xFFFFFFFF, 0, 1.0f, 1, 1, 0);
+                }
+            }
+
+            CM2Model::SetNextBlendTime(0);
 
             if (this->m_obj->m_guid == ClntObjMgrGetActivePlayer()) {
-                ChargeLog(this, "seated hold: a bite (%u %s) on the right arm, loop %u", bite, AnimName(bite), loops);
+                ChargeLog(this, "seated hold: a bite (%u %s) on the right arm and head, loop %u", bite, AnimName(bite), loops);
             }
         }
 
@@ -16750,9 +16770,25 @@ void CGUnit_C::OnKeyBoneAnimEnd(CM2Model* model, uint32_t boneId, uint32_t seque
         return;
     }
 
-    // The bite done, the right arm goes back to the hold on the torso.
-    if (boneId == kSeatedBiteArmKeyBone && sequenceId == kSeatedBiteAnim && model && model->IsLoaded(0, 0)) {
-        model->UnsetBoneSequence(boneId, 1, 1);
+    // The bite done, the right arm and head ease back into the hold: the hold itself, in step with the torso's, over a
+    // longer blend than letting the bone go would give. They let go of it at its loop's end, unseen.
+    if (IsSeatedBiteKeyBone(boneId) && sequenceId == kSeatedBiteAnim && model && model->IsLoaded(0, 0)) {
+        M2BoneSequenceInfo hold;
+
+        if (this->m_torsoKeyBone != -1 && model->GetBoneSequenceInfo(this->m_torsoKeyBone, hold) && IsSeatedHoldAnim(hold.m_sequenceId)) {
+            CM2Model::SetNextBlendTime(kSeatedBiteBlendOutMs);
+
+            for (uint32_t bone : kSeatedBiteKeyBones) {
+                if (model->HasBone(bone) && model->GetBoneSequenceId(bone) == kSeatedBiteAnim) {
+                    this->SetKeyBoneSequence(model, bone, hold.m_sequenceId, hold.m_variationIndex, hold.m_time, hold.m_speed, 1, 1, 0);
+                }
+            }
+
+            CM2Model::SetNextBlendTime(0);
+        } else {
+            model->UnsetBoneSequence(boneId, 1, 1);
+        }
+
         this->UpdateObjectEffectAnimationStates();
         return;
     }
@@ -18296,9 +18332,15 @@ void CGUnit_C::OnAuraRemoved(uint32_t index, uint8_t a3, AuraData* aura, int32_t
 
         s_seatedHoldLoops.erase(this->m_obj->m_guid.m_guid);
 
-        if (CM2Model* model = this->GetObjectModel()) {    // a bite under way stops with the hold
-            if (model->IsLoaded(0, 0) && model->HasBone(kSeatedBiteArmKeyBone) && model->GetBoneSequenceId(kSeatedBiteArmKeyBone) == kSeatedBiteAnim) {
-                model->UnsetBoneSequence(kSeatedBiteArmKeyBone, 1, 1);
+        if (CM2Model* model = this->GetObjectModel()) {    // a bite, or the eased-back hold, stops with the aura
+            if (model->IsLoaded(0, 0)) {
+                for (uint32_t bone : kSeatedBiteKeyBones) {
+                    uint32_t playing = model->HasBone(bone) ? model->GetBoneSequenceId(bone) : 0xFFFFFFFF;
+
+                    if (playing == kSeatedBiteAnim || IsSeatedHoldAnim(playing)) {
+                        model->UnsetBoneSequence(bone, 1, 1);
+                    }
+                }
             }
         }
 
