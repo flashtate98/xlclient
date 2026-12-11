@@ -16751,6 +16751,14 @@ void CGUnit_C::OnKeyBoneAnimEnd(CM2Model* model, uint32_t boneId, uint32_t seque
         uint32_t bite = this->ResolveAnimForModel(kSeatedBiteAnim, nullptr);
 
         if (++loops % kSeatedBiteEveryLoops == 0 && bite == kSeatedBiteAnim) {
+            // A bone that only follows the torso has no pose of its own to blend from, and the bite snapped the arm
+            // to her mouth: it first takes the hold itself, unseen (the torso's loop just began), then blends.
+            for (uint32_t bone : kSeatedBiteKeyBones) {
+                if (model->HasBone(bone)) {
+                    this->SetKeyBoneSequence(model, bone, anim, 0xFFFFFFFF, 0, 1.0f, 0, 1, 0);
+                }
+            }
+
             CM2Model::SetNextBlendTime(kSeatedBiteBlendInMs);
 
             for (uint32_t bone : kSeatedBiteKeyBones) {
