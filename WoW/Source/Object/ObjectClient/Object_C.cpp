@@ -1436,12 +1436,29 @@ void CGObject_C::AuraDecayHandler(CM2Model* model, uint32_t boneId, uint32_t seq
     }
 }
 
+// Not in the original: FlashWOW Retail spell effects. Some Retail aura models end on a Decay too quick to read as a
+// fade: Spirit of Nobundo's water (FX_WaterElementalAreaTriggerVisuals_Aura) decays in 133 ms and seemed to vanish.
+// A Decay shorter than this plays slower, to last this long.
+static constexpr uint32_t kMinAuraDecayMs = 600;
+
+static float AuraDecaySpeed(CM2Model* model) {
+    M2SequenceInfo info;
+    info.Clear();
+    model->GetSequenceInfo(159, 0, info);
+
+    if (info.m_animId != 159 || !info.m_duration || info.m_duration >= kMinAuraDecayMs) {
+        return 1.0f;
+    }
+
+    return static_cast<float>(info.m_duration) / static_cast<float>(kMinAuraDecayMs);
+}
+
 // VERIFY: 8bec8c39 auto
 // OFFSET: 0x00743250
 void CGObject_C::OnSpellEffectClear(CEffect* effect) {
     if (effect->m_model && effect->m_model->IsLoaded(0, 0) && effect->m_model->HasSequence(159)) {
         effect->m_flags &= ~0x1000;
-        effect->m_model->SetBoneSequence(0xFFFFFFFF, 159, 0xFFFFFFFF, 0, 1.0f, 1, 1);
+        effect->m_model->SetBoneSequence(0xFFFFFFFF, 159, 0xFFFFFFFF, 0, AuraDecaySpeed(effect->m_model), 1, 1);    // Not in the original: FlashWOW, the speed
         effect->m_model->SetSequenceCallback(reinterpret_cast<void*>(&CGObject_C::AuraDecayHandler), reinterpret_cast<uintptr_t>(effect));
         return;
     }
