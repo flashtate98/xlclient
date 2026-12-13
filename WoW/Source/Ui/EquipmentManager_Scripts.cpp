@@ -175,7 +175,7 @@ static int32_t Script_GetEquipmentSetLocations(lua_State* L) {
         return 1;
     }
 
-    for (int32_t i = 23; i <= 38; i++) {
+    for (int32_t i = 23; i <= SADDLEBAG_LAST; i = (i == BACKPACK_LAST) ? SADDLEBAG_FIRST : i + 1) {   // FlashWOW: then the Alpaca Saddlebags
         CGItem_C* item = inventory->GetItemPointer(i);
 
         if (!item) {
@@ -186,7 +186,7 @@ static int32_t Script_GetEquipmentSetLocations(lua_State* L) {
             if (set->m_items[pending[j]] == item->m_obj->m_guid) {
                 lua_checkstack(L, 2);
                 lua_pushnumber(L, pending[j] + 1);
-                lua_pushnumber(L, i + 0x2FFFEA);
+                lua_pushnumber(L, 0x300000 + Player_SlotToBackpackIndex(i) + 1);   // FlashWOW: backpack index, so saddlebag slots read as 17-24
                 lua_settable(L, -3);
 
                 if (j + 1 < count) {

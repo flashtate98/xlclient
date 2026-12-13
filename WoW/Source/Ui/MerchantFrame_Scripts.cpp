@@ -631,7 +631,7 @@ static int32_t Script_GetRepairAllCost(lua_State* L) {
         }
     }
 
-    for (uint32_t i = 23; i <= 38; i++) {
+    for (uint32_t i = 23; i <= SADDLEBAG_LAST; i = (i == BACKPACK_LAST) ? SADDLEBAG_FIRST : i + 1) {   // FlashWOW: then the Alpaca Saddlebags
         CGItem_C* item = bag->GetItemPointer(i);
 
         if (item && (item->m_obj->m_type & TYPE_ITEM) && !(item->m_item->m_itemFieldFlags & ITEM_DFLAG_WRAPPED) && item->m_item->m_itemFieldMaxdurability) {
@@ -705,7 +705,7 @@ static int32_t Script_RepairAllItems(lua_State* L) {
         }
     }
 
-    for (uint32_t i = 23; i <= 38; i++) {
+    for (uint32_t i = 23; i <= SADDLEBAG_LAST; i = (i == BACKPACK_LAST) ? SADDLEBAG_FIRST : i + 1) {   // FlashWOW: then the Alpaca Saddlebags
         CGItem_C* item = bag->GetItemPointer(i);
 
         if (item && (item->m_obj->m_type & TYPE_ITEM) && !(item->m_item->m_itemFieldFlags & ITEM_DFLAG_WRAPPED) && item->m_item->m_itemFieldMaxdurability) {

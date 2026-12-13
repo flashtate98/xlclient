@@ -1449,6 +1449,9 @@ void CGItem_C::SignalEvent(CGItem_C* item, uint32_t event) {
             FrameScript_SignalEvent(event, "%d", slot + 1);
         } else if (slot - 23 <= 15) {
             FrameScript_SignalEvent(event, "%d%d", 0, slot - 22);
+        } else if (slot - SADDLEBAG_FIRST <= SADDLEBAG_LAST - SADDLEBAG_FIRST) {
+            // FlashWOW: Alpaca Saddlebags show as backpack slots 17-24
+            FrameScript_SignalEvent(event, "%d%d", 0, Player_SlotToBackpackIndex(slot) + 1);
         } else if ((slot >= 39 && slot <= 66) || slot - 67 <= 6) {
             FrameScript_SignalEvent(event, "%d%d", -1, slot - 38);
         } else if (slot - 86 <= 31) {

@@ -47,6 +47,11 @@ void CGContainerInfo::EnterWorld() {
         ClntObjMgrSetObjMirrorHandler(ClntObjMgrGetActivePlayer(), ID_PLAYER, offset, sizeof(WOWGUID), UpdateInvContents, nullptr, HANDLER_PRIORITY_NORMAL, 1);
     }
 
+    // FlashWOW: Alpaca Saddlebags (inventory slots 150-157)
+    for (uint32_t offset = offsetof(CGPlayerLocalData, m_playerFieldSaddlebagSlot1); offset < offsetof(CGPlayerLocalData, m_playerFarsight); offset += sizeof(WOWGUID)) {
+        ClntObjMgrSetObjMirrorHandler(ClntObjMgrGetActivePlayer(), ID_PLAYER, offset, sizeof(WOWGUID), UpdateInvContents, nullptr, HANDLER_PRIORITY_NORMAL, 1);
+    }
+
     for (uint32_t i = 0; i < sizeof(CGContainerInfo::m_containers) / sizeof(CGContainerInfo::m_containers[0]); i++) {
         CGContainerInfo::m_containers[i] = WOWGUID();
     }
@@ -107,6 +112,11 @@ void CGContainerInfo::LeaveWorld() {
     }
 
     for (uint32_t offset = 0x670; offset <= 0x768; offset += sizeof(WOWGUID)) {
+        ClntObjMgrUnsetObjMirrorHandler(ClntObjMgrGetActivePlayer(), ID_PLAYER, offset, UpdateInvContents, nullptr);
+    }
+
+    // FlashWOW: Alpaca Saddlebags (inventory slots 150-157)
+    for (uint32_t offset = offsetof(CGPlayerLocalData, m_playerFieldSaddlebagSlot1); offset < offsetof(CGPlayerLocalData, m_playerFarsight); offset += sizeof(WOWGUID)) {
         ClntObjMgrUnsetObjMirrorHandler(ClntObjMgrGetActivePlayer(), ID_PLAYER, offset, UpdateInvContents, nullptr);
     }
 }
@@ -180,9 +190,10 @@ bool CGContainerInfo::GetLuaBagAndSlot(lua_State* L, CGBag_C** bag, int32_t* slo
                 break;
 
             case -1:
-                *slot += BACKPACK_FIRST;
+                // FlashWOW: backpack slots 17-24 are the Alpaca Saddlebags (Vulpera only)
+                *slot = Player_BackpackIndexToSlot(*slot);
 
-                if (*slot > BACKPACK_LAST) {
+                if (*slot < 0) {
                     return false;
                 }
 

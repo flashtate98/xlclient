@@ -1,5 +1,6 @@
 #include "Bag_C.h"
 #include "WoW/Common/ComponentCore/Types.h"
+#include "WoW/Source/Object/ObjectClient/Player_C.h"
 #include "WoW/Source/DB/DBClient/DBCacheInstances.h"
 #include "WoW/Source/DB/DBClient/DBClient.h"
 #include "WoW/Source/Object/ItemStats.h"
@@ -14,7 +15,8 @@
 #include "WoW/Source/UIUtil/Tooltip.h"
 
 // STATIC: 0x00A37B10
-static const BAGSLOTRANGE s_bagSlotRanges[8] = { { BACKPACK_FIRST, BACKPACK_LAST }, { INVSLOT_BAG0, INVSLOT_BAG3 }, { KEYRING_FIRST, KEYRING_LAST }, { BANKGENERIC_FIRST, BANKGENERIC_LAST }, { BANKBAG_FIRST, BANKBAG_LAST }, { CURRENCYTOKEN_FIRST, CURRENCYTOKEN_LAST }, { INVSLOT_HEAD, INVSLOT_TABARD }, { BUYBACK_FIRST, BUYBACK_LAST } };
+// FlashWOW: the Alpaca Saddlebags range follows the backpack so searches walk it as part of the backpack.
+static const BAGSLOTRANGE s_bagSlotRanges[9] = { { BACKPACK_FIRST, BACKPACK_LAST }, { SADDLEBAG_FIRST, SADDLEBAG_LAST }, { INVSLOT_BAG0, INVSLOT_BAG3 }, { KEYRING_FIRST, KEYRING_LAST }, { BANKGENERIC_FIRST, BANKGENERIC_LAST }, { BANKBAG_FIRST, BANKBAG_LAST }, { CURRENCYTOKEN_FIRST, CURRENCYTOKEN_LAST }, { INVSLOT_HEAD, INVSLOT_TABARD }, { BUYBACK_FIRST, BUYBACK_LAST } };
 
 // VERIFY: 3944bddf auto
 // OFFSET: 0x00753B00
@@ -105,6 +107,11 @@ int32_t CGBag_C::GetNumFreeInvSlots() {
                 continue;
             }
 
+            // FlashWOW: the saddlebag slots only exist for Vulpera
+            if (slot >= SADDLEBAG_FIRST && slot <= SADDLEBAG_LAST && !Player_HasSaddlebags()) {
+                continue;
+            }
+
             if (slot - INVSLOT_BAG0 <= INVSLOT_BAG3 - INVSLOT_BAG0) {
                 WOWGUID guid = slot < static_cast<uint32_t>(this->m_numSlots) ? this->m_slots[slot] : WOWGUID();
                 CGItem_C* item = static_cast<CGItem_C*>(ClntObjMgrObjectPtr(guid, TYPE_ITEM, __FILE__, __LINE__));
@@ -183,7 +190,7 @@ int32_t CGBag_C::GetNumItems() const {
 // VERIFY: 724d9331 auto
 // OFFSET: 0x00753A50
 static int32_t __stdcall SlotMatchesSearchFlags(uint32_t slot, uint32_t flags) {
-    return (slot <= INVSLOT_TABARD && (flags & BAG_SEARCH_EQUIPMENT)) || (slot - BACKPACK_FIRST <= BACKPACK_LAST - BACKPACK_FIRST && (flags & BAG_SEARCH_BACKPACK)) || (slot - INVSLOT_BAG0 <= INVSLOT_BAG3 - INVSLOT_BAG0 && (flags & BAG_SEARCH_BAG_SLOTS)) || (((slot >= BANKGENERIC_FIRST && slot <= BANKGENERIC_LAST) || slot - BANKBAG_FIRST <= BANKBAG_LAST - BANKBAG_FIRST) && (flags & BAG_SEARCH_BANK)) || (slot - KEYRING_FIRST <= KEYRING_LAST - KEYRING_FIRST && (flags & BAG_SEARCH_KEYRING)) || (slot - CURRENCYTOKEN_FIRST <= CURRENCYTOKEN_LAST - CURRENCYTOKEN_FIRST && (flags & BAG_SEARCH_CURRENCY));
+    return (slot <= INVSLOT_TABARD && (flags & BAG_SEARCH_EQUIPMENT)) || ((slot - BACKPACK_FIRST <= BACKPACK_LAST - BACKPACK_FIRST || slot - SADDLEBAG_FIRST <= SADDLEBAG_LAST - SADDLEBAG_FIRST) && (flags & BAG_SEARCH_BACKPACK)) || (slot - INVSLOT_BAG0 <= INVSLOT_BAG3 - INVSLOT_BAG0 && (flags & BAG_SEARCH_BAG_SLOTS)) || (((slot >= BANKGENERIC_FIRST && slot <= BANKGENERIC_LAST) || slot - BANKBAG_FIRST <= BANKBAG_LAST - BANKBAG_FIRST) && (flags & BAG_SEARCH_BANK)) || (slot - KEYRING_FIRST <= KEYRING_LAST - KEYRING_FIRST && (flags & BAG_SEARCH_KEYRING)) || (slot - CURRENCYTOKEN_FIRST <= CURRENCYTOKEN_LAST - CURRENCYTOKEN_FIRST && (flags & BAG_SEARCH_CURRENCY));
 }
 
 // VERIFY: ddfa3202 auto
@@ -831,14 +838,14 @@ CGItem_C* CGBag_C::FindItem(int32_t (*callback)(const CGItem_C* item, void* para
             uint32_t range = 0;
 
             while (s_bagSlotRanges[range].m_last != index) {
-                if (++range >= 8) {
+                if (++range >= sizeof(s_bagSlotRanges) / sizeof(s_bagSlotRanges[0])) {
                     break;
                 }
             }
 
-            if (range >= 8) {
+            if (range >= sizeof(s_bagSlotRanges) / sizeof(s_bagSlotRanges[0])) {
                 index++;
-            } else if (range >= 7) {
+            } else if (range >= sizeof(s_bagSlotRanges) / sizeof(s_bagSlotRanges[0]) - 1) {
                 index = numSlots;
             } else {
                 index = s_bagSlotRanges[range + 1].m_first;

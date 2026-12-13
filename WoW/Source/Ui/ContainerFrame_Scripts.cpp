@@ -79,6 +79,23 @@ static int32_t Script_GetContainerNumFreeSlots(lua_State* L) {
 
     double index = lua_tonumber(L, 1);
 
+    if (index == 0.0) {
+        // FlashWOW: count the Alpaca Saddlebags too
+        int32_t free = 0;
+
+        for (int32_t i = 0; i < Player_GetBackpackSlots(); i++) {
+            uint32_t slot = Player_BackpackIndexToSlot(i);
+
+            if (slot >= static_cast<uint32_t>(player->m_bag.m_numSlots) || !player->m_bag.m_slots[slot]) {
+                free++;
+            }
+        }
+
+        lua_pushnumber(L, free);
+        lua_pushnumber(L, 0.0);
+        return 2;
+    }
+
     if (index == 0.0 || (index == -1.0 && CGBankInfo::m_banker)) {
         uint32_t first = index == 0.0 ? BACKPACK_FIRST : BANKGENERIC_FIRST;
         uint32_t last = index == 0.0 ? BACKPACK_LAST : BANKGENERIC_LAST;
@@ -123,7 +140,7 @@ static int32_t Script_GetContainerNumSlots(lua_State* L) {
         int32_t index = static_cast<int32_t>(lua_tonumber(L, 1)) - 1;
 
         if (index == -1) {
-            slots = 16.0;
+            slots = Player_GetBackpackSlots();   // FlashWOW: 24 for Vulpera (Alpaca Saddlebags)
         } else if (index == -2) {
             slots = 28.0;
         } else if (index == -3 || index == -5) {
@@ -887,11 +904,14 @@ static int32_t Script_GetContainerFreeSlots(lua_State* L) {
     double index = lua_tonumber(L, 1);
 
     if (index == 0.0) {
-        for (int32_t i = 23; i <= 38; i++) {
+        // FlashWOW: walk the backpack by index so the Alpaca Saddlebags (17-24) count for Vulpera only
+        for (int32_t index = 0; index < Player_GetBackpackSlots(); index++) {
+            int32_t i = Player_BackpackIndexToSlot(index);
+
             if (static_cast<uint32_t>(i) >= static_cast<uint32_t>(player->m_bag.m_numSlots) || !player->m_bag.m_slots[i]) {
                 lua_checkstack(L, 2);
                 lua_pushnumber(L, count);
-                lua_pushnumber(L, i - 22);
+                lua_pushnumber(L, index + 1);
                 lua_settable(L, -3);
                 count++;
             }

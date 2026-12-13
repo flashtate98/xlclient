@@ -600,4 +600,11 @@ int32_t GetModalNextSpell();
 uint32_t GetVisibleAuraEffectDisplay();
 uint32_t GetVisibleAuraEffectFlags();
 
+// FlashWOW: Alpaca Saddlebags. Vulpera get 8 more backpack slots, stored in inventory slots 150-157.
+// Backpack index 0-15 is BACKPACK_FIRST..BACKPACK_LAST, 16-23 is SADDLEBAG_FIRST..SADDLEBAG_LAST.
+bool Player_HasSaddlebags();
+int32_t Player_GetBackpackSlots();
+int32_t Player_BackpackIndexToSlot(int32_t index);
+int32_t Player_SlotToBackpackIndex(uint32_t slot);
+
 #endif
