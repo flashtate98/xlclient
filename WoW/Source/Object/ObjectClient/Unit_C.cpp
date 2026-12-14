@@ -2667,8 +2667,10 @@ static bool ChooseSeatedHoldAnim(CGUnit_C* unit, uint32_t* anim) {
 }
 
 // Not in the original: FlashWOW. Auras that put their unit on a mount in mid-air whose model glides with a Retail
-// animation 3.3.5 never asks for: while the aura is up, the mount plays it in place of the jump and fall animations,
-// and the unit steers its fall (CMovementShared::IsGliding).
+// animation 3.3.5 never asks for: while the aura is up, the mount plays it in place of the Fall loop, and the unit
+// steers its fall (CMovementShared::IsGliding). Only the loop is swapped: the unit's animation state waits for the
+// mount to finish JumpStart and JumpEnd by their own IDs, so those stay, and the glide's end is reported as Fall's
+// (MountAnimEndHandler).
 struct GlideMountAnim {
     int32_t spellId;
     uint32_t anim;
@@ -5508,8 +5510,8 @@ void CGUnit_C::PlayBaseAnimation(uint32_t animId, int32_t flags) {
             mountSlot = newSlot;
             mountSlot.m_sequenceId = this->ResolveAnimForModel(anim, this->m_mountModel);
 
-            // FlashWOW: a gliding mount glides instead of jumping or falling (kGlideMountAnims)
-            if (IsAirborneAnim(anim)) {
+            // FlashWOW: a gliding mount glides instead of falling (kGlideMountAnims)
+            if (anim == ANIM_FALL) {
                 const GlideMountAnim* glide = FindGlideAura(this);
 
                 if (glide && this->m_mountModel->IsLoaded(0, 0) && this->m_mountModel->HasSequence(glide->anim)) {
@@ -23406,6 +23408,14 @@ void CGUnit_C::MountAnimEndCallback(CM2Model* model, uint32_t boneId, uint32_t s
 // VERIFY: 3001c8a3 auto
 // OFFSET: 0x0073BFF0
 void CGUnit_C::MountAnimEndHandler(CM2Model* model, uint32_t boneId, uint32_t sequenceId, int32_t interrupted, uint32_t time) {
+    // FlashWOW: a glide stands in for the Fall loop (kGlideMountAnims); report it as Fall
+    for (const GlideMountAnim& glide : kGlideMountAnims) {
+        if (sequenceId == glide.anim) {
+            sequenceId = ANIM_FALL;
+            break;
+        }
+    }
+
     if (this->m_awaitingEndAnimId == static_cast<int32_t>(sequenceId)) {
         this->m_awaitingEndAnimId = -1;
     }
