@@ -99,11 +99,26 @@ CMovementShared::CMovementShared(const WOWGUID& transportGuid, const C3Vector& p
     this->m_hoverHeight = 1.0f;
 }
 
+// Not in the original: FlashWOW. 3.3.5 keeps a falling unit's heading and speed from the moment it left the
+// ground. While gliding (Pterrordax Swoop, mod-retail-racials) the unit instead always moves forward at
+// kGlideSpeed, where it faces, and turning curves its path, as Retail's gliders do. Gravity is untouched: the
+// glide's slow fall still sets how fast it comes down.
+static constexpr float kGlideSpeed = 14.0f;     // yards/sec; the server's Forward Thrust launches at the same speed
+
+bool MovementOwnerGlides(WOWGUID guid);         // Unit_C.cpp: does the owner have a gliding aura?
+
+bool CMovementShared::IsGliding() const {
+    return (this->m_flags & MOVEMENTFLAG_FALLING) && (this->m_flags & MOVEMENTFLAG_SAFE_FALL) &&
+        this->m_ownerGuid && MovementOwnerGlides(*this->m_ownerGuid);
+}
+
 // VERIFY: 6ed825ce auto
 // OFFSET: 0x009880C0
 void CMovementShared::CalcCurrentSpeed(int32_t force) {
     if (!(this->m_flags & MOVEMENTFLAG_FALLING) || force) {
         this->m_currentSpeed = this->GetBaseSpeed(force);
+    } else if (this->IsGliding()) {
+        this->m_currentSpeed = kGlideSpeed;
     }
 }
 
@@ -176,6 +191,11 @@ void CMovementShared::ComputeSplineDurationModifier(float progress) {
 // OFFSET: 0x00987EF0
 void CMovementShared::CalcDirection(int32_t force) {
     if ((this->m_flags & MOVEMENTFLAG_FALLING) && !force) {
+        // FlashWOW: a glide always heads where the unit faces (see IsGliding)
+        if (this->IsGliding()) {
+            this->CalcDirection();
+        }
+
         return;
     }
 
@@ -982,7 +1002,7 @@ uint32_t CMovementShared::PlotUnitMovement(uint32_t time, C3Vector* move, float*
             *facing = this->PlotFacing(dt);
         }
 
-        if (!(this->m_flags & MOVEMENTFLAG_FALLING)) {
+        if (!(this->m_flags & MOVEMENTFLAG_FALLING) || this->IsGliding()) {
             mode = 2;
         }
     }
@@ -1009,6 +1029,11 @@ uint32_t CMovementShared::PlotUnitMovement(uint32_t time, C3Vector* move, float*
 
     if (flags & (MOVEMENTFLAG_STRAFE_LEFT | MOVEMENTFLAG_STRAFE_RIGHT)) {
         mode |= 4;
+    }
+
+    // FlashWOW: a glide keeps going forward, keys or not, and curves while turning (see IsGliding)
+    if ((flags & MOVEMENTFLAG_FALLING) && this->IsGliding()) {
+        mode = (mode & 2) | 1;
     }
 
     switch (mode) {

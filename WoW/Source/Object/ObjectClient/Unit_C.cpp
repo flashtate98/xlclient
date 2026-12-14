@@ -2666,6 +2666,33 @@ static bool ChooseSeatedHoldAnim(CGUnit_C* unit, uint32_t* anim) {
     return false;
 }
 
+// Not in the original: FlashWOW. Auras that put their unit on a mount in mid-air whose model glides with a Retail
+// animation 3.3.5 never asks for: while the aura is up, the mount plays it in place of the jump and fall animations,
+// and the unit steers its fall (CMovementShared::IsGliding).
+struct GlideMountAnim {
+    int32_t spellId;
+    uint32_t anim;
+};
+
+static const GlideMountAnim kGlideMountAnims[] = {
+    { 901203, 364 },     // Pterrordax Swoop (Zandalari, mod-retail-racials): the pterrordax's glide
+};
+
+static const GlideMountAnim* FindGlideAura(CGUnit_C* unit) {
+    for (const GlideMountAnim& glide : kGlideMountAnims) {
+        if (unit->HasAuraBySpellId(glide.spellId)) {
+            return &glide;
+        }
+    }
+
+    return nullptr;
+}
+
+bool MovementOwnerGlides(WOWGUID guid) {
+    CGUnit_C* unit = static_cast<CGUnit_C*>(ClntObjMgrObjectPtr(guid, TYPE_UNIT, __FILE__, __LINE__));
+    return unit && FindGlideAura(unit);
+}
+
 static bool IsSeatedHoldAnim(uint32_t anim) {
     for (const SeatedHoldAnim& hold : kSeatedHoldAnims) {
         if (hold.anim == anim) {
@@ -5480,6 +5507,15 @@ void CGUnit_C::PlayBaseAnimation(uint32_t animId, int32_t flags) {
         if (IsFullBodyAnim(anim)) {
             mountSlot = newSlot;
             mountSlot.m_sequenceId = this->ResolveAnimForModel(anim, this->m_mountModel);
+
+            // FlashWOW: a gliding mount glides instead of jumping or falling (kGlideMountAnims)
+            if (IsAirborneAnim(anim)) {
+                const GlideMountAnim* glide = FindGlideAura(this);
+
+                if (glide && this->m_mountModel->IsLoaded(0, 0) && this->m_mountModel->HasSequence(glide->anim)) {
+                    mountSlot.m_sequenceId = glide->anim;
+                }
+            }
         }
 
         if (!IsFullBodyAnim(anim) && IsUpperBodyAnim(anim)) {

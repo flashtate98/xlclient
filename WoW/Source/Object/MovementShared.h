@@ -96,6 +96,8 @@ class CMovementShared : public CPassenger {
     C3Vector GetPosition() const;
     void Hover(int32_t enable);
     int32_t IsFalling() const;
+    // Not in the original: FlashWOW. A glide (Pterrordax Swoop): falling under slow fall with a gliding aura.
+    bool IsGliding() const;
     int32_t IsFallingSwimmingFlying() const;
     int32_t IsGravityDisabled() const;
     int32_t IsJumpingUp() const;
