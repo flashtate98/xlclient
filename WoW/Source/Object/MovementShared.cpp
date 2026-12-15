@@ -1518,7 +1518,8 @@ void CMovementShared::SetRawFacing(float facing) {
         int32_t falling = this->m_flags & MOVEMENTFLAG_FALLING;
         this->m_facing = facing;
 
-        if (!falling) {
+        // FlashWOW: a glide follows mouse turning too (see IsGliding); this is the path right-click turning takes
+        if (!falling || this->IsGliding()) {
             this->UpdateAnchors(0);
         }
     }
