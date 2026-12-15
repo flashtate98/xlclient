@@ -554,7 +554,7 @@ void CEffect::AddAnimKitEffect(int32_t spellId, const SpellVisualKitRec* kit, co
 }
 
 // STATIC: 0x00A32AF4
-static const int32_t s_specialUnitEffectAttachments[] = { 50, 50, 17, 17, 19, 19, 19, 17, 19, 19, 34, 19, 19, 53 };    // FlashWOW: + Cataclysm's 12 and 13
+static const int32_t s_specialUnitEffectAttachments[] = { 50, 50, 17, 17, 19, 19, 19, 17, 19, 19, 34, 19, 19, 19 };    // FlashWOW: + Cataclysm's 12 and 13, both at the feet (Cataclysm's 53 for 13 is the Worgen's chest)
 
 // VERIFY: f48d6796 auto
 // OFFSET: 0x006F8F40

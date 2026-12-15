@@ -7667,6 +7667,34 @@ struct AlteredFormTransitionState {
 // the new body appears a quarter second in, inside the puff, rather than before it.
 static constexpr uint32_t kAlteredFormQuickSwapMs = 250;
 
+// FlashWOW Two Forms: set by the server (mod-retail-customization) with a form change the player asked for (Two Forms,
+// cast by hand). Only such a change plays the full transformation; any other (combat, Darkflight, Running Wild, Calm
+// the Wolf, a bot) is a quick one. Free in 3.3.5's UNIT_FLAG2.
+static constexpr uint32_t kAlteredFormAnimateFlag2 = 0x00100000;
+
+// The change's puff. The full one is attached at the feet, under the standing animation. The quick one is placed
+// on the ground where the change happens rather than on the feet, which bob and lean with the run and took its
+// ground glow under the terrain.
+static void PlayAlteredFormEffect(CGUnit_C* unit, int32_t type) {
+    void* memory = SMemAlloc(sizeof(CEffect), __FILE__, __LINE__, 0);
+    CEffect* effect = memory ? new (memory) CEffect() : nullptr;
+
+    if (!effect) {
+        return;
+    }
+
+    WOWGUID guid = unit->m_obj->m_guid;
+
+    if (type == SPECIALEFFECT_ALTEREDFORMQUICK) {
+        effect->AddSpecialByPosition(type, unit->GetPosition(), &guid, 0x20, CGObject_C::EffectOnceHandler);
+    } else {
+        effect->AddSpecialEffect(type, guid, CGObject_C::EffectOnceHandler);
+        effect->m_flags |= 0x20;
+    }
+
+    effect->Release();
+}
+
 static std::unordered_map<uint64_t, AlteredFormTransitionState> s_alteredFormTransitions;
 
 bool AlteredFormTransitionPending(uint64_t guid) {
@@ -7769,7 +7797,15 @@ void CGUnit_C::UpdateAlteredFormTransition() {
                 return;
             }
         } else if (moving) {
+            // FlashWOW: and it becomes a quick change: the full puff stops, the quick one plays
             state.anim = 0;
+            const SpellVisualEffectNameRec* full = GetSpecialSpellVisualEffectNameRec(SPECIALEFFECT_ALTEREDFORM);
+
+            if (full) {
+                CEffect::DestroyMatchingEffects(this, full, 19, 0, 0, nullptr);
+            }
+
+            PlayAlteredFormEffect(this, SPECIALEFFECT_ALTEREDFORMQUICK);
         } else if (elapsed < state.swapAt) {
             UpdateAlteredFormArms(this, state, elapsed);
             return;
@@ -26144,20 +26180,12 @@ void CGUnit_C::OnFlag2Changed(uint32_t oldFlags) {
         RetailCustomizationFlushDeferred(this->m_obj->m_guid.m_guid);
 #endif
         const bool fromAltered = (oldFlags & kAlteredFormFlag2) != 0;
-        bool animated = this->StartAlteredFormTransition(fromAltered);
+        const bool animate = (this->m_unit->m_unitFieldFlags2 & kAlteredFormAnimateFlag2) != 0;
+        bool animated = animate && this->StartAlteredFormTransition(fromAltered);
 
-        // FlashWOW: the change's own puff with its animation (Cataclysm's special unit effect 13), so it shows however
-        // the form changed (Two Forms, Darkflight, Calm the Wolf) and only when the change is animated
+        // FlashWOW: the change's own puff with its animation (Cataclysm's special unit effect 13)
         if (animated) {
-            void* memory = SMemAlloc(sizeof(CEffect), __FILE__, __LINE__, 0);
-            CEffect* effect = memory ? new (memory) CEffect() : nullptr;
-
-            if (effect) {
-                WOWGUID guid = this->m_obj->m_guid;
-                effect->AddSpecialEffect(SPECIALEFFECT_ALTEREDFORM, guid, CGObject_C::EffectOnceHandler);
-                effect->m_flags |= 0x20;
-                effect->Release();
-            }
+            PlayAlteredFormEffect(this, SPECIALEFFECT_ALTEREDFORM);
         }
 
         // FlashWOW: no animation, so Cataclysm's quick change, for a race whose change is animated (Worgen) and a body
@@ -26170,17 +26198,7 @@ void CGUnit_C::OnFlag2Changed(uint32_t oldFlags) {
             state.swapAt = kAlteredFormQuickSwapMs;
             state.quick = true;
             s_alteredFormTransitions[this->m_obj->m_guid.m_guid] = state;
-
-            void* memory = SMemAlloc(sizeof(CEffect), __FILE__, __LINE__, 0);
-            CEffect* effect = memory ? new (memory) CEffect() : nullptr;
-
-            if (effect) {
-                WOWGUID guid = this->m_obj->m_guid;
-                effect->AddSpecialEffect(SPECIALEFFECT_ALTEREDFORMQUICK, guid, CGObject_C::EffectOnceHandler);
-                effect->m_flags |= 0x20;
-                effect->Release();
-            }
-
+            PlayAlteredFormEffect(this, SPECIALEFFECT_ALTEREDFORMQUICK);
             animated = true;
         }
 #if defined(WOWDECOMP_RETAIL_MODELS)
