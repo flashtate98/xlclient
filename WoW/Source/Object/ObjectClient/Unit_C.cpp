@@ -2695,6 +2695,62 @@ bool MovementOwnerGlides(WOWGUID guid) {
     return unit && FindGlideAura(unit);
 }
 
+// Not in the original: FlashWOW, Cataclysm's self-mount (CGUnit_C::IsMountSelf, s_animSetMountSelfGround). A player
+// mounted on their own display (Running Wild: the server mounts a Worgen on their native display) has no mount model;
+// their own body plays its MountSelf animations in place of the ground ones. The animation state still asks for, and
+// waits on, the ground IDs, so a MountSelf animation's end is reported as its ground animation's (AnimEndHandler).
+struct SelfMountAnim {
+    uint32_t ground;
+    uint32_t self;
+};
+
+static const SelfMountAnim kSelfMountAnims[] = {
+    { 0, 618 },      // Stand: MountSelfIdle
+    { 4, 620 },      // Walk
+    { 5, 622 },      // Run
+    { 143, 624 },    // Sprint
+    { 13, 634 },     // Walk backwards
+    { 11, 630 },     // Shuffle left
+    { 12, 632 },     // Shuffle right
+    { 37, 640 },     // Jump start
+    { 38, 638 },     // Jump
+    { 39, 642 },     // Jump end
+    { 187, 644 },    // Jump land run
+    { 40, 648 },     // Fall
+    { 94, 636 },     // Mount special (space while standing)
+};
+
+static bool IsMountSelf(const CGUnit_C* unit) {
+    return (unit->m_obj->m_type & TYPE_PLAYER) && unit->m_mountDisplayId > 0 && !(unit->m_clientFlags & 0x10000000) &&
+        unit->m_mountDisplayId == static_cast<int32_t>(unit->m_unit->m_unitFieldNativedisplayid);
+}
+
+// The animation a self-mounted unit's body plays for `anim`, when its model has it.
+static uint32_t SelfMountAnimFor(CGUnit_C* unit, uint32_t anim) {
+    if (!IsMountSelf(unit) || !unit->m_worldModel || !unit->m_worldModel->IsLoaded(0, 0)) {
+        return anim;
+    }
+
+    for (const SelfMountAnim& entry : kSelfMountAnims) {
+        if (entry.ground == anim) {
+            return unit->m_worldModel->HasSequence(entry.self) ? entry.self : anim;
+        }
+    }
+
+    return anim;
+}
+
+// A MountSelf animation's ground animation, for the animation state; any other animation as it is.
+static uint32_t GroundAnimForSelfMount(uint32_t anim) {
+    for (const SelfMountAnim& entry : kSelfMountAnims) {
+        if (entry.self == anim) {
+            return entry.ground;
+        }
+    }
+
+    return anim;
+}
+
 static bool IsSeatedHoldAnim(uint32_t anim) {
     for (const SeatedHoldAnim& hold : kSeatedHoldAnims) {
         if (hold.anim == anim) {
@@ -3818,6 +3874,16 @@ int32_t IsLocomotionAnimId(uint32_t animId) {
         case 143:
         case 187:
         case 223:
+        case 620:    // FlashWOW: the MountSelf locomotion (kSelfMountAnims)
+        case 622:
+        case 624:
+        case 630:
+        case 632:
+        case 634:
+        case 638:
+        case 640:
+        case 642:
+        case 644:
             return 1;
         default:
             return 0;
@@ -5402,6 +5468,8 @@ void CGUnit_C::PlayBaseAnimation(uint32_t animId, int32_t flags) {
 
         anim = (flags & 0x4) ? animId : this->ResolveAnimForModel(animId, nullptr);
     }
+
+    anim = SelfMountAnimFor(this, anim);    // Not in the original: FlashWOW, Running Wild (kSelfMountAnims)
 
     NoteAbilityAnim(this, animId, anim);    // Not in the original: FlashWOW Retail animations
 
@@ -7591,7 +7659,13 @@ struct AlteredFormTransitionState {
     uint32_t swapAt = 0;            // ms after start
     uint32_t anim = 0;              // played on the new body from swapAt (0: none)
     bool armsAttached = false;      // the Worgen arms on the old body (UpdateAlteredFormArms)
+    bool quick = false;             // a change without the animation: the swap waits under the quick-change puff
 };
+
+// Not in the original: FlashWOW Two Forms, Cataclysm's quick change (CGUnit_C::UpdateAlteredForm): a body that can't
+// play the change's animation (moving, falling, mounted) changes under a puff (SPECIALEFFECT_ALTEREDFORMQUICK), and
+// the new body appears a quarter second in, inside the puff, rather than before it.
+static constexpr uint32_t kAlteredFormQuickSwapMs = 250;
 
 static std::unordered_map<uint64_t, AlteredFormTransitionState> s_alteredFormTransitions;
 
@@ -7690,7 +7764,11 @@ void CGUnit_C::UpdateAlteredFormTransition() {
         // Starting to move, fall or swim during the change finishes it at once, without the new body's part.
         const bool moving = (this->m_movement->m_flags & (0xF | 0x3000 | 0x200000)) != 0;
 
-        if (moving) {
+        if (state.quick) {
+            if (elapsed < state.swapAt) {
+                return;
+            }
+        } else if (moving) {
             state.anim = 0;
         } else if (elapsed < state.swapAt) {
             UpdateAlteredFormArms(this, state, elapsed);
@@ -8006,7 +8084,8 @@ void CGUnit_C::RequestMirrorImageData() {
 // VERIFY: a2e758f2 auto
 // OFFSET: 0x00716FD0
 int32_t CGUnit_C::ChooseSpecialIdleAnim(uint32_t flags, uint32_t* anim) const {
-    if (!(this->m_animationState & 0x40) || this->m_mountModel || this->m_animStandState != UNIT_NUMSTANDSTATES) {
+    // FlashWOW: a self-mounted body (Running Wild) is mounted too
+    if (!(this->m_animationState & 0x40) || this->m_mountModel || IsMountSelf(this) || this->m_animStandState != UNIT_NUMSTANDSTATES) {
         return (flags & 0xFFFFF800) == 0;
     }
 
@@ -8027,7 +8106,8 @@ int32_t CGUnit_C::ChooseSpecialIdleAnim(uint32_t flags, uint32_t* anim) const {
 int32_t CGUnit_C::ChooseEmoteAnim(uint32_t flags, uint32_t* anim) const {
     uint32_t state = this->m_animationState;
 
-    if ((!(state & 0x40) || this->m_mountModel) && !(state & 0x20)) {
+    // FlashWOW: a self-mounted body (Running Wild) is mounted too
+    if ((!(state & 0x40) || this->m_mountModel || IsMountSelf(this)) && !(state & 0x20)) {
         return (flags & 0x200) == 0;
     }
 
@@ -16285,6 +16365,8 @@ void CGUnit_C::AnimEndCallback(CM2Model* model, uint32_t boneId, uint32_t sequen
 // VERIFY: a0318ed7 manual
 // OFFSET: 0x0073BBD0
 void CGUnit_C::AnimEndHandler(CM2Model* model, uint32_t boneId, uint32_t sequenceId, int32_t interrupted, uint32_t time) {
+    sequenceId = GroundAnimForSelfMount(sequenceId);    // Not in the original: FlashWOW, Running Wild (kSelfMountAnims)
+
     // Not in the original: FlashWOW Retail animations, see s_animEndedFor.
     struct AnimEnded {
         uint64_t before;
@@ -23257,6 +23339,17 @@ void CGUnit_C::HandlePendingTrackEvents() {
 // OFFSET: 0x0073D940
 void CGUnit_C::DestroyUnitMount(int32_t a2) {
     if (!this->m_mountModel) {
+        // Not in the original: FlashWOW, Running Wild ends (kSelfMountAnims): the body stands back up. Its mount
+        // display is cleared by the caller after this; it's cleared here for the choice of animation.
+        if (IsMountSelf(this)) {
+            const int32_t display = this->m_mountDisplayId;
+            this->m_mountDisplayId = 0;
+            this->m_animationState &= 0xFF77DFFB;
+            this->UpdateBaseAnimation(0, -1);
+            this->UpdateObjectEffectAnimationStates();
+            this->m_mountDisplayId = display;
+        }
+
         return;
     }
 
@@ -23309,6 +23402,14 @@ void CGUnit_C::DestroyUnitMount(int32_t a2) {
 // OFFSET: 0x0073D5D0
 void CGUnit_C::CreateUnitMount(int32_t a2, int32_t a3) {
     this->m_wheelMask = 0;
+
+    // Not in the original: FlashWOW, Cataclysm's self-mount (Running Wild, kSelfMountAnims): no mount model; the body
+    // plays its MountSelf animations.
+    if (IsMountSelf(this)) {
+        this->UpdateBaseAnimation(0, -1);
+        this->UpdateObjectEffectAnimationStates();
+        return;
+    }
 
     if (!this->m_mountModel) {
         CreatureDisplayInfoRec* displayInfo = g_creatureDisplayInfoDB.GetRecord(this->m_mountDisplayId);
@@ -24211,7 +24312,7 @@ void CGUnit_C::OnMountDisplayChanged(int32_t displayId) {
         bool noTransition = this->m_mountTransition == nullptr;
         this->CreateUnitMount(0, wasMounted);
 
-        if (noTransition) {
+        if (noTransition && !IsMountSelf(this)) {    // FlashWOW: no mount poof for a self-mount (as in Cataclysm)
             void* memory = SMemAlloc(sizeof(CEffect), __FILE__, __LINE__, 0);
             CEffect* effect = memory ? new (memory) CEffect() : nullptr;
             WOWGUID guid = this->m_obj->m_guid;
@@ -26042,7 +26143,32 @@ void CGUnit_C::OnFlag2Changed(uint32_t oldFlags) {
         RetailCharacterDropTransformArms(this->m_worldModel);
         RetailCustomizationFlushDeferred(this->m_obj->m_guid.m_guid);
 #endif
-        const bool animated = this->StartAlteredFormTransition((oldFlags & kAlteredFormFlag2) != 0);
+        const bool fromAltered = (oldFlags & kAlteredFormFlag2) != 0;
+        bool animated = this->StartAlteredFormTransition(fromAltered);
+
+        // FlashWOW: no animation, so Cataclysm's quick change, for a race whose change is animated (Worgen) and a body
+        // showing its own form (not a druid form or morph)
+        if (!animated && AlteredFormTransitionFor(this->m_unit->m_unitFieldBytes0[0]) && this->m_worldModel->IsLoaded(0, 0) &&
+            !this->IsDeadOrGhost() && this->m_unit->m_unitFieldNativedisplayid == this->m_unit->m_unitFieldDisplayid) {
+            AlteredFormTransitionState state;
+            state.fromAltered = fromAltered;
+            state.start = FrameTime::s_curTimeMs;
+            state.swapAt = kAlteredFormQuickSwapMs;
+            state.quick = true;
+            s_alteredFormTransitions[this->m_obj->m_guid.m_guid] = state;
+
+            void* memory = SMemAlloc(sizeof(CEffect), __FILE__, __LINE__, 0);
+            CEffect* effect = memory ? new (memory) CEffect() : nullptr;
+
+            if (effect) {
+                WOWGUID guid = this->m_obj->m_guid;
+                effect->AddSpecialEffect(SPECIALEFFECT_ALTEREDFORMQUICK, guid, CGObject_C::EffectOnceHandler);
+                effect->m_flags |= 0x20;
+                effect->Release();
+            }
+
+            animated = true;
+        }
 #if defined(WOWDECOMP_RETAIL_MODELS)
         RetailCustomizationNetFormChanged(this->m_obj->m_guid.m_guid);     // deferred again while animated
 #endif

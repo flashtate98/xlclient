@@ -53,6 +53,8 @@ static const char* s_specialUnitEffectNames[] = {
     "HARDCODED Reputation",
     "HARDCODED Resist Spell",
     "HARDCODED Achievement Base",
+    "FLASHWOW Altered Form Quick Change",    // Not in the original: FlashWOW Two Forms (SPECIALEFFECT_ALTEREDFORMQUICK)
+    "FLASHWOW Altered Form Change",          // (SPECIALEFFECT_ALTEREDFORM)
 };
 
 // STATIC: 0x00CA0504
@@ -552,7 +554,7 @@ void CEffect::AddAnimKitEffect(int32_t spellId, const SpellVisualKitRec* kit, co
 }
 
 // STATIC: 0x00A32AF4
-static const int32_t s_specialUnitEffectAttachments[] = { 50, 50, 17, 17, 19, 19, 19, 17, 19, 19, 34, 19 };
+static const int32_t s_specialUnitEffectAttachments[] = { 50, 50, 17, 17, 19, 19, 19, 17, 19, 19, 34, 19, 19, 53 };    // FlashWOW: + Cataclysm's 12 and 13
 
 // VERIFY: f48d6796 auto
 // OFFSET: 0x006F8F40
@@ -587,6 +589,11 @@ void CEffect::AddSpecialEffect(int32_t type, const WOWGUID& target, void (*callb
     }
 
     this->m_effectNameRec = g_spellVisualEffectNameDB.GetRecord(s_specialUnitEffectIDs[type]);
+
+    if (!this->m_effectNameRec) {    // Not in the original: FlashWOW, a special effect whose row the DBC lacks
+        return;
+    }
+
     CEffect::DestroyMatchingEffects(unit, this->m_effectNameRec, attachment, 0, 0, nullptr);
     this->m_model = World::s_m2Scene->CreateModel(this->m_effectNameRec->m_fileName, 0);
 
@@ -616,6 +623,11 @@ void CEffect::AddSpecialByPosition(int32_t type, C3Vector position, const WOWGUI
     this->m_position.z = position.z;
     this->m_transportGuid = WOWGUID();
     this->m_effectNameRec = g_spellVisualEffectNameDB.GetRecord(s_specialUnitEffectIDs[type]);
+
+    if (!this->m_effectNameRec) {    // Not in the original: FlashWOW, a special effect whose row the DBC lacks
+        return;
+    }
+
     this->m_model = World::s_m2Scene->CreateModel(this->m_effectNameRec->m_fileName, 0);
 
     if (this->m_model) {

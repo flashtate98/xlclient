@@ -33,7 +33,11 @@ enum UNITEFFECTSPECIALS : int32_t {
     SPECIALEFFECT_REPUTATION = 9,
     SPECIALEFFECT_RESISTSPELL = 10,
     SPECIALEFFECT_ACHIEVEMENTBASE = 11,
-    NUM_UNITEFFECTSPECIALS = 12,
+    // Not in the original: FlashWOW Two Forms, Cataclysm's two (SpellSpecialUnitEffect 12 and 13): a form change
+    // without its animation, and one with it. Their SpellVisualEffectName rows are the FlashWOW patch's.
+    SPECIALEFFECT_ALTEREDFORMQUICK = 12,
+    SPECIALEFFECT_ALTEREDFORM = 13,
+    NUM_UNITEFFECTSPECIALS = 14,
 };
 
 class CEffect {
