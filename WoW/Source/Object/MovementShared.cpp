@@ -1476,7 +1476,8 @@ void CMovementShared::SetFacing(float facing) {
         int32_t falling = this->m_flags & MOVEMENTFLAG_FALLING;
         this->m_facing = rawFacing;
 
-        if (!falling) {
+        // FlashWOW: a glide follows the mouse too (see IsGliding)
+        if (!falling || this->IsGliding()) {
             this->UpdateAnchors(0);
         }
     }

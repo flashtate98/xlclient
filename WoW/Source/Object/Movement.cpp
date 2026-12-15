@@ -1821,7 +1821,18 @@ int32_t CMovement_C::HandlePendingActions() {
         this->ForceStopMove(1);
 
         if (this->m_unit->m_obj->m_guid == CGUnit_C::s_activeMover && !this->m_moveQueue.HasEventBetween(PMOVE_MOVE_START_FWD, PMOVE_MOVE_START_BWD)) {
-            CGInputControl::GetActive()->UpdateMoveStopped();
+            CGInputControl* input = CGInputControl::GetActive();
+            input->UpdateMoveStopped();
+
+            // Not in the original: FlashWOW. A launch (knockback, Rocket Jump, Pterrordax Swoop) ends in a stop when the
+            // unit lands. A key held down through the landing sends nothing new, so the unit stood still until it was
+            // pressed again: keep moving the way the held key points instead.
+            uint32_t keys = input->m_flags & (INPUT_MOVE_PLAYER_FORWARD_KEY | INPUT_MOVE_PLAYER_BACKWARD_KEY);
+
+            if (keys == INPUT_MOVE_PLAYER_FORWARD_KEY || keys == INPUT_MOVE_PLAYER_BACKWARD_KEY) {
+                this->m_flags |= (keys == INPUT_MOVE_PLAYER_FORWARD_KEY) ? MOVEMENTFLAG_PENDING_FORWARD : MOVEMENTFLAG_PENDING_BACKWARD;
+                input->m_flags |= INPUT_MOVE_PLAYER_SENT;
+            }
         }
     }
 
