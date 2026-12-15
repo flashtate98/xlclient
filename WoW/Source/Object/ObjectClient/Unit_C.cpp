@@ -26146,6 +26146,20 @@ void CGUnit_C::OnFlag2Changed(uint32_t oldFlags) {
         const bool fromAltered = (oldFlags & kAlteredFormFlag2) != 0;
         bool animated = this->StartAlteredFormTransition(fromAltered);
 
+        // FlashWOW: the change's own puff with its animation (Cataclysm's special unit effect 13), so it shows however
+        // the form changed (Two Forms, Darkflight, Calm the Wolf) and only when the change is animated
+        if (animated) {
+            void* memory = SMemAlloc(sizeof(CEffect), __FILE__, __LINE__, 0);
+            CEffect* effect = memory ? new (memory) CEffect() : nullptr;
+
+            if (effect) {
+                WOWGUID guid = this->m_obj->m_guid;
+                effect->AddSpecialEffect(SPECIALEFFECT_ALTEREDFORM, guid, CGObject_C::EffectOnceHandler);
+                effect->m_flags |= 0x20;
+                effect->Release();
+            }
+        }
+
         // FlashWOW: no animation, so Cataclysm's quick change, for a race whose change is animated (Worgen) and a body
         // showing its own form (not a druid form or morph)
         if (!animated && AlteredFormTransitionFor(this->m_unit->m_unitFieldBytes0[0]) && this->m_worldModel->IsLoaded(0, 0) &&
