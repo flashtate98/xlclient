@@ -26258,6 +26258,15 @@ void CGUnit_C::OnFlag2Changed(uint32_t oldFlags) {
             state.quick = true;
             s_alteredFormTransitions[this->m_obj->m_guid.m_guid] = state;
             PlayAlteredFormEffect(this, SPECIALEFFECT_ALTEREDFORMQUICK);
+
+            // FlashWOW: and, back to the altered form, its sound (no model carries one: retail has no animation for it)
+            const int32_t sound = AlteredFormTransitionFor(this->m_unit->m_unitFieldBytes0[0])->toAlteredQuickSound;
+
+            if (!fromAltered && sound > 0) {
+                C3Vector position = this->GetPosition();
+                SI2::PlaySoundKit(sound, &position, nullptr, nullptr, 0, nullptr, 1, 0);
+            }
+
             animated = true;
         }
 #if defined(WOWDECOMP_RETAIL_MODELS)
