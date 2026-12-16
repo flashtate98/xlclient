@@ -7699,16 +7699,14 @@ static void PlayAlteredFormEffect(CGUnit_C* unit, int32_t type) {
     effect->Release();
 }
 
-// Removes the unit's full-change puff, either way (a change cut short by moving).
+// Removes the unit's full-change puff (a change cut short by moving).
 static void StopAlteredFormEffect(CGUnit_C* unit) {
     const SpellVisualEffectNameRec* full = GetSpecialSpellVisualEffectNameRec(SPECIALEFFECT_ALTEREDFORM);
-    const SpellVisualEffectNameRec* back = GetSpecialSpellVisualEffectNameRec(SPECIALEFFECT_ALTEREDFORMBACK);
 
-    for (CEffect* effect = unit->m_effectList; effect;) {
+    for (CEffect* effect = unit->m_effectList; full && effect;) {
         CEffect* next = effect->m_next;
-        const SpellVisualEffectNameRec* name = effect->m_effectNameRec;
 
-        if (name && ((full && name->m_id == full->m_id) || (back && name->m_id == back->m_id))) {
+        if (effect->m_effectNameRec && effect->m_effectNameRec->m_id == full->m_id) {
             effect->MoveToDestroyList();
         }
 
@@ -7758,14 +7756,7 @@ bool CGUnit_C::StartAlteredFormTransition(bool fromAltered) {
         return false;
     }
 
-    uint32_t anim = fromAltered ? data->toNativeAnim : data->toAlteredAnim;
-    bool fallback = false;
-
-    if (!fromAltered && !model->HasSequence(anim)) {
-        anim = data->toAlteredFallbackAnim;
-        fallback = true;
-    }
-
+    const uint32_t anim = fromAltered ? data->toNativeAnim : data->toAlteredAnim;
     M2SequenceInfo info;
     info.Clear();
     model->GetSequenceInfo(anim, 0, info);
@@ -7780,7 +7771,7 @@ bool CGUnit_C::StartAlteredFormTransition(bool fromAltered) {
     state.swapAt = fromAltered ? data->toNativeSwapMs[this->m_unit->m_unitFieldBytes0[2] ? 1 : 0] : info.m_duration;
     // To the Worgen the new body carries on the same animation from the swap; to the Gilnean it plays its own end
     // animation from the start (Cataclysm's 497), when it has it.
-    state.anim = fromAltered ? anim : (fallback ? 0 : data->toAlteredEndAnim);
+    state.anim = fromAltered ? anim : data->toAlteredEndAnim;
     state.animTime = fromAltered ? state.swapAt : 0;
 
     if (state.swapAt > info.m_duration) {
@@ -26251,10 +26242,9 @@ void CGUnit_C::OnFlag2Changed(uint32_t oldFlags) {
         const bool animate = (this->m_unit->m_unitFieldFlags2 & kAlteredFormAnimateFlag2) != 0;
         bool animated = animate && this->StartAlteredFormTransition(fromAltered);
 
-        // FlashWOW: the change's own puff with its animation (Cataclysm's special unit effect 13). Back to the Gilnean
-        // it's FlashWOW's own (14): 13's shadowy Worgen is timed for the change into one. No row, no puff.
+        // FlashWOW: the change's own puff with its animation (Cataclysm's special unit effect 13)
         if (animated) {
-            PlayAlteredFormEffect(this, fromAltered ? SPECIALEFFECT_ALTEREDFORM : SPECIALEFFECT_ALTEREDFORMBACK);
+            PlayAlteredFormEffect(this, SPECIALEFFECT_ALTEREDFORM);
         }
 
         // FlashWOW: no animation, so Cataclysm's quick change, for a race whose change is animated (Worgen) and a body
