@@ -22,11 +22,14 @@ constexpr uint32_t kAlteredFormFlag2 = 0x00080000;
 struct AlteredFormTransition {
     uint32_t toNativeAnim;
     uint32_t toNativeSwapMs[2];     // male, female
-    uint32_t toAlteredAnim;
+    uint32_t toAlteredAnim;         // on the native body; the swap at its end (Cataclysm's 487)
+    uint32_t toAlteredEndAnim;      // then on the altered body (Cataclysm's 497)
+    uint32_t toAlteredFallbackAnim; // a native body without toAlteredAnim plays this instead, with no end animation
 };
 
+// Cataclysm's CGUnit_C::UpdateAlteredForm: to the Worgen 486 (then 496), to the Gilnean 487 then 497.
 inline const AlteredFormTransition* AlteredFormTransitionFor(uint32_t race) {
-    static const AlteredFormTransition kWorgen = { 486, { 3200, 2700 }, 496 };
+    static const AlteredFormTransition kWorgen = { 486, { 3200, 2700 }, 487, 497, 496 };
     switch (race) {
         case 16: return &kWorgen;
         default: return nullptr;

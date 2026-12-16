@@ -2990,10 +2990,18 @@ uint32_t CGUnit_C::ChooseAnimation(uint32_t mask, uint32_t* animFlags, int32_t* 
     return anim;
 }
 
+static bool AlteredFormTransitionHolds(const CGUnit_C* unit);
+
 // VERIFY: bb382509 manual
 // OFFSET: 0x0073AC30
 void CGUnit_C::UpdateBaseAnimation(uint32_t animFlags, int32_t mask) {
     if (this->m_worldModel && !this->m_worldModel->IsLoaded(0, 0)) {
+        return;
+    }
+
+    // Not in the original: FlashWOW, a full form change keeps its animation while the body turns in place (as
+    // Cataclysm's transition anim kit outranks the turning shuffle); the arms riding on it broke with the shuffle
+    if (AlteredFormTransitionHolds(this)) {
         return;
     }
 
@@ -7661,6 +7669,7 @@ struct AlteredFormTransitionState {
     bool armsAttached = false;      // the Worgen arms on the old body (UpdateAlteredFormArms)
     bool quick = false;             // a change without the animation: the swap waits under the quick-change puff
     uint32_t keepAnim = 0;          // quick: the old body's animation at the swap, for the new body (0: just update)
+    uint32_t animTime = 0;          // where the new body starts `anim` (the swap point when it carries on the same one)
 };
 
 // Not in the original: FlashWOW Two Forms, Cataclysm's quick change (CGUnit_C::UpdateAlteredForm): a body that can't
@@ -7707,6 +7716,13 @@ static void StopAlteredFormEffect(CGUnit_C* unit) {
 
 static std::unordered_map<uint64_t, AlteredFormTransitionState> s_alteredFormTransitions;
 
+// A full form change whose old body still plays its animation, standing (turning in place counts: it isn't moving).
+static bool AlteredFormTransitionHolds(const CGUnit_C* unit) {
+    const auto found = s_alteredFormTransitions.find(unit->m_obj->m_guid.m_guid);
+    return found != s_alteredFormTransitions.end() && !found->second.quick && !found->second.swapped &&
+        !unit->IsDeadOrGhost() && !(unit->m_movement->m_flags & (0xF | 0x3000 | 0x200000));
+}
+
 bool AlteredFormTransitionPending(uint64_t guid) {
     const auto found = s_alteredFormTransitions.find(guid);
     return found != s_alteredFormTransitions.end() && !found->second.swapped;
@@ -7740,7 +7756,14 @@ bool CGUnit_C::StartAlteredFormTransition(bool fromAltered) {
         return false;
     }
 
-    const uint32_t anim = fromAltered ? data->toNativeAnim : data->toAlteredAnim;
+    uint32_t anim = fromAltered ? data->toNativeAnim : data->toAlteredAnim;
+    bool fallback = false;
+
+    if (!fromAltered && !model->HasSequence(anim)) {
+        anim = data->toAlteredFallbackAnim;
+        fallback = true;
+    }
+
     M2SequenceInfo info;
     info.Clear();
     model->GetSequenceInfo(anim, 0, info);
@@ -7753,10 +7776,17 @@ bool CGUnit_C::StartAlteredFormTransition(bool fromAltered) {
     state.fromAltered = fromAltered;
     state.start = FrameTime::s_curTimeMs;
     state.swapAt = fromAltered ? data->toNativeSwapMs[this->m_unit->m_unitFieldBytes0[2] ? 1 : 0] : info.m_duration;
-    state.anim = fromAltered ? anim : 0;
+    // To the Worgen the new body carries on the same animation from the swap; to the Gilnean it plays its own end
+    // animation from the start (Cataclysm's 497), when it has it.
+    state.anim = fromAltered ? anim : (fallback ? 0 : data->toAlteredEndAnim);
+    state.animTime = fromAltered ? state.swapAt : 0;
 
     if (state.swapAt > info.m_duration) {
         state.swapAt = info.m_duration;
+    }
+
+    if (fromAltered) {
+        state.animTime = state.swapAt;
     }
 
     s_alteredFormTransitions[this->m_obj->m_guid.m_guid] = state;
@@ -7862,8 +7892,13 @@ void CGUnit_C::UpdateAlteredFormTransition() {
 
     // The new body plays the animation on from the swap point once it has loaded (given up after 3 seconds).
     if (model && model->IsLoaded(0, 0) && this->m_characterComponent) {
-        this->PlayBaseAnimation(state.anim, 0x2 | 0x4);
-        this->SetBoneSequenceTimeRecursive(model, 0xFFFFFFFF, state.swapAt, 1);
+        if (model->HasSequence(state.anim)) {
+            this->PlayBaseAnimation(state.anim, 0x2 | 0x4);
+            this->SetBoneSequenceTimeRecursive(model, 0xFFFFFFFF, state.animTime, 1);
+        } else {
+            this->UpdateBaseAnimation(0, -1);
+        }
+
         s_alteredFormTransitions.erase(found);
     } else if (elapsed > state.swapAt + 3000) {
         s_alteredFormTransitions.erase(found);
