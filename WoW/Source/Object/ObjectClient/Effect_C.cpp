@@ -1320,6 +1320,42 @@ void CEffect::UpdateWorldObject(float elapsed, uint32_t flags) {
     }
 }
 
+// Not in the original: FlashWOW, a kit sound by the unit's sex. A kit holds one sound; these kits play one for a male
+// and another for a female (Running Wild's precast growl: the Worgen's own, retail's male and female aggro sounds).
+struct SexKitSound {
+    int32_t kit;
+    int32_t male;
+    int32_t female;
+};
+
+static const SexKitSound kSexKitSounds[] = {
+    { 991169, 999722, 999723 },     // Running Wild, precast
+};
+
+// The sound the kit plays on `effect`'s unit: its own, or its row's for the unit's sex.
+static int32_t KitSoundFor(const CEffect* effect) {
+    const SpellVisualKitRec* kit = effect->m_kitRec;
+
+    if (!kit) {
+        return 0;
+    }
+
+    for (const SexKitSound& entry : kSexKitSounds) {
+        if (entry.kit != kit->m_id) {
+            continue;
+        }
+
+        const WOWGUID guid = effect->m_targetGuid ? effect->m_targetGuid : effect->m_sourceGuid;
+        CGUnit_C* unit = guid ? static_cast<CGUnit_C*>(ClntObjMgrObjectPtr(guid, TYPE_UNIT, __FILE__, __LINE__)) : nullptr;
+
+        if (unit) {
+            return unit->m_unit->m_unitFieldBytes0[2] ? entry.female : entry.male;
+        }
+    }
+
+    return kit->m_soundID;
+}
+
 // VERIFY: d4130505 manual
 // OFFSET: 0x006F9840
 void CEffect::PostInitialize() {
@@ -1328,7 +1364,8 @@ void CEffect::PostInitialize() {
     }
 
     this->m_flags |= 0x800;
-    int32_t hasSound = !(this->m_flags & 0x400) && this->m_kitRec && this->m_kitRec->m_soundID && this->m_kitRec->m_soundID != -1;
+    const int32_t soundId = KitSoundFor(this);      // FlashWOW: by sex for some kits (kSexKitSounds)
+    int32_t hasSound = !(this->m_flags & 0x400) && this->m_kitRec && soundId && soundId != -1;
 
     if ((this->m_flags & 0x2) && !this->m_mapEntity && this->m_model) {
         CGObject_C* source = ClntObjMgrObjectPtr(this->m_sourceGuid, TYPE_OBJECT, __FILE__, __LINE__);
@@ -1418,7 +1455,7 @@ void CEffect::PostInitialize() {
     if (this->m_flags & 0x1) {
         if (!object) {
             C3Vector position = this->TransformPositionByTransport();
-            SI2::PlaySoundKit(this->m_kitRec->m_soundID, &position, &this->m_soundKitObject, nullptr, 0, nullptr, 1, 0);
+            SI2::PlaySoundKit(soundId, &position, &this->m_soundKitObject, nullptr, 0, nullptr, 1, 0);
             return;
         }
 
@@ -1430,7 +1467,7 @@ void CEffect::PostInitialize() {
         }
 
         properties.m_noRandomStart = 1;
-        SI2::PlaySoundKit(this->m_kitRec->m_soundID, &position, &this->m_soundKitObject, &properties, 0, nullptr, 1, 0);
+        SI2::PlaySoundKit(soundId, &position, &this->m_soundKitObject, &properties, 0, nullptr, 1, 0);
 
         if (!(this->m_flags & 0x200000)) {
             SI2::AttachToObject(&this->m_soundKitObject, object->m_obj->m_guid);
@@ -1451,7 +1488,7 @@ void CEffect::PostInitialize() {
         soundPosition = &position;
     }
 
-    SI2::PlaySoundKit(this->m_kitRec->m_soundID, soundPosition, &this->m_soundKitObject, &properties, 0, nullptr, 1, 0);
+    SI2::PlaySoundKit(soundId, soundPosition, &this->m_soundKitObject, &properties, 0, nullptr, 1, 0);
 
     if (!listenerAtCharacter && !(this->m_flags & 0x200000) && object) {
         SI2::AttachToObject(&this->m_soundKitObject, object->m_obj->m_guid);
