@@ -7660,6 +7660,7 @@ struct AlteredFormTransitionState {
     uint32_t anim = 0;              // played on the new body from swapAt (0: none)
     bool armsAttached = false;      // the Worgen arms on the old body (UpdateAlteredFormArms)
     bool quick = false;             // a change without the animation: the swap waits under the quick-change puff
+    uint32_t keepAnim = 0;          // quick: the old body's animation at the swap, for the new body (0: just update)
 };
 
 // Not in the original: FlashWOW Two Forms, Cataclysm's quick change (CGUnit_C::UpdateAlteredForm): a body that can't
@@ -7672,9 +7673,9 @@ static constexpr uint32_t kAlteredFormQuickSwapMs = 250;
 // the Wolf, a bot) is a quick one. Free in 3.3.5's UNIT_FLAG2.
 static constexpr uint32_t kAlteredFormAnimateFlag2 = 0x00100000;
 
-// The change's puff. The full one is attached at the feet, under the standing animation. The quick one is placed
-// on the ground where the change happens rather than on the feet, which bob and lean with the run and took its
-// ground glow under the terrain.
+// The change's puff, on the ground rather than on the feet, which bob and lean with the run and took the ground glow
+// under the terrain. The quick one follows the unit (CEffect 0x4000: its position is the unit's each frame), so it
+// covers the swap while running; the full one stays where the unit stood for it.
 static void PlayAlteredFormEffect(CGUnit_C* unit, int32_t type) {
     void* memory = SMemAlloc(sizeof(CEffect), __FILE__, __LINE__, 0);
     CEffect* effect = memory ? new (memory) CEffect() : nullptr;
@@ -7684,15 +7685,24 @@ static void PlayAlteredFormEffect(CGUnit_C* unit, int32_t type) {
     }
 
     WOWGUID guid = unit->m_obj->m_guid;
-
-    if (type == SPECIALEFFECT_ALTEREDFORMQUICK) {
-        effect->AddSpecialByPosition(type, unit->GetPosition(), &guid, 0x20, CGObject_C::EffectOnceHandler);
-    } else {
-        effect->AddSpecialEffect(type, guid, CGObject_C::EffectOnceHandler);
-        effect->m_flags |= 0x20;
-    }
-
+    const uint32_t follow = type == SPECIALEFFECT_ALTEREDFORMQUICK ? 0x4000 : 0;
+    effect->AddSpecialByPosition(type, unit->GetPosition(), &guid, 0x20 | follow, CGObject_C::EffectOnceHandler);
     effect->Release();
+}
+
+// Removes the unit's full-change puff (a change cut short by moving).
+static void StopAlteredFormEffect(CGUnit_C* unit) {
+    const SpellVisualEffectNameRec* full = GetSpecialSpellVisualEffectNameRec(SPECIALEFFECT_ALTEREDFORM);
+
+    for (CEffect* effect = unit->m_effectList; full && effect;) {
+        CEffect* next = effect->m_next;
+
+        if (effect->m_effectNameRec && effect->m_effectNameRec->m_id == full->m_id) {
+            effect->MoveToDestroyList();
+        }
+
+        effect = next;
+    }
 }
 
 static std::unordered_map<uint64_t, AlteredFormTransitionState> s_alteredFormTransitions;
@@ -7799,12 +7809,7 @@ void CGUnit_C::UpdateAlteredFormTransition() {
         } else if (moving) {
             // FlashWOW: and it becomes a quick change: the full puff stops, the quick one plays
             state.anim = 0;
-            const SpellVisualEffectNameRec* full = GetSpecialSpellVisualEffectNameRec(SPECIALEFFECT_ALTEREDFORM);
-
-            if (full) {
-                CEffect::DestroyMatchingEffects(this, full, 19, 0, 0, nullptr);
-            }
-
+            StopAlteredFormEffect(this);
             PlayAlteredFormEffect(this, SPECIALEFFECT_ALTEREDFORMQUICK);
         } else if (elapsed < state.swapAt) {
             UpdateAlteredFormArms(this, state, elapsed);
@@ -7812,6 +7817,14 @@ void CGUnit_C::UpdateAlteredFormTransition() {
         }
 
         state.swapped = true;
+
+        // FlashWOW: a quick change keeps what the body was doing (a spell's cast, say); the new body takes it up once
+        // it has loaded, below
+        if (state.quick && this->m_worldModel && this->m_worldModel->IsLoaded(0, 0)) {
+            const uint32_t current = this->m_worldModel->GetBoneSequenceId(0xFFFFFFFF);
+            state.keepAnim = current != 0xFFFFFFFF && current && !IsLocomotionAnimId(current) ? current : 0;
+        }
+
 #if defined(WOWDECOMP_RETAIL_MODELS)
         RetailCharacterDropTransformArms(this->m_worldModel);
 #endif
@@ -7820,7 +7833,27 @@ void CGUnit_C::UpdateAlteredFormTransition() {
 #endif
         this->UpdateDisplayInfo(0);
 
-        if (!state.anim) {
+        if (!state.anim && !state.quick) {
+            s_alteredFormTransitions.erase(found);
+        }
+
+        return;
+    }
+
+    CM2Model* model = this->m_worldModel;
+
+    // FlashWOW: after a quick change, the new body picks its animation again (a combat stance, say), or takes up the
+    // old body's (a cast) when it has it
+    if (state.quick) {
+        if (model && model->IsLoaded(0, 0) && this->m_characterComponent) {
+            if (state.keepAnim && model->HasSequence(state.keepAnim)) {
+                this->PlayBaseAnimation(state.keepAnim, 0x2 | 0x4);
+            } else {
+                this->UpdateBaseAnimation(0, -1);
+            }
+
+            s_alteredFormTransitions.erase(found);
+        } else if (elapsed > state.swapAt + 3000) {
             s_alteredFormTransitions.erase(found);
         }
 
@@ -7828,8 +7861,6 @@ void CGUnit_C::UpdateAlteredFormTransition() {
     }
 
     // The new body plays the animation on from the swap point once it has loaded (given up after 3 seconds).
-    CM2Model* model = this->m_worldModel;
-
     if (model && model->IsLoaded(0, 0) && this->m_characterComponent) {
         this->PlayBaseAnimation(state.anim, 0x2 | 0x4);
         this->SetBoneSequenceTimeRecursive(model, 0xFFFFFFFF, state.swapAt, 1);

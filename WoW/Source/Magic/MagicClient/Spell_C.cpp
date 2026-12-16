@@ -1268,6 +1268,11 @@ void HandleSpellFailedOrGo(CGUnit_C* unit, PendingSpellCast* cast, const SpellRe
 
             if (kit && kit->m_animID > 0 && sequenceId != 0xFFFFFFFF && static_cast<uint32_t>(kit->m_animID) == sequenceId) {
                 unit->OnKeyBoneAnimEnd(unit->m_worldModel, unit->m_torsoKeyBone, kit->m_animID);
+            } else if (kit && kit->m_startAnimID > 0 && sequenceId != 0xFFFFFFFF &&
+                static_cast<uint32_t>(kit->m_startAnimID) == sequenceId) {
+                // Not in the original: FlashWOW, a failed cast also ends its precast's start animation (Running Wild's
+                // drop to all fours, 646), which played on to its end before the loop could be stopped
+                unit->OnKeyBoneAnimEnd(unit->m_worldModel, unit->m_torsoKeyBone, kit->m_startAnimID);
             }
         }
     }
