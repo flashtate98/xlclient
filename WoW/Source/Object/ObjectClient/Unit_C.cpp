@@ -7699,14 +7699,16 @@ static void PlayAlteredFormEffect(CGUnit_C* unit, int32_t type) {
     effect->Release();
 }
 
-// Removes the unit's full-change puff (a change cut short by moving).
+// Removes the unit's full-change puff, either way (a change cut short by moving).
 static void StopAlteredFormEffect(CGUnit_C* unit) {
     const SpellVisualEffectNameRec* full = GetSpecialSpellVisualEffectNameRec(SPECIALEFFECT_ALTEREDFORM);
+    const SpellVisualEffectNameRec* back = GetSpecialSpellVisualEffectNameRec(SPECIALEFFECT_ALTEREDFORMBACK);
 
-    for (CEffect* effect = unit->m_effectList; full && effect;) {
+    for (CEffect* effect = unit->m_effectList; effect;) {
         CEffect* next = effect->m_next;
+        const SpellVisualEffectNameRec* name = effect->m_effectNameRec;
 
-        if (effect->m_effectNameRec && effect->m_effectNameRec->m_id == full->m_id) {
+        if (name && ((full && name->m_id == full->m_id) || (back && name->m_id == back->m_id))) {
             effect->MoveToDestroyList();
         }
 
@@ -26249,9 +26251,10 @@ void CGUnit_C::OnFlag2Changed(uint32_t oldFlags) {
         const bool animate = (this->m_unit->m_unitFieldFlags2 & kAlteredFormAnimateFlag2) != 0;
         bool animated = animate && this->StartAlteredFormTransition(fromAltered);
 
-        // FlashWOW: the change's own puff with its animation (Cataclysm's special unit effect 13)
+        // FlashWOW: the change's own puff with its animation (Cataclysm's special unit effect 13). Back to the Gilnean
+        // it's FlashWOW's own (14): 13's shadowy Worgen is timed for the change into one. No row, no puff.
         if (animated) {
-            PlayAlteredFormEffect(this, SPECIALEFFECT_ALTEREDFORM);
+            PlayAlteredFormEffect(this, fromAltered ? SPECIALEFFECT_ALTEREDFORM : SPECIALEFFECT_ALTEREDFORMBACK);
         }
 
         // FlashWOW: no animation, so Cataclysm's quick change, for a race whose change is animated (Worgen) and a body

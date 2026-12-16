@@ -37,7 +37,9 @@ enum UNITEFFECTSPECIALS : int32_t {
     // without its animation, and one with it. Their SpellVisualEffectName rows are the FlashWOW patch's.
     SPECIALEFFECT_ALTEREDFORMQUICK = 12,
     SPECIALEFFECT_ALTEREDFORM = 13,
-    NUM_UNITEFFECTSPECIALS = 14,
+    // FlashWOW: the full change back to the altered form (Gilnean), when its row exists; Cataclysm reuses 13
+    SPECIALEFFECT_ALTEREDFORMBACK = 14,
+    NUM_UNITEFFECTSPECIALS = 15,
 };
 
 class CEffect {
