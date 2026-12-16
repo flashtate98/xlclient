@@ -26259,10 +26259,11 @@ void CGUnit_C::OnFlag2Changed(uint32_t oldFlags) {
             s_alteredFormTransitions[this->m_obj->m_guid.m_guid] = state;
             PlayAlteredFormEffect(this, SPECIALEFFECT_ALTEREDFORMQUICK);
 
-            // FlashWOW: and, back to the altered form, its sound (no model carries one: retail has no animation for it)
-            const int32_t sound = AlteredFormTransitionFor(this->m_unit->m_unitFieldBytes0[0])->toAlteredQuickSound;
+            // FlashWOW: and its sound, by direction (no model carries one: there's no animation to carry it)
+            const AlteredFormTransition* data = AlteredFormTransitionFor(this->m_unit->m_unitFieldBytes0[0]);
+            const int32_t sound = fromAltered ? data->toNativeQuickSound : data->toAlteredQuickSound;
 
-            if (!fromAltered && sound > 0) {
+            if (sound > 0) {
                 C3Vector position = this->GetPosition();
                 SI2::PlaySoundKit(sound, &position, nullptr, nullptr, 0, nullptr, 1, 0);
             }
