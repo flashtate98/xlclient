@@ -7742,6 +7742,32 @@ static void StopAlteredFormEffect(CGUnit_C* unit) {
 
 static std::unordered_map<uint64_t, AlteredFormTransitionState> s_alteredFormTransitions;
 
+// FlashWOW Two Forms: the animation a spell's kit last asked of a player's body, by player GUID. A spell that changes
+// the form (TwoForms.NativeFormSpells: Wing Buffet from Visage) reaches the client before the form does, so its
+// animation is asked of the old body, which may not have it (1614); the quick change gives it to the new body.
+struct AlteredFormKitAnim {
+    uint32_t anim = 0;
+    uint8_t flags = 0;
+    uint32_t at = 0;
+};
+
+static std::unordered_map<uint64_t, AlteredFormKitAnim> s_alteredFormKitAnims;
+
+// How long before a quick change starts a spell's animation still counts as asked for that change (the server sends the
+// form a world update after the cast)
+static constexpr uint32_t kAlteredFormKitAnimLeadMs = 400;
+
+static void NoteAlteredFormKitAnim(CGUnit_C* unit, int32_t anim, uint8_t flags) {
+    if (anim <= 0 || !(unit->m_obj->m_type & TYPE_PLAYER) || !AlteredFormRace(unit->m_unit->m_unitFieldBytes0[0])) {
+        return;
+    }
+
+    AlteredFormKitAnim& noted = s_alteredFormKitAnims[unit->m_obj->m_guid.m_guid];
+    noted.anim = static_cast<uint32_t>(anim);
+    noted.flags = flags;
+    noted.at = FrameTime::s_curTimeMs;
+}
+
 // A full form change whose old body still plays its animation, standing (turning in place counts: it isn't moving).
 static bool AlteredFormTransitionHolds(const CGUnit_C* unit) {
     const auto found = s_alteredFormTransitions.find(unit->m_obj->m_guid.m_guid);
@@ -7895,10 +7921,21 @@ void CGUnit_C::UpdateAlteredFormTransition() {
     // old body's (a cast) when it has it
     if (state.quick) {
         if (model && model->IsLoaded(0, 0) && this->m_characterComponent) {
-            if (state.keepAnim && model->HasSequence(state.keepAnim)) {
+            // FlashWOW: a spell's animation asked for around the change (Wing Buffet's 1614 from Visage) comes first
+            const auto kitAnim = s_alteredFormKitAnims.find(this->m_obj->m_guid.m_guid);
+            const bool playKitAnim = kitAnim != s_alteredFormKitAnims.end() &&
+                kitAnim->second.at + kAlteredFormKitAnimLeadMs >= state.start && model->HasSequence(kitAnim->second.anim);
+
+            if (playKitAnim) {
+                this->PlayBaseAnimation(kitAnim->second.anim, kitAnim->second.flags);
+            } else if (state.keepAnim && model->HasSequence(state.keepAnim)) {
                 this->PlayBaseAnimation(state.keepAnim, 0x2 | 0x4);
             } else {
                 this->UpdateBaseAnimation(0, -1);
+            }
+
+            if (kitAnim != s_alteredFormKitAnims.end()) {
+                s_alteredFormKitAnims.erase(kitAnim);
             }
 
             s_alteredFormTransitions.erase(found);
@@ -19147,6 +19184,7 @@ void CGUnit_C::PlaySpellVisualKit_PlayAnims(const SpellRec* spell, const SpellVi
         }
 
         if ((a10 & 0x40) && kit->m_startAnimID >= 0) {
+            NoteAlteredFormKitAnim(this, kit->m_startAnimID, animFlags);     // Not in the original: FlashWOW Two Forms
             this->PlayBaseAnimation(kit->m_startAnimID, animFlags);
             this->m_animationState |= 0x10000;
         } else if (kit->m_animID >= 0) {
@@ -19177,6 +19215,7 @@ void CGUnit_C::PlaySpellVisualKit_PlayAnims(const SpellRec* spell, const SpellVi
                 if (IsWoundAnim(kit->m_animID)) {
                     this->PlayWoundAnimKit(kit->m_animID == ANIM_COMBAT_CRITICAL);
                 } else {
+                    NoteAlteredFormKitAnim(this, kit->m_animID, animFlags);  // Not in the original: FlashWOW Two Forms
                     this->PlayBaseAnimation(kit->m_animID, animFlags);
                 }
 
