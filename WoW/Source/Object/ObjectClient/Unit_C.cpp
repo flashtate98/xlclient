@@ -2666,58 +2666,53 @@ static bool ChooseSeatedHoldAnim(CGUnit_C* unit, uint32_t* anim) {
     return false;
 }
 
-// Not in the original: FlashWOW. Auras that put their unit on a mount in mid-air whose model glides with a Retail
-// animation 3.3.5 never asks for: while the aura is up, the mount plays it in place of the Fall loop, and the unit
-// steers its fall (CMovementShared::IsGliding). Only the loop is swapped: the unit's animation state waits for the
-// mount to finish JumpStart and JumpEnd by their own IDs, so those stay, and the glide's end is reported as Fall's
-// (MountAnimEndHandler).
-struct GlideMountAnim {
-    int32_t spellId;
-    uint32_t anim;
+// Not in the original: FlashWOW, animation replacements (the start of Cataclysm-style animation sets).
+//
+// Some states play a model's own animation in place of the one the 3.3.5 animation logic asks for: a Retail glide in
+// place of the Fall loop, a Worgen's all-fours run in place of the run. The logic never learns of them. It still asks
+// for, and waits on, the ground IDs (JumpStart's and JumpEnd's ends clear its jump state), so an animation is swapped
+// on its way into the model (ReplaceAnim) and its end is reported on its way out as the ground animation's
+// (GroundAnimFor). A replacement only plays when the model has it; otherwise the ground animation plays.
+//
+// Each entry: when it applies, on which model, the ground animation, its replacement.
+enum class AnimReplaceWhen : uint8_t {
+    Aura,           // the unit has the aura `spellId`
+    SelfMount,      // the unit is mounted on itself (Cataclysm's CGUnit_C::IsMountSelf: Running Wild)
 };
 
-static const GlideMountAnim kGlideMountAnims[] = {
-    { 901203, 364 },     // Pterrordax Swoop (Zandalari, mod-retail-racials): the pterrordax's glide
+enum class AnimReplaceModel : uint8_t {
+    Body,           // the unit's own model
+    Mount,          // its mount's model
 };
 
-static const GlideMountAnim* FindGlideAura(CGUnit_C* unit) {
-    for (const GlideMountAnim& glide : kGlideMountAnims) {
-        if (unit->HasAuraBySpellId(glide.spellId)) {
-            return &glide;
-        }
-    }
-
-    return nullptr;
-}
-
-bool MovementOwnerGlides(WOWGUID guid) {
-    CGUnit_C* unit = static_cast<CGUnit_C*>(ClntObjMgrObjectPtr(guid, TYPE_UNIT, __FILE__, __LINE__));
-    return unit && FindGlideAura(unit);
-}
-
-// Not in the original: FlashWOW, Cataclysm's self-mount (CGUnit_C::IsMountSelf, s_animSetMountSelfGround). A player
-// mounted on their own display (Running Wild: the server mounts a Worgen on their native display) has no mount model;
-// their own body plays its MountSelf animations in place of the ground ones. The animation state still asks for, and
-// waits on, the ground IDs, so a MountSelf animation's end is reported as its ground animation's (AnimEndHandler).
-struct SelfMountAnim {
+struct AnimReplacement {
+    AnimReplaceWhen when;
+    int32_t spellId;            // Aura only
+    AnimReplaceModel model;
     uint32_t ground;
-    uint32_t self;
+    uint32_t replacement;
+    bool steersFall;            // the unit steers its fall (CMovementShared::IsGliding)
 };
 
-static const SelfMountAnim kSelfMountAnims[] = {
-    { 0, 618 },      // Stand: MountSelfIdle
-    { 4, 620 },      // Walk
-    { 5, 622 },      // Run
-    { 143, 624 },    // Sprint
-    { 13, 634 },     // Walk backwards
-    { 11, 630 },     // Shuffle left
-    { 12, 632 },     // Shuffle right
-    { 37, 640 },     // Jump start
-    { 38, 638 },     // Jump
-    { 39, 642 },     // Jump end
-    { 187, 644 },    // Jump land run
-    { 40, 648 },     // Fall
-    { 94, 636 },     // Mount special (space while standing)
+static const AnimReplacement kAnimReplacements[] = {
+    // Pterrordax Swoop (Zandalari, mod-retail-racials): the pterrordax glides (364) in place of falling. Only the
+    // loop: JumpStart and JumpEnd stay, their ends are awaited by ID.
+    { AnimReplaceWhen::Aura, 901203, AnimReplaceModel::Mount, 40, 364, true },
+
+    // Running Wild (Worgen): Cataclysm's s_animSetMountSelfGround, the body's MountSelf set
+    { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 0, 618, false },      // Stand: MountSelfIdle
+    { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 4, 620, false },      // Walk
+    { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 5, 622, false },      // Run
+    { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 143, 624, false },    // Sprint
+    { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 13, 634, false },     // Walk backwards
+    { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 11, 630, false },     // Shuffle left
+    { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 12, 632, false },     // Shuffle right
+    { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 37, 640, false },     // Jump start
+    { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 38, 638, false },     // Jump
+    { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 39, 642, false },     // Jump end
+    { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 187, 644, false },    // Jump land run
+    { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 40, 648, false },     // Fall
+    { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 94, 636, false },     // Mount special (space, standing)
 };
 
 static bool IsMountSelf(const CGUnit_C* unit) {
@@ -2725,30 +2720,59 @@ static bool IsMountSelf(const CGUnit_C* unit) {
         unit->m_mountDisplayId == static_cast<int32_t>(unit->m_unit->m_unitFieldNativedisplayid);
 }
 
-// The animation a self-mounted unit's body plays for `anim`, when its model has it.
-static uint32_t SelfMountAnimFor(CGUnit_C* unit, uint32_t anim) {
-    if (!IsMountSelf(unit) || !unit->m_worldModel || !unit->m_worldModel->IsLoaded(0, 0)) {
+static bool AnimReplacementApplies(CGUnit_C* unit, const AnimReplacement& entry) {
+    switch (entry.when) {
+        case AnimReplaceWhen::Aura:
+            return unit->HasAuraBySpellId(entry.spellId);
+        case AnimReplaceWhen::SelfMount:
+            return IsMountSelf(unit);
+    }
+
+    return false;
+}
+
+// What `model` (the unit's body or its mount, as `kind` says) plays for `anim`.
+static uint32_t ReplaceAnim(CGUnit_C* unit, AnimReplaceModel kind, CM2Model* model, uint32_t anim) {
+    if (!model || !model->IsLoaded(0, 0)) {
         return anim;
     }
 
-    for (const SelfMountAnim& entry : kSelfMountAnims) {
-        if (entry.ground == anim) {
-            return unit->m_worldModel->HasSequence(entry.self) ? entry.self : anim;
+    for (const AnimReplacement& entry : kAnimReplacements) {
+        if (entry.model == kind && entry.ground == anim && model->HasSequence(entry.replacement) &&
+            AnimReplacementApplies(unit, entry)) {
+            return entry.replacement;
         }
     }
 
     return anim;
 }
 
-// A MountSelf animation's ground animation, for the animation state; any other animation as it is.
-static uint32_t GroundAnimForSelfMount(uint32_t anim) {
-    for (const SelfMountAnim& entry : kSelfMountAnims) {
-        if (entry.self == anim) {
+// A replacement's ground animation, for the animation state; any other animation as it is.
+static uint32_t GroundAnimFor(AnimReplaceModel kind, uint32_t anim) {
+    for (const AnimReplacement& entry : kAnimReplacements) {
+        if (entry.model == kind && entry.replacement == anim) {
             return entry.ground;
         }
     }
 
     return anim;
+}
+
+// A unit whose aura makes it steer its fall (CMovementShared::IsGliding asks, through the movement's owner).
+bool MovementOwnerGlides(WOWGUID guid) {
+    CGUnit_C* unit = static_cast<CGUnit_C*>(ClntObjMgrObjectPtr(guid, TYPE_UNIT, __FILE__, __LINE__));
+
+    if (!unit) {
+        return false;
+    }
+
+    for (const AnimReplacement& entry : kAnimReplacements) {
+        if (entry.steersFall && AnimReplacementApplies(unit, entry)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 static bool IsSeatedHoldAnim(uint32_t anim) {
@@ -3882,17 +3906,21 @@ int32_t IsLocomotionAnimId(uint32_t animId) {
         case 143:
         case 187:
         case 223:
-        case 620:    // FlashWOW: the MountSelf locomotion (kSelfMountAnims)
-        case 622:
-        case 624:
-        case 630:
-        case 632:
-        case 634:
-        case 638:
-        case 640:
-        case 642:
-        case 644:
+        case 642:    // FlashWOW: MountSelfJumpEnd keeps the speed it was given with Running Wild (3.3.5's JumpEnd is not
+                     // locomotion, so the rule below would drop it)
             return 1;
+        default:
+            break;
+    }
+
+    // FlashWOW: a replacement moves as its ground animation does (kAnimReplacements)
+    const uint32_t ground = GroundAnimFor(AnimReplaceModel::Body, animId);
+
+    if (ground != animId) {
+        return IsLocomotionAnimId(ground);
+    }
+
+    switch (animId) {
         default:
             return 0;
     }
@@ -5477,7 +5505,7 @@ void CGUnit_C::PlayBaseAnimation(uint32_t animId, int32_t flags) {
         anim = (flags & 0x4) ? animId : this->ResolveAnimForModel(animId, nullptr);
     }
 
-    anim = SelfMountAnimFor(this, anim);    // Not in the original: FlashWOW, Running Wild (kSelfMountAnims)
+    anim = ReplaceAnim(this, AnimReplaceModel::Body, this->m_worldModel, anim);    // Not in the original: FlashWOW (kAnimReplacements)
 
     NoteAbilityAnim(this, animId, anim);    // Not in the original: FlashWOW Retail animations
 
@@ -5586,13 +5614,11 @@ void CGUnit_C::PlayBaseAnimation(uint32_t animId, int32_t flags) {
             mountSlot = newSlot;
             mountSlot.m_sequenceId = this->ResolveAnimForModel(anim, this->m_mountModel);
 
-            // FlashWOW: a gliding mount glides instead of falling (kGlideMountAnims)
-            if (anim == ANIM_FALL) {
-                const GlideMountAnim* glide = FindGlideAura(this);
+            // FlashWOW: the mount's replacement, if any (kAnimReplacements: a gliding mount glides instead of falling)
+            const uint32_t replaced = ReplaceAnim(this, AnimReplaceModel::Mount, this->m_mountModel, anim);
 
-                if (glide && this->m_mountModel->IsLoaded(0, 0) && this->m_mountModel->HasSequence(glide->anim)) {
-                    mountSlot.m_sequenceId = glide->anim;
-                }
+            if (replaced != anim) {
+                mountSlot.m_sequenceId = replaced;
             }
         }
 
@@ -16460,7 +16486,7 @@ void CGUnit_C::AnimEndCallback(CM2Model* model, uint32_t boneId, uint32_t sequen
 // VERIFY: a0318ed7 manual
 // OFFSET: 0x0073BBD0
 void CGUnit_C::AnimEndHandler(CM2Model* model, uint32_t boneId, uint32_t sequenceId, int32_t interrupted, uint32_t time) {
-    sequenceId = GroundAnimForSelfMount(sequenceId);    // Not in the original: FlashWOW, Running Wild (kSelfMountAnims)
+    sequenceId = GroundAnimFor(AnimReplaceModel::Body, sequenceId);    // Not in the original: FlashWOW (kAnimReplacements)
 
     // Not in the original: FlashWOW Retail animations, see s_animEndedFor.
     struct AnimEnded {
@@ -23434,7 +23460,7 @@ void CGUnit_C::HandlePendingTrackEvents() {
 // OFFSET: 0x0073D940
 void CGUnit_C::DestroyUnitMount(int32_t a2) {
     if (!this->m_mountModel) {
-        // Not in the original: FlashWOW, Running Wild ends (kSelfMountAnims): the body stands back up. Its mount
+        // Not in the original: FlashWOW, Running Wild ends (kAnimReplacements): the body stands back up. Its mount
         // display is cleared by the caller after this; it's cleared here for the choice of animation.
         if (IsMountSelf(this)) {
             const int32_t display = this->m_mountDisplayId;
@@ -23498,7 +23524,7 @@ void CGUnit_C::DestroyUnitMount(int32_t a2) {
 void CGUnit_C::CreateUnitMount(int32_t a2, int32_t a3) {
     this->m_wheelMask = 0;
 
-    // Not in the original: FlashWOW, Cataclysm's self-mount (Running Wild, kSelfMountAnims): no mount model; the body
+    // Not in the original: FlashWOW, Cataclysm's self-mount (Running Wild, kAnimReplacements): no mount model; the body
     // plays its MountSelf animations.
     if (IsMountSelf(this)) {
         this->UpdateBaseAnimation(0, -1);
@@ -23604,13 +23630,7 @@ void CGUnit_C::MountAnimEndCallback(CM2Model* model, uint32_t boneId, uint32_t s
 // VERIFY: 3001c8a3 auto
 // OFFSET: 0x0073BFF0
 void CGUnit_C::MountAnimEndHandler(CM2Model* model, uint32_t boneId, uint32_t sequenceId, int32_t interrupted, uint32_t time) {
-    // FlashWOW: a glide stands in for the Fall loop (kGlideMountAnims); report it as Fall
-    for (const GlideMountAnim& glide : kGlideMountAnims) {
-        if (sequenceId == glide.anim) {
-            sequenceId = ANIM_FALL;
-            break;
-        }
-    }
+    sequenceId = GroundAnimFor(AnimReplaceModel::Mount, sequenceId);    // FlashWOW: a replacement ends as its ground anim
 
     if (this->m_awaitingEndAnimId == static_cast<int32_t>(sequenceId)) {
         this->m_awaitingEndAnimId = -1;
