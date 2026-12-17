@@ -2699,6 +2699,16 @@ static const AnimReplacement kAnimReplacements[] = {
     // loop: JumpStart and JumpEnd stay, their ends are awaited by ID.
     { AnimReplaceWhen::Aura, 901203, AnimReplaceModel::Mount, 40, 364, true },
 
+    // Soar (Dracthyr, mod-retail-racials): rising from the launch (1486, Retail's AnimKit 25049 after the 1712 the
+    // spell plays); Surge Forward's burst (1680, AnimKit 24470); Skyward Ascent's climb (1726, AnimKit 23933 after its
+    // 1702). Ahead of the glide's rows: the first that applies wins.
+    { AnimReplaceWhen::Aura, 901229, AnimReplaceModel::Body, 40, 1486, false },
+    { AnimReplaceWhen::Aura, 901229, AnimReplaceModel::Body, 38, 1486, false },
+    { AnimReplaceWhen::Aura, 901231, AnimReplaceModel::Body, 40, 1680, false },
+    { AnimReplaceWhen::Aura, 901231, AnimReplaceModel::Body, 38, 1680, false },
+    { AnimReplaceWhen::Aura, 901233, AnimReplaceModel::Body, 40, 1726, false },
+    { AnimReplaceWhen::Aura, 901233, AnimReplaceModel::Body, 38, 1726, false },
+
     // Glide (Dracthyr, mod-retail-racials): the dragon glides (1694) in place of falling, and of the jump's loop
     // (Glide starts mid-jump). A Visage body has no 1694 and keeps falling as it is.
     { AnimReplaceWhen::Aura, 901227, AnimReplaceModel::Body, 40, 1694, true },
@@ -2761,6 +2771,32 @@ static uint32_t GroundAnimFor(AnimReplaceModel kind, uint32_t anim) {
     }
 
     return anim;
+}
+
+// Not in the original: FlashWOW. A glide's speed by the glider's auras (CMovementShared asks each frame): the fastest that
+// applies, else kGlideSpeedBase. Surge Forward (Dracthyr Soar) doubles it while its aura lasts.
+struct GlideSpeed {
+    int32_t spellId;
+    float speed;            // yards/sec
+};
+
+static constexpr float kGlideSpeedBase = 14.0f;    // the server's Forward Thrust launches at the same speed
+
+static const GlideSpeed kGlideSpeeds[] = {
+    { 901231, 28.0f },      // Surge Forward (as the server's burst)
+};
+
+float MovementOwnerGlideSpeed(WOWGUID guid) {
+    CGUnit_C* unit = static_cast<CGUnit_C*>(ClntObjMgrObjectPtr(guid, TYPE_UNIT, __FILE__, __LINE__));
+    float speed = kGlideSpeedBase;
+
+    for (const GlideSpeed& entry : kGlideSpeeds) {
+        if (unit && entry.speed > speed && unit->HasAuraBySpellId(entry.spellId)) {
+            speed = entry.speed;
+        }
+    }
+
+    return speed;
 }
 
 // A unit whose aura makes it steer its fall (CMovementShared::IsGliding asks, through the movement's owner).

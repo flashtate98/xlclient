@@ -100,12 +100,11 @@ CMovementShared::CMovementShared(const WOWGUID& transportGuid, const C3Vector& p
 }
 
 // Not in the original: FlashWOW. 3.3.5 keeps a falling unit's heading and speed from the moment it left the
-// ground. While gliding (Pterrordax Swoop, mod-retail-racials) the unit instead always moves forward at
-// kGlideSpeed, where it faces, and turning curves its path, as Retail's gliders do. Gravity is untouched: the
-// glide's slow fall still sets how fast it comes down.
-static constexpr float kGlideSpeed = 14.0f;     // yards/sec; the server's Forward Thrust launches at the same speed
-
+// ground. While gliding (Pterrordax Swoop, Dracthyr Glide and Soar, mod-retail-racials) the unit instead always moves
+// forward at the glide's speed, where it faces, and turning curves its path, as Retail's gliders do. Gravity is
+// untouched: the glide's slow fall still sets how fast it comes down.
 bool MovementOwnerGlides(WOWGUID guid);         // Unit_C.cpp: does the owner have a gliding aura?
+float MovementOwnerGlideSpeed(WOWGUID guid);    // Unit_C.cpp: its speed by the owner's auras (Surge Forward)
 
 bool CMovementShared::IsGliding() const {
     return (this->m_flags & MOVEMENTFLAG_FALLING) && (this->m_flags & MOVEMENTFLAG_SAFE_FALL) &&
@@ -118,7 +117,7 @@ void CMovementShared::CalcCurrentSpeed(int32_t force) {
     if (!(this->m_flags & MOVEMENTFLAG_FALLING) || force) {
         this->m_currentSpeed = this->GetBaseSpeed(force);
     } else if (this->IsGliding()) {
-        this->m_currentSpeed = kGlideSpeed;
+        this->m_currentSpeed = MovementOwnerGlideSpeed(*this->m_ownerGuid);
     }
 }
 
@@ -1031,9 +1030,12 @@ uint32_t CMovementShared::PlotUnitMovement(uint32_t time, C3Vector* move, float*
         mode |= 4;
     }
 
-    // FlashWOW: a glide keeps going forward, keys or not, and curves while turning (see IsGliding)
+    // FlashWOW: a glide keeps going forward, keys or not, and curves while turning, at its speed of the moment (a
+    // Surge Forward starting or ending; see IsGliding)
     if ((flags & MOVEMENTFLAG_FALLING) && this->IsGliding()) {
         mode = (mode & 2) | 1;
+        // the speed is a cache of the moment (CalcCurrentSpeed); the plots below and the movement packets read it
+        const_cast<CMovementShared*>(this)->m_currentSpeed = MovementOwnerGlideSpeed(*this->m_ownerGuid);
     }
 
     switch (mode) {

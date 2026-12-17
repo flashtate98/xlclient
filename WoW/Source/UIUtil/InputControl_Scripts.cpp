@@ -21,14 +21,14 @@
 #include "WoW/Source/Magic/MagicClient/Spell_C.h"
 
 // Not in the original: FlashWOW (mod-retail-racials). Spells the jump key casts while its player falls, as Retail's
-// Dracthyr Glide: the spell, the gliding aura that means it's already going (the key then does nothing more).
+// Dracthyr Glide: the spell, and the auras that mean it's already going or mustn't start (the key then does nothing).
 struct JumpWhileFallingSpell {
     int32_t spellId;
-    int32_t activeAura;
+    int32_t activeAuras[2];
 };
 
 static const JumpWhileFallingSpell kJumpWhileFallingSpells[] = {
-    { 901226, 901227 },     // Glide (Dracthyr)
+    { 901226, { 901227, 901229 } },     // Glide (Dracthyr): gliding, or rising from Soar (its glide comes at the top)
 };
 
 // The jump key, falling and not mounted: casts the first such spell the player knows. The server checks the rest.
@@ -43,7 +43,13 @@ static bool CastJumpWhileFallingSpell(CGUnit_C* mover) {
             continue;
         }
 
-        if (!mover->HasAuraBySpellId(entry.activeAura)) {
+        bool active = false;
+
+        for (int32_t aura : entry.activeAuras) {
+            active = active || (aura && mover->HasAuraBySpellId(aura));
+        }
+
+        if (!active) {
             Spell_C::CastSpell(entry.spellId, nullptr, WOWGUID(), false);
         }
 
