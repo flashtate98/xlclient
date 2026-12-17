@@ -17,6 +17,41 @@
 #include "Engine/Source/lua-5.1/src/lua.h"
 #include "WoW/Source/Ui/Types.h"
 #include "WoW/Source/UIUtil/Types.h"
+#include "WoW/Source/Ui/SpellBookFrame.h"
+#include "WoW/Source/Magic/MagicClient/Spell_C.h"
+
+// Not in the original: FlashWOW (mod-retail-racials). Spells the jump key casts while its player falls, as Retail's
+// Dracthyr Glide: the spell, the gliding aura that means it's already going (the key then does nothing more).
+struct JumpWhileFallingSpell {
+    int32_t spellId;
+    int32_t activeAura;
+};
+
+static const JumpWhileFallingSpell kJumpWhileFallingSpells[] = {
+    { 901226, 901227 },     // Glide (Dracthyr)
+};
+
+// The jump key, falling and not mounted: casts the first such spell the player knows. The server checks the rest.
+static bool CastJumpWhileFallingSpell(CGUnit_C* mover) {
+    if (mover->m_obj->m_guid != ClntObjMgrGetActivePlayer() || !(mover->m_movement->m_flags & MOVEMENTFLAG_FALLING) ||
+        mover->m_mountDisplayId > 0) {
+        return false;
+    }
+
+    for (const JumpWhileFallingSpell& entry : kJumpWhileFallingSpells) {
+        if (GetSpellSlot(entry.spellId, 0) < 0) {
+            continue;
+        }
+
+        if (!mover->HasAuraBySpellId(entry.activeAura)) {
+            Spell_C::CastSpell(entry.spellId, nullptr, WOWGUID(), false);
+        }
+
+        return true;
+    }
+
+    return false;
+}
 
 // VERIFY: 46af036c manual
 // OFFSET: 0x005FBF80
@@ -57,7 +92,7 @@ static int32_t Script_JumpOrAscendStart(lua_State* L) {
 
     if (mover->GetCanFly()) {
         mover->OnFlightLocal(time, 1);
-    } else {
+    } else if (!CastJumpWhileFallingSpell(mover)) {    // FlashWOW: Glide
         mover->TryJumpOrAscend(time);
     }
 

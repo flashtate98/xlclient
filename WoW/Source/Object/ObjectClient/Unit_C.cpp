@@ -2699,6 +2699,11 @@ static const AnimReplacement kAnimReplacements[] = {
     // loop: JumpStart and JumpEnd stay, their ends are awaited by ID.
     { AnimReplaceWhen::Aura, 901203, AnimReplaceModel::Mount, 40, 364, true },
 
+    // Glide (Dracthyr, mod-retail-racials): the dragon glides (1694) in place of falling, and of the jump's loop
+    // (Glide starts mid-jump). A Visage body has no 1694 and keeps falling as it is.
+    { AnimReplaceWhen::Aura, 901227, AnimReplaceModel::Body, 40, 1694, true },
+    { AnimReplaceWhen::Aura, 901227, AnimReplaceModel::Body, 38, 1694, false },
+
     // Running Wild (Worgen): Cataclysm's s_animSetMountSelfGround, the body's MountSelf set
     { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 0, 618, false },      // Stand: MountSelfIdle
     { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 4, 620, false },      // Walk
