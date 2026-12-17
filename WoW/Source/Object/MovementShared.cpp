@@ -1030,12 +1030,9 @@ uint32_t CMovementShared::PlotUnitMovement(uint32_t time, C3Vector* move, float*
         mode |= 4;
     }
 
-    // FlashWOW: a glide keeps going forward, keys or not, and curves while turning, at its speed of the moment (a
-    // Surge Forward starting or ending; see IsGliding)
+    // FlashWOW: a glide keeps going forward, keys or not, and curves while turning (see IsGliding)
     if ((flags & MOVEMENTFLAG_FALLING) && this->IsGliding()) {
         mode = (mode & 2) | 1;
-        // the speed is a cache of the moment (CalcCurrentSpeed); the plots below and the movement packets read it
-        const_cast<CMovementShared*>(this)->m_currentSpeed = MovementOwnerGlideSpeed(*this->m_ownerGuid);
     }
 
     switch (mode) {

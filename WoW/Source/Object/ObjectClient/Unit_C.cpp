@@ -2699,15 +2699,19 @@ static const AnimReplacement kAnimReplacements[] = {
     // loop: JumpStart and JumpEnd stay, their ends are awaited by ID.
     { AnimReplaceWhen::Aura, 901203, AnimReplaceModel::Mount, 40, 364, true },
 
-    // Soar (Dracthyr, mod-retail-racials): rising from the launch (1486, Retail's AnimKit 25049 after the 1712 the
-    // spell plays); Surge Forward's burst (1680, AnimKit 24470); Skyward Ascent's climb (1726, AnimKit 23933 after its
-    // 1702). Ahead of the glide's rows: the first that applies wins.
+    // Soar (Dracthyr, mod-retail-racials): the launch's burst (1712) then the rise (1486), Retail's AnimKit 25049;
+    // Surge Forward's burst (1680, AnimKit 24470); Skyward Ascent's climb (1726, AnimKit 23933 after its 1702); and the
+    // glide after a Soar (1722, AdvFlyForwardGlideSlow). Ahead of the glide's rows: the first that applies wins.
+    { AnimReplaceWhen::Aura, 901237, AnimReplaceModel::Body, 40, 1712, false },
+    { AnimReplaceWhen::Aura, 901237, AnimReplaceModel::Body, 38, 1712, false },
     { AnimReplaceWhen::Aura, 901229, AnimReplaceModel::Body, 40, 1486, false },
     { AnimReplaceWhen::Aura, 901229, AnimReplaceModel::Body, 38, 1486, false },
     { AnimReplaceWhen::Aura, 901231, AnimReplaceModel::Body, 40, 1680, false },
     { AnimReplaceWhen::Aura, 901231, AnimReplaceModel::Body, 38, 1680, false },
     { AnimReplaceWhen::Aura, 901233, AnimReplaceModel::Body, 40, 1726, false },
     { AnimReplaceWhen::Aura, 901233, AnimReplaceModel::Body, 38, 1726, false },
+    { AnimReplaceWhen::Aura, 901236, AnimReplaceModel::Body, 40, 1722, false },
+    { AnimReplaceWhen::Aura, 901236, AnimReplaceModel::Body, 38, 1722, false },
 
     // Glide (Dracthyr, mod-retail-racials): the dragon glides (1694) in place of falling, and of the jump's loop
     // (Glide starts mid-jump). A Visage body has no 1694 and keeps falling as it is.
@@ -2786,17 +2790,39 @@ static const GlideSpeed kGlideSpeeds[] = {
     { 901231, 28.0f },      // Surge Forward (as the server's burst)
 };
 
-float MovementOwnerGlideSpeed(WOWGUID guid) {
-    CGUnit_C* unit = static_cast<CGUnit_C*>(ClntObjMgrObjectPtr(guid, TYPE_UNIT, __FILE__, __LINE__));
+// Leaving out `removed`, an aura on its way off.
+static float GlideSpeedOf(CGUnit_C* unit, int32_t removed) {
     float speed = kGlideSpeedBase;
 
     for (const GlideSpeed& entry : kGlideSpeeds) {
-        if (unit && entry.speed > speed && unit->HasAuraBySpellId(entry.spellId)) {
+        if (unit && entry.speed > speed && entry.spellId != removed && unit->HasAuraBySpellId(entry.spellId)) {
             speed = entry.speed;
         }
     }
 
     return speed;
+}
+
+float MovementOwnerGlideSpeed(WOWGUID guid) {
+    return GlideSpeedOf(static_cast<CGUnit_C*>(ClntObjMgrObjectPtr(guid, TYPE_UNIT, __FILE__, __LINE__)), 0);
+}
+
+// A glide speed aura arriving or ending mid-glide. A fall is plotted from its anchor (the point it was last re-based
+// at) as speed x time since, so a new speed is set together with a new anchor where the glider is now, as a turn
+// does; changed alone it would move the whole path at once (the glider jumping ahead, or back).
+static void RefreshGlideSpeed(CGUnit_C* unit, int32_t spellId, bool removed) {
+    bool listed = false;
+
+    for (const GlideSpeed& entry : kGlideSpeeds) {
+        listed = listed || entry.spellId == spellId;
+    }
+
+    if (!listed || !unit->m_movement || !unit->m_movement->IsGliding()) {
+        return;
+    }
+
+    unit->m_movement->UpdateAnchors(0);
+    unit->m_movement->m_currentSpeed = GlideSpeedOf(unit, removed ? spellId : 0);
 }
 
 // A unit whose aura makes it steer its fall (CMovementShared::IsGliding asks, through the movement's owner).
@@ -18650,6 +18676,8 @@ void CGUnit_C::OnAuraRemoved(uint32_t index, uint8_t a3, AuraData* aura, int32_t
         this->UpdateBaseAnimation(0, -1);
     }
 
+    RefreshGlideSpeed(this, spellId, true);     // Not in the original: FlashWOW, Surge Forward ending
+
     wxl::seam::Unit::OnAuraRemoved::After(this, index, a3, aura, spellId);
 }
 
@@ -18677,6 +18705,8 @@ void CGUnit_C::OnAuraAdded(uint32_t index, uint8_t a3, AuraData* aura, int32_t s
     if (FindSeatedHoldAura(spellId)) {    // Not in the original: FlashWOW, an aura that holds an animation while seated
         this->UpdateBaseAnimation(0, -1);
     }
+
+    RefreshGlideSpeed(this, spellId, false);    // Not in the original: FlashWOW, Surge Forward starting
 
     wxl::seam::Unit::OnAuraAdded::After(this, index, a3, aura, spellId);
 }
