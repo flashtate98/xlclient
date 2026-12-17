@@ -2678,6 +2678,7 @@ static bool ChooseSeatedHoldAnim(CGUnit_C* unit, uint32_t* anim) {
 enum class AnimReplaceWhen : uint8_t {
     Aura,           // the unit has the aura `spellId`
     SelfMount,      // the unit is mounted on itself (Cataclysm's CGUnit_C::IsMountSelf: Running Wild)
+    AuraFlying,     // the unit has the aura `spellId` and is in the air (3.3.5 flies with the swim set; not in water)
 };
 
 enum class AnimReplaceModel : uint8_t {
@@ -2718,6 +2719,14 @@ static const AnimReplacement kAnimReplacements[] = {
     { AnimReplaceWhen::Aura, 901227, AnimReplaceModel::Body, 40, 1694, true },
     { AnimReplaceWhen::Aura, 901227, AnimReplaceModel::Body, 38, 1694, false },
 
+    // Take Wing (Dracthyr, mod-retail-racials): flying on themself. 3.3.5 flies with the swim animations; in the air the
+    // dragon takes Retail's MountFlight set instead (its ground animations stay as they are; in water it swims).
+    { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 41, 548, false },    // SwimIdle: MountFlightIdle
+    { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 42, 556, false },    // Swim: MountFlightRun
+    { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 45, 562, false },    // SwimBackwards: MountFlightBackwards
+    { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 43, 552, false },    // SwimLeft: MountFlightLeft
+    { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 44, 554, false },    // SwimRight: MountFlightRight
+
     // Running Wild (Worgen): Cataclysm's s_animSetMountSelfGround, the body's MountSelf set
     { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 0, 618, false },      // Stand: MountSelfIdle
     { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 4, 620, false },      // Walk
@@ -2745,6 +2754,8 @@ static bool AnimReplacementApplies(CGUnit_C* unit, const AnimReplacement& entry)
             return unit->HasAuraBySpellId(entry.spellId);
         case AnimReplaceWhen::SelfMount:
             return IsMountSelf(unit);
+        case AnimReplaceWhen::AuraFlying:
+            return (unit->m_movementData.m_flags & MOVEMENTFLAG_FLYING) && unit->HasAuraBySpellId(entry.spellId);
     }
 
     return false;
