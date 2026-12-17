@@ -26306,25 +26306,30 @@ void CGUnit_C::OnFlag2Changed(uint32_t oldFlags) {
             PlayAlteredFormEffect(this, SPECIALEFFECT_ALTEREDFORM);
         }
 
-        // FlashWOW: no animation, so Cataclysm's quick change, for a race whose change is animated (Worgen) and a body
-        // showing its own form (not a druid form or morph)
-        if (!animated && AlteredFormTransitionFor(this->m_unit->m_unitFieldBytes0[0]) && this->m_worldModel->IsLoaded(0, 0) &&
+        // FlashWOW: no animation, so Cataclysm's quick change, for a body showing its own form (not a druid form or
+        // morph). A race with no change of its own yet (Dracthyr: no AlteredForm.h entry) swaps at once, without the
+        // puff or sound, but through the same step, so the new body takes up the old one's animation or a spell's
+        // (Wing Buffet from Visage).
+        if (!animated && this->m_worldModel->IsLoaded(0, 0) &&
             !this->IsDeadOrGhost() && this->m_unit->m_unitFieldNativedisplayid == this->m_unit->m_unitFieldDisplayid) {
+            const AlteredFormTransition* data = AlteredFormTransitionFor(this->m_unit->m_unitFieldBytes0[0]);
             AlteredFormTransitionState state;
             state.fromAltered = fromAltered;
             state.start = FrameTime::s_curTimeMs;
-            state.swapAt = kAlteredFormQuickSwapMs;
+            state.swapAt = data ? kAlteredFormQuickSwapMs : 0;
             state.quick = true;
             s_alteredFormTransitions[this->m_obj->m_guid.m_guid] = state;
-            PlayAlteredFormEffect(this, SPECIALEFFECT_ALTEREDFORMQUICK);
 
-            // FlashWOW: and its sound, by direction (no model carries one: there's no animation to carry it)
-            const AlteredFormTransition* data = AlteredFormTransitionFor(this->m_unit->m_unitFieldBytes0[0]);
-            const int32_t sound = fromAltered ? data->toNativeQuickSound : data->toAlteredQuickSound;
+            if (data) {
+                PlayAlteredFormEffect(this, SPECIALEFFECT_ALTEREDFORMQUICK);
 
-            if (sound > 0) {
-                C3Vector position = this->GetPosition();
-                SI2::PlaySoundKit(sound, &position, nullptr, nullptr, 0, nullptr, 1, 0);
+                // FlashWOW: and its sound, by direction (no model carries one: there's no animation to carry it)
+                const int32_t sound = fromAltered ? data->toNativeQuickSound : data->toAlteredQuickSound;
+
+                if (sound > 0) {
+                    C3Vector position = this->GetPosition();
+                    SI2::PlaySoundKit(sound, &position, nullptr, nullptr, 0, nullptr, 1, 0);
+                }
             }
 
             animated = true;
