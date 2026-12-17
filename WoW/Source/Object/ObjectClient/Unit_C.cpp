@@ -7720,7 +7720,7 @@ static void PlayAlteredFormEffect(CGUnit_C* unit, int32_t type) {
     }
 
     WOWGUID guid = unit->m_obj->m_guid;
-    const uint32_t follow = type == SPECIALEFFECT_ALTEREDFORMQUICK ? 0x4000 : 0;
+    const uint32_t follow = type != SPECIALEFFECT_ALTEREDFORM ? 0x4000 : 0;     // every quick one follows
     effect->AddSpecialByPosition(type, unit->GetPosition(), &guid, 0x20 | follow, CGObject_C::EffectOnceHandler);
     effect->Release();
 }
@@ -7809,6 +7809,12 @@ bool CGUnit_C::StartAlteredFormTransition(bool fromAltered) {
     }
 
     const uint32_t anim = fromAltered ? data->toNativeAnim : data->toAlteredAnim;
+
+    // FlashWOW: a race with no change animation (Dracthyr) only has the quick change (0 would be Stand)
+    if (!anim) {
+        return false;
+    }
+
     M2SequenceInfo info;
     info.Clear();
     model->GetSequenceInfo(anim, 0, info);
@@ -7885,7 +7891,8 @@ void CGUnit_C::UpdateAlteredFormTransition() {
             // FlashWOW: and it becomes a quick change: the full puff stops, the quick one plays
             state.anim = 0;
             StopAlteredFormEffect(this);
-            PlayAlteredFormEffect(this, SPECIALEFFECT_ALTEREDFORMQUICK);
+            const AlteredFormTransition* data = AlteredFormTransitionFor(this->m_unit->m_unitFieldBytes0[0]);
+            PlayAlteredFormEffect(this, data ? data->quickEffect : SPECIALEFFECT_ALTEREDFORMQUICK);
         } else if (elapsed < state.swapAt) {
             UpdateAlteredFormArms(this, state, elapsed);
             return;
@@ -26321,7 +26328,7 @@ void CGUnit_C::OnFlag2Changed(uint32_t oldFlags) {
             s_alteredFormTransitions[this->m_obj->m_guid.m_guid] = state;
 
             if (data) {
-                PlayAlteredFormEffect(this, SPECIALEFFECT_ALTEREDFORMQUICK);
+                PlayAlteredFormEffect(this, data->quickEffect);
 
                 // FlashWOW: and its sound, by direction (no model carries one: there's no animation to carry it)
                 const int32_t sound = fromAltered ? data->toNativeQuickSound : data->toAlteredQuickSound;

@@ -55,6 +55,7 @@ static const char* s_specialUnitEffectNames[] = {
     "HARDCODED Achievement Base",
     "FLASHWOW Altered Form Quick Change",    // Not in the original: FlashWOW Two Forms (SPECIALEFFECT_ALTEREDFORMQUICK)
     "FLASHWOW Altered Form Change",          // (SPECIALEFFECT_ALTEREDFORM)
+    "FLASHWOW Dracthyr Form Change",         // (SPECIALEFFECT_DRACTHYRFORM)
 };
 
 // STATIC: 0x00CA0504
@@ -554,7 +555,7 @@ void CEffect::AddAnimKitEffect(int32_t spellId, const SpellVisualKitRec* kit, co
 }
 
 // STATIC: 0x00A32AF4
-static const int32_t s_specialUnitEffectAttachments[] = { 50, 50, 17, 17, 19, 19, 19, 17, 19, 19, 34, 19, 19, 19 };    // FlashWOW: + Cataclysm's 12 and 13, both at the feet (Cataclysm's 53 for 13 is the Worgen's chest)
+static const int32_t s_specialUnitEffectAttachments[] = { 50, 50, 17, 17, 19, 19, 19, 17, 19, 19, 34, 19, 19, 19, 19 };    // FlashWOW: + Cataclysm's 12 and 13 and the Dracthyr's 14, all at the feet (Cataclysm's 53 for 13 is the Worgen's chest)
 
 // VERIFY: f48d6796 auto
 // OFFSET: 0x006F8F40

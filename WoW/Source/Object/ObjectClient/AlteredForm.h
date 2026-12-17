@@ -17,8 +17,9 @@ constexpr uint32_t kAlteredFormFlag2 = 0x00080000;
 // How a form change is animated (Retail's Worgen Two Forms). Into the race's own form, the altered body plays
 // toNativeAnim (Retail 486); at toNativeSwapMs (per sex) the body is swapped and the own body plays the same
 // animation on from that moment (its part is frozen before it). Into the altered form, the own body plays
-// toAlteredAnim (496) and the body is swapped when it ends. A body without the animation swaps at once
-// (Dracthyr: Retail's Visage change is a quick swap under the spell's effect).
+// toAlteredAnim (496) and the body is swapped when it ends. A body without the animation (or a race with none: 0)
+// takes the quick change: the swap a quarter second in, under quickEffect (Dracthyr: Retail's Visage change is only
+// that, either way).
 struct AlteredFormTransition {
     uint32_t toNativeAnim;
     uint32_t toNativeSwapMs[2];     // male, female
@@ -26,6 +27,7 @@ struct AlteredFormTransition {
     uint32_t toAlteredEndAnim;      // then on the altered body (Cataclysm's 497)
     int32_t toAlteredQuickSound;    // SoundEntries rows played with a quick change (0: none): to the altered form,
     int32_t toNativeQuickSound;     // and to the native one. The full change sounds from the model ($CSD on 486).
+    int32_t quickEffect;            // the quick change's puff: an Effect_C.h SPECIALEFFECT_ (12, or the race's own)
 };
 
 // Cataclysm's CGUnit_C::UpdateAlteredForm: to the Worgen 486 (then 496), to the Gilnean 487 then 497. Retail's Worgen
@@ -33,9 +35,14 @@ struct AlteredFormTransition {
 // missing, the change back to the Gilnean is a quick one.
 inline const AlteredFormTransition* AlteredFormTransitionFor(uint32_t race) {
     // 999724: back to human (worgen_transform_human); 999725: into the Worgen (spell_worgentaint_impact)
-    static const AlteredFormTransition kWorgen = { 486, { 3200, 2700 }, 487, 497, 999724, 999725 };
+    static const AlteredFormTransition kWorgen = { 486, { 3200, 2700 }, 487, 497, 999724, 999725, 12 };
+    // Dracthyr: no change animation; the puff is Retail's CFX_Dracthyr_Visage_Red_CastBase (SPECIALEFFECT_DRACTHYRFORM),
+    // the sound to come (one both ways)
+    static const AlteredFormTransition kDracthyr = { 0, { 0, 0 }, 0, 0, 0, 0, 14 };
     switch (race) {
         case 16: return &kWorgen;
+        case 20:
+        case 21: return &kDracthyr;
         default: return nullptr;
     }
 }
