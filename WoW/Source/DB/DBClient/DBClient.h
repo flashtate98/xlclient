@@ -192,7 +192,6 @@
 #include "WoW/Source/DB/Rec/SpellVisualKitRec.h"
 #include "WoW/Source/DB/Rec/SpellVisualKitAreaModelRec.h"
 #include "WoW/Source/DB/Rec/SpellVisualKitModelAttachRec.h"
-#include "WoW/Source/DB/Rec/SpellVisualKitSoundsRec.h"    // FlashWOW
 #include "WoW/Source/DB/Rec/StableSlotPricesRec.h"
 #include "WoW/Source/DB/Rec/Startup_StringsRec.h"
 #include "WoW/Source/DB/Rec/StationeryRec.h"
@@ -456,7 +455,6 @@ extern WowClientDB<SpellVisualEffectNameRec> g_spellVisualEffectNameDB;
 extern WowClientDB<SpellVisualKitRec> g_spellVisualKitDB;
 extern WowClientDB<SpellVisualKitAreaModelRec> g_spellVisualKitAreaModelDB;
 extern WowClientDB<SpellVisualKitModelAttachRec> g_spellVisualKitModelAttachDB;
-extern WowClientDB<SpellVisualKitSoundsRec> g_spellVisualKitSoundsDB;    // FlashWOW: optional
 extern WowClientDB<SpellVisualRec> g_spellVisualDB;
 extern WowClientDB<StableSlotPricesRec> g_stableSlotPricesDB;
 extern WowClientDB<StationeryRec> g_stationeryDB;

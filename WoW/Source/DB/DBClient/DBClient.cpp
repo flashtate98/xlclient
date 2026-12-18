@@ -590,7 +590,6 @@ WowClientDB<SpellVisualKitAreaModelRec> g_spellVisualKitAreaModelDB;
 
 // STATIC: 0x00AD4A84
 WowClientDB<SpellVisualKitModelAttachRec> g_spellVisualKitModelAttachDB;
-WowClientDB<SpellVisualKitSoundsRec> g_spellVisualKitSoundsDB;    // FlashWOW: optional
 
 // STATIC: 0x00AD4AA8
 WowClientDB<SpellVisualRec> g_spellVisualDB;
@@ -942,14 +941,6 @@ static void StaticDBLoadAll(void (WowClientDB_Base::*loadFunction)(const char*, 
     (g_spellVisualKitDB.*loadFunction)(__FILE__, __LINE__);
     (g_spellVisualKitAreaModelDB.*loadFunction)(__FILE__, __LINE__);
     (g_spellVisualKitModelAttachDB.*loadFunction)(__FILE__, __LINE__);
-
-    // FlashWOW: optional, so loaded only if the patch has it (a missing table is fatal to Load)
-    SFileImpl* kitSounds = nullptr;
-
-    if (SFile::OpenEx(nullptr, SpellVisualKitSoundsRec::GetFilename(), 0x20000, &kitSounds)) {
-        SFileCloseFile(kitSounds);
-        (g_spellVisualKitSoundsDB.*loadFunction)(__FILE__, __LINE__);
-    }
     (g_stableSlotPricesDB.*loadFunction)(__FILE__, __LINE__);
     (g_stationeryDB.*loadFunction)(__FILE__, __LINE__);
     (g_stringLookupsDB.*loadFunction)(__FILE__, __LINE__);
