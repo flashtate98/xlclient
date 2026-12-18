@@ -1,6 +1,9 @@
 #include "Effect_C.h"
 #include <cstring>
 #include <cmath>
+#include <memory>
+#include <unordered_map>
+#include <vector>
 #include "Engine/Source/Storm/H/storm.h"
 #include "Engine/Source/Model2/M2Data.h"
 #include "Engine/Source/Model2/M2Model.h"
@@ -38,6 +41,8 @@
 #include "WoW/Source/DB/Rec/CreatureDisplayInfoRec.h"
 #include "WoW/Source/DB/Rec/ItemDisplayInfoRec.h"
 #include "WoW/Source/Object/CreatureStats.h"
+
+static void EndExtraKitSounds(const CEffect* effect);    // FlashWOW: SpellVisualKitSounds.dbc, below
 
 // STATIC: 0x00ADA764
 static const char* s_specialUnitEffectNames[] = {
@@ -732,6 +737,8 @@ void CEffect::MoveToDestroyList() {
         SI2::Detach(&this->m_soundKitObject);
     }
 
+    EndExtraKitSounds(this);    // Not in the original: FlashWOW (SpellVisualKitSounds.dbc)
+
     if (this->m_mountTransition) {
         CGUnit_C* unit = static_cast<CGUnit_C*>(ClntObjMgrObjectPtr(this->m_sourceGuid, TYPE_UNIT, __FILE__, __LINE__));
 
@@ -831,6 +838,8 @@ CEffect::~CEffect() {
     } else {
         SI2::Detach(&this->m_soundKitObject);
     }
+
+    EndExtraKitSounds(this);    // Not in the original: FlashWOW (SpellVisualKitSounds.dbc)
 
     if (this->m_mountTransition) {
         CGUnit_C* unit = static_cast<CGUnit_C*>(ClntObjMgrObjectPtr(this->m_sourceGuid, TYPE_UNIT, __FILE__, __LINE__));
@@ -1357,6 +1366,64 @@ static int32_t KitSoundFor(const CEffect* effect) {
     return kit->m_soundID;
 }
 
+// Not in the original: FlashWOW. Extra sounds a kit plays alongside its own (SpellVisualKitSounds.dbc: kit, sound): the
+// layers Retail stacks on one moment (Wing Buffet's cast: the cast, a gust, wing beats). Each plays like the kit's own
+// sound, and stops with the kit as its own does (a looping one, on a state kit, lasts as long as the aura).
+static std::unordered_map<int32_t, std::vector<int32_t>> s_kitExtraSounds;
+static bool s_kitExtraSoundsBuilt = false;
+static std::unordered_map<const CEffect*, std::vector<std::unique_ptr<SE2SoundKitObject>>> s_kitExtraSoundObjects;
+
+static const std::vector<int32_t>* KitExtraSounds(int32_t kitId) {
+    if (!s_kitExtraSoundsBuilt) {
+        s_kitExtraSoundsBuilt = true;
+
+        for (int32_t i = 0; i < g_spellVisualKitSoundsDB.m_numRecords; i++) {
+            const SpellVisualKitSoundsRec* rec = &g_spellVisualKitSoundsDB.m_records[i];
+
+            if (rec->m_spellVisualKitID > 0 && rec->m_soundEntriesID > 0) {
+                s_kitExtraSounds[rec->m_spellVisualKitID].push_back(rec->m_soundEntriesID);
+            }
+        }
+    }
+
+    const auto found = s_kitExtraSounds.find(kitId);
+    return found != s_kitExtraSounds.end() ? &found->second : nullptr;
+}
+
+static void PlayExtraKitSounds(CEffect* effect) {
+    const std::vector<int32_t>* sounds = KitExtraSounds(effect->m_kitRec->m_id);
+
+    if (!sounds) {
+        return;
+    }
+
+    std::vector<std::unique_ptr<SE2SoundKitObject>>& objects = s_kitExtraSoundObjects[effect];
+
+    for (int32_t soundId : *sounds) {
+        objects.push_back(std::make_unique<SE2SoundKitObject>());
+        effect->PlayKitSound(soundId, objects.back().get());
+    }
+}
+
+// As the kit's own sound ends with the kit: a looping one stops, any other plays out.
+static void EndExtraKitSounds(const CEffect* effect) {
+    const auto found = s_kitExtraSoundObjects.find(effect);
+
+    if (found == s_kitExtraSoundObjects.end()) {
+        return;
+    }
+
+    for (std::unique_ptr<SE2SoundKitObject>& object : found->second) {
+        if (SI2::IsLooping(object.get())) {
+            SI2::StopSound(object.get(), 0, 0.15000001f, 1);
+        } else {
+            SI2::Detach(object.get());
+        }
+    }
+
+    s_kitExtraSoundObjects.erase(found);
+}
+
 // VERIFY: d4130505 manual
 // OFFSET: 0x006F9840
 void CEffect::PostInitialize() {
@@ -1423,10 +1490,19 @@ void CEffect::PostInitialize() {
         SpellVisualsPlayCameraShakeID(this->m_kitRec->m_shakeID, &position);
     }
 
-    if (!hasSound) {
-        return;
+    // FlashWOW: the kit's own sound, then its extra sounds (SpellVisualKitSounds.dbc)
+    if (hasSound) {
+        this->PlayKitSound(soundId, &this->m_soundKitObject);
     }
 
+    if (!(this->m_flags & 0x400) && this->m_kitRec) {
+        PlayExtraKitSounds(this);
+    }
+}
+
+// Not in the original: FlashWOW. PostInitialize's kit sound, played into `handle`: the kit's own, or an extra one
+// (SpellVisualKitSounds.dbc), each on the kit's unit as the original played the kit's sound.
+void CEffect::PlayKitSound(int32_t soundId, SE2SoundKitObject* handle) {
     CGObject_C* object = nullptr;
 
     if (this->m_targetGuid) {
@@ -1456,7 +1532,7 @@ void CEffect::PostInitialize() {
     if (this->m_flags & 0x1) {
         if (!object) {
             C3Vector position = this->TransformPositionByTransport();
-            SI2::PlaySoundKit(soundId, &position, &this->m_soundKitObject, nullptr, 0, nullptr, 1, 0);
+            SI2::PlaySoundKit(soundId, &position, handle, nullptr, 0, nullptr, 1, 0);
             return;
         }
 
@@ -1468,10 +1544,10 @@ void CEffect::PostInitialize() {
         }
 
         properties.m_noRandomStart = 1;
-        SI2::PlaySoundKit(soundId, &position, &this->m_soundKitObject, &properties, 0, nullptr, 1, 0);
+        SI2::PlaySoundKit(soundId, &position, handle, &properties, 0, nullptr, 1, 0);
 
         if (!(this->m_flags & 0x200000)) {
-            SI2::AttachToObject(&this->m_soundKitObject, object->m_obj->m_guid);
+            SI2::AttachToObject(handle, object->m_obj->m_guid);
         }
 
         return;
@@ -1489,10 +1565,10 @@ void CEffect::PostInitialize() {
         soundPosition = &position;
     }
 
-    SI2::PlaySoundKit(soundId, soundPosition, &this->m_soundKitObject, &properties, 0, nullptr, 1, 0);
+    SI2::PlaySoundKit(soundId, soundPosition, handle, &properties, 0, nullptr, 1, 0);
 
     if (!listenerAtCharacter && !(this->m_flags & 0x200000) && object) {
-        SI2::AttachToObject(&this->m_soundKitObject, object->m_obj->m_guid);
+        SI2::AttachToObject(handle, object->m_obj->m_guid);
     }
 }
 
