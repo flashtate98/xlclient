@@ -1432,6 +1432,8 @@ void CGUnit_C::ModelLoaded(CM2Model* model) {
     }
 }
 
+static void UpdateAirborneAnims(CGUnit_C* unit);    // Not in the original: FlashWOW, defined by kAnimReplacements
+
 // VERIFY: 33d20e31 manual
 // OFFSET: 0x0073DAB0
 void CGUnit_C::PreAnimate(CGWorldFrame* frame) {
@@ -1440,6 +1442,8 @@ void CGUnit_C::PreAnimate(CGWorldFrame* frame) {
 #if defined(WOWDECOMP_RETAIL_MODELS)
     this->UpdateAlteredFormTransition();    // Not in the original: FlashWOW Two Forms
 #endif
+
+    UpdateAirborneAnims(this);    // Not in the original: FlashWOW, Take Wing's flight and hover sets
 
     if (this->m_vehiclePassenger) {
         this->m_vehiclePassenger->CheckForVehicleTransitionAnimTimeout();
@@ -2735,10 +2739,10 @@ static const AnimReplacement kAnimReplacements[] = {
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 13, 562, false },    // Walk backwards
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 11, 552, false },    // Shuffle left
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 12, 554, false },    // Shuffle right
-    // Leaving the ground leans from the hover into flight (TakeOffFinishFly, 1486) in place of the jump's one-shot start;
-    // its loops hold the flight idle (548): a one-shot there would end the jump into Fall, held until landing. Touching
-    // down hovers on (1612) rather than landing at a run.
-    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 37, 1486, false },    // Jump start
+    // Leaving the ground takes off (TakeOffStart, 1472) in place of the jump's one-shot start; its loops hold the flight
+    // idle (548): a one-shot there would end the jump into Fall, held until landing. Touching down hovers on (1612)
+    // rather than landing at a run.
+    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 37, 1472, false },    // Jump start
     { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 38, 548, false },     // Jump
     { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 40, 548, false },     // Fall
     { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 39, 1612, false },    // Jump end
@@ -2786,6 +2790,54 @@ static bool AnimReplacementApplies(CGUnit_C* unit, const AnimReplacement& entry)
     }
 
     return false;
+}
+
+// Not in the original: FlashWOW. The animation logic asks again only when the movement changes (moving, stopping,
+// jumping); leaving the ground or touching down on a flying self-mount doesn't, so the standing or running asked for on
+// one side kept the other side's replacement (Take Wing hovering in flight). A unit on such a mount is asked again for
+// its animation as it goes up or comes down, and the AuraFlying / AuraGrounded rows choose anew.
+static const int32_t kAirborneAnimAuras[] = { 901238 };    // Take Wing (Dracthyr)
+static std::unordered_map<uint64_t, bool> s_airborneAnims;
+
+static void UpdateAirborneAnims(CGUnit_C* unit) {
+    if (!(unit->m_obj->m_type & TYPE_PLAYER) || unit->m_mountDisplayId <= 0) {
+        if (!s_airborneAnims.empty()) {
+            s_airborneAnims.erase(unit->m_obj->m_guid.m_guid);
+        }
+
+        return;
+    }
+
+    bool listed = false;
+
+    for (int32_t aura : kAirborneAnimAuras) {
+        listed = listed || unit->HasAuraBySpellId(aura);
+    }
+
+    if (!listed) {
+        s_airborneAnims.erase(unit->m_obj->m_guid.m_guid);
+        return;
+    }
+
+    const bool airborne = (unit->m_movementData.m_flags & MOVEMENTFLAG_FLYING) != 0;
+    const auto found = s_airborneAnims.find(unit->m_obj->m_guid.m_guid);
+
+    if (found != s_airborneAnims.end() && found->second == airborne) {
+        return;
+    }
+
+    // The takeoff (1472) plays out first: going up is its moment, and asking again would start it over. Asked once it ends.
+    if (found != s_airborneAnims.end() && unit->m_worldModel && unit->m_worldModel->IsLoaded(0, 0) &&
+        unit->m_worldModel->GetBoneSequenceId(0xFFFFFFFF) == 1472) {
+        return;
+    }
+
+    const bool changed = found != s_airborneAnims.end();
+    s_airborneAnims[unit->m_obj->m_guid.m_guid] = airborne;
+
+    if (changed) {
+        unit->UpdateBaseAnimation(false, -1);
+    }
 }
 
 // What `model` (the unit's body or its mount, as `kind` says) plays for `anim`.
