@@ -2816,9 +2816,6 @@ struct BodyReplacement {
 
 static std::unordered_map<uint64_t, BodyReplacement> s_bodyReplacements;
 
-static bool TakeWingLogs(CGUnit_C* unit);                                   // the diagnostic, below
-static void TakeWingLog(CGUnit_C* unit, const char* format, ...);
-
 static const int32_t kAirborneAnimAuras[] = { 901238 };    // Take Wing (Dracthyr)
 
 // Take Wing's sets, to see that the one asked for plays: the animation logic can pass over a request (one that comes
@@ -2889,10 +2886,6 @@ static void UpdateAirborneAnims(CGUnit_C* unit) {
     if ((unit->m_movementData.m_flags & moving) && replaced != s_bodyReplacements.end() && replaced->second.ground == 37 &&
         replaced->second.replacement == 548 && unit->m_worldModel && unit->m_worldModel->IsLoaded(0, 0) &&
         unit->m_worldModel->GetBoneSequenceId(0xFFFFFFFF) == 548) {
-        if (TakeWingLogs(unit)) {
-            TakeWingLog(unit, "moving off during the standing takeoff: ended");
-        }
-
         unit->AnimEndHandler(unit->m_worldModel, 0xFFFFFFFF, 548, 0, FrameTime::s_curTimeMs);
         return;
     }
@@ -2906,32 +2899,19 @@ static void UpdateAirborneAnims(CGUnit_C* unit) {
         state.airborne = airborne;
         state.retryUntil = FrameTime::s_curTimeMs + kAirborneRetryMs;
 
-        if (TakeWingLogs(unit)) {
-            TakeWingLog(unit, airborne ? "went up" : "came down");
-        }
     } else if (!state.retryUntil) {
         return;
     }
 
     if (PlaysAirborneSet(unit, airborne) || static_cast<int32_t>(FrameTime::s_curTimeMs - state.retryUntil) >= 0) {
-        if (TakeWingLogs(unit)) {
-            TakeWingLog(unit, PlaysAirborneSet(unit, airborne) ? "re-pick done" : "re-pick gave up");
-        }
-
         state.retryUntil = 0;
         return;
-    }
-
-    if (TakeWingLogs(unit)) {
-        TakeWingLog(unit, "re-pick: asking again");
     }
 
     unit->UpdateBaseAnimation(false, -1);
 }
 
 // What `model` (the unit's body or its mount, as `kind` says) plays for `anim`.
-static void TakeWingLogAsk(CGUnit_C* unit, uint32_t asked, uint32_t plays);    // below
-
 
 static uint32_t ReplaceAnim(CGUnit_C* unit, AnimReplaceModel kind, CM2Model* model, uint32_t anim) {
     if (!model || !model->IsLoaded(0, 0)) {
@@ -2942,7 +2922,6 @@ static uint32_t ReplaceAnim(CGUnit_C* unit, AnimReplaceModel kind, CM2Model* mod
         if (entry.model == kind && entry.ground == anim && model->HasSequence(entry.replacement) &&
             AnimReplacementApplies(unit, entry)) {
             if (kind == AnimReplaceModel::Body) {
-                TakeWingLogAsk(unit, anim, entry.replacement);
                 s_bodyReplacements[unit->m_obj->m_guid.m_guid] = { entry.replacement, anim };
             }
 
@@ -2951,8 +2930,6 @@ static uint32_t ReplaceAnim(CGUnit_C* unit, AnimReplaceModel kind, CM2Model* mod
     }
 
     if (kind == AnimReplaceModel::Body) {
-        TakeWingLogAsk(unit, anim, anim);
-
         if (!s_bodyReplacements.empty()) {
             s_bodyReplacements.erase(unit->m_obj->m_guid.m_guid);
         }
@@ -2961,42 +2938,6 @@ static uint32_t ReplaceAnim(CGUnit_C* unit, AnimReplaceModel kind, CM2Model* mod
     return anim;
 }
 
-// Not in the original: FlashWOW, a diagnostic (Logs/Animations.log, "take wing"). For the active player on Take Wing:
-// each animation asked for and what plays, with the movement flags, when either changes; and the airborne re-pick's
-// steps. Remove once Take Wing's sets are settled.
-static bool TakeWingLogs(CGUnit_C* unit) {
-    return unit->m_obj->m_guid == ClntObjMgrGetActivePlayer() && unit->HasAuraBySpellId(901238);
-}
-
-static void TakeWingLog(CGUnit_C* unit, const char* format, ...) {
-    char line[256];
-    va_list args;
-    va_start(args, format);
-    vsnprintf(line, sizeof(line), format, args);
-    va_end(args);
-    Blizzard::Log::Printf(1, "Logs/Animations.log", "%u take wing: %s (flags 0x%08x, playing %u)\n", OsGetAsyncTimeMs(), line,
-        unit->m_movementData.m_flags,
-        unit->m_worldModel && unit->m_worldModel->IsLoaded(0, 0) ? unit->m_worldModel->GetBoneSequenceId(0xFFFFFFFF) : 0u);
-}
-
-static void TakeWingLogAsk(CGUnit_C* unit, uint32_t asked, uint32_t plays) {
-    static uint32_t s_lastAsked = 0xFFFFFFFF, s_lastPlays = 0xFFFFFFFF, s_lastFlags = 0;
-
-    if (!TakeWingLogs(unit)) {
-        return;
-    }
-
-    const uint32_t flags = unit->m_movementData.m_flags;
-
-    if (asked == s_lastAsked && plays == s_lastPlays && flags == s_lastFlags) {
-        return;
-    }
-
-    s_lastAsked = asked;
-    s_lastPlays = plays;
-    s_lastFlags = flags;
-    TakeWingLog(unit, "asked for %u, plays %u, in the air %d", asked, plays, InTheAir(unit) ? 1 : 0);
-}
 
 // A replacement's ground animation, for the animation state; any other animation as it is.
 static uint32_t GroundAnimFor(AnimReplaceModel kind, uint32_t anim);
@@ -16841,12 +16782,7 @@ void CGUnit_C::AnimEndCallback(CM2Model* model, uint32_t boneId, uint32_t sequen
 // VERIFY: a0318ed7 manual
 // OFFSET: 0x0073BBD0
 void CGUnit_C::AnimEndHandler(CM2Model* model, uint32_t boneId, uint32_t sequenceId, int32_t interrupted, uint32_t time) {
-    // Not in the original: FlashWOW (kAnimReplacements)
-    if (TakeWingLogs(this)) {
-        TakeWingLog(this, "%u ended%s, heard as %u", sequenceId, interrupted ? " (interrupted)" : "", BodyGroundAnimFor(this, sequenceId));
-    }
-
-    sequenceId = BodyGroundAnimFor(this, sequenceId);
+    sequenceId = BodyGroundAnimFor(this, sequenceId);    // Not in the original: FlashWOW (kAnimReplacements)
 
     // Not in the original: FlashWOW Retail animations, see s_animEndedFor.
     struct AnimEnded {
