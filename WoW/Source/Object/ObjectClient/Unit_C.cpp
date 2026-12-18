@@ -2806,6 +2806,16 @@ static bool AnimReplacementApplies(CGUnit_C* unit, const AnimReplacement& entry)
 // jumping); leaving the ground or touching down on a flying self-mount doesn't, so the standing or running asked for on
 // one side kept the other side's replacement (Take Wing hovering in flight). A unit on such a mount is asked again for
 // its animation as it goes up or comes down, and the AuraFlying / AuraGrounded rows choose anew.
+// The body's last replacement and the ground animation it was asked for, per unit. One replacement can stand in for
+// several ground animations (Take Wing's 548: the jump's start and loop, Fall, the flight idle), and the animation
+// logic must hear the one it asked for end (a JumpStart heard as SwimIdle never ended, and the jump held to landing).
+struct BodyReplacement {
+    uint32_t replacement;
+    uint32_t ground;
+};
+
+static std::unordered_map<uint64_t, BodyReplacement> s_bodyReplacements;
+
 static bool TakeWingLogs(CGUnit_C* unit);                                   // the diagnostic, below
 static void TakeWingLog(CGUnit_C* unit, const char* format, ...);
 
@@ -2870,6 +2880,23 @@ static void UpdateAirborneAnims(CGUnit_C* unit) {
 
     AirborneAnimState& state = found->second;
 
+    // The standing takeoff is the flight idle (548) in place of JumpStart, whose end the jump waits on: moving off
+    // during it (going up, then forward) waited the rest of 548 out in the idle. Moving ends it, as a short JumpStart
+    // would have, and the movement's animation follows.
+    const uint32_t moving = MOVEMENTFLAG_FORWARD | MOVEMENTFLAG_BACKWARD | MOVEMENTFLAG_STRAFE_LEFT | MOVEMENTFLAG_STRAFE_RIGHT;
+    const auto replaced = s_bodyReplacements.find(unit->m_obj->m_guid.m_guid);
+
+    if ((unit->m_movementData.m_flags & moving) && replaced != s_bodyReplacements.end() && replaced->second.ground == 37 &&
+        replaced->second.replacement == 548 && unit->m_worldModel && unit->m_worldModel->IsLoaded(0, 0) &&
+        unit->m_worldModel->GetBoneSequenceId(0xFFFFFFFF) == 548) {
+        if (TakeWingLogs(unit)) {
+            TakeWingLog(unit, "moving off during the standing takeoff: ended");
+        }
+
+        unit->AnimEndHandler(unit->m_worldModel, 0xFFFFFFFF, 548, 0, FrameTime::s_curTimeMs);
+        return;
+    }
+
     // The takeoff (1486) plays out first: going up is its moment, and asking again would start it over.
     if (unit->m_worldModel && unit->m_worldModel->IsLoaded(0, 0) && unit->m_worldModel->GetBoneSequenceId(0xFFFFFFFF) == 1486) {
         return;
@@ -2905,15 +2932,6 @@ static void UpdateAirborneAnims(CGUnit_C* unit) {
 // What `model` (the unit's body or its mount, as `kind` says) plays for `anim`.
 static void TakeWingLogAsk(CGUnit_C* unit, uint32_t asked, uint32_t plays);    // below
 
-// The body's last replacement and the ground animation it was asked for, per unit. One replacement can stand in for
-// several ground animations (Take Wing's 548: the jump's start and loop, Fall, the flight idle), and the animation
-// logic must hear the one it asked for end (a JumpStart heard as SwimIdle never ended, and the jump held to landing).
-struct BodyReplacement {
-    uint32_t replacement;
-    uint32_t ground;
-};
-
-static std::unordered_map<uint64_t, BodyReplacement> s_bodyReplacements;
 
 static uint32_t ReplaceAnim(CGUnit_C* unit, AnimReplaceModel kind, CM2Model* model, uint32_t anim) {
     if (!model || !model->IsLoaded(0, 0)) {
