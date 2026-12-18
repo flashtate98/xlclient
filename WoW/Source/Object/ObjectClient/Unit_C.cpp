@@ -2726,6 +2726,14 @@ static const AnimReplacement kAnimReplacements[] = {
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 45, 562, false },    // SwimBackwards: MountFlightBackwards
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 43, 552, false },    // SwimLeft: MountFlightLeft
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 44, 554, false },    // SwimRight: MountFlightRight
+    // Mounting finishes the takeoff the cast began (1472): TakeOffFinish (1474) while Taking Off lasts, into the hover.
+    { AnimReplaceWhen::Aura, 901239, AnimReplaceModel::Body, 0, 1474, false },
+    // Leaving the ground leans from the hover into flight (TakeOffFinishFly, 1486) rather than jumping; touching down
+    // lands (LandFinish, 1478) rather than landing at a run.
+    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 37, 1486, false },    // Jump start
+    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 38, 1486, false },    // Jump
+    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 39, 1478, false },    // Jump end
+    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 187, 1478, false },   // Jump land run
     // On the ground the dragon hovers (DracHover): 3.3.5 asks for the ground set there, never in the air.
     { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 0, 1604, false },     // Stand: DracHoverIdle
     { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 4, 1612, false },     // Walk: DracHoverForward
