@@ -2720,12 +2720,20 @@ static const AnimReplacement kAnimReplacements[] = {
     { AnimReplaceWhen::Aura, 901227, AnimReplaceModel::Body, 38, 1694, false },
 
     // Take Wing (Dracthyr, mod-retail-racials): flying on themself. 3.3.5 flies with the swim animations; in the air the
-    // dragon takes Retail's MountFlight set instead (its ground animations stay as they are; in water it swims).
+    // dragon takes Retail's MountFlight set instead (water dismounts it, as any flying mount on the server).
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 41, 548, false },    // SwimIdle: MountFlightIdle
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 42, 556, false },    // Swim: MountFlightRun
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 45, 562, false },    // SwimBackwards: MountFlightBackwards
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 43, 552, false },    // SwimLeft: MountFlightLeft
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 44, 554, false },    // SwimRight: MountFlightRight
+    // On the ground the dragon hovers (DracHover): 3.3.5 asks for the ground set there, never in the air.
+    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 0, 1604, false },     // Stand: DracHoverIdle
+    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 4, 1612, false },     // Walk: DracHoverForward
+    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 5, 1612, false },     // Run
+    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 143, 1612, false },   // Sprint
+    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 13, 1610, false },    // Walk backwards: DracHoverBackward
+    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 11, 1606, false },    // Shuffle left: DracHoverLeft
+    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 12, 1608, false },    // Shuffle right: DracHoverRight
 
     // Running Wild (Worgen): Cataclysm's s_animSetMountSelfGround, the body's MountSelf set
     { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 0, 618, false },      // Stand: MountSelfIdle
