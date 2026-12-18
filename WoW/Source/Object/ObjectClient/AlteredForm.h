@@ -38,8 +38,8 @@ inline const AlteredFormTransition* AlteredFormTransitionFor(uint32_t race) {
     // 999724: back to human (worgen_transform_human); 999725: into the Worgen (spell_worgentaint_impact)
     static const AlteredFormTransition kWorgen = { 486, { 3200, 2700 }, 487, 497, 999724, 999725, 12, 250 };
     // Dracthyr: no change animation; the puff is Retail's CFX_Dracthyr_Visage_Red_CastBase (SPECIALEFFECT_DRACTHYRFORM),
-    // the sound to come (one both ways); the body swaps as it fires
-    static const AlteredFormTransition kDracthyr = { 0, { 0, 0 }, 0, 0, 0, 0, 14, 0 };
+    // its sound Retail's ChangeForm_Poof (SoundEntries 999745), both ways; the body swaps as it fires
+    static const AlteredFormTransition kDracthyr = { 0, { 0, 0 }, 0, 0, 999745, 999745, 14, 0 };
     switch (race) {
         case 16: return &kWorgen;
         case 20:
