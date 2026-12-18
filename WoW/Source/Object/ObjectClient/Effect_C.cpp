@@ -1370,34 +1370,39 @@ static int32_t KitSoundFor(const CEffect* effect) {
 // layers Retail stacks on one moment (Wing Buffet's cast: the cast, a gust, wing beats). Each plays like the kit's own
 // sound, and stops with the kit as its own does (a looping one, on a state kit, lasts as long as the aura).
 //
-// DBFilesClient\SpellVisualKitSounds.dbc: ID, SpellVisualKitID, SoundEntriesID, Flags, Reserved1, Reserved2 (all int32;
-// flags and the reserved columns are for later uses, delays or conditions, and 0 for now). Optional, and not one of the
+// DBFilesClient\SpellVisualKitSounds.dbc: ID, Name (a string, for people: what the row is), SpellVisualKitID,
+// SoundEntriesID, Flags, Reserved1, Reserved2 (flags and the reserved columns are for later uses, delays or conditions,
+// and 0 for now). Optional, and not one of the
 // client's own tables (DBClient.cpp's list is the original client's, which WarcraftXL core binds by address): read
 // here, once, the first time a kit plays its sounds. Without the file, kits play only their own sound.
 class SpellVisualKitSoundsRec {
     public:
-    static const int32_t s_numColumns = 6;
-    static const int32_t s_rowSize = 24;
+    static const int32_t s_numColumns = 7;
+    static const int32_t s_rowSize = 28;
     static const bool s_generatedID = false;
 
     /* 0000 */ int32_t m_id;
-    /* 0004 */ int32_t m_spellVisualKitID;
-    /* 0008 */ int32_t m_soundEntriesID;
-    /* 000C */ int32_t m_flags;
-    /* 0010 */ int32_t m_reserved [2];
+    /* 0004 */ const char* m_name;
+    /* 0008 */ int32_t m_spellVisualKitID;
+    /* 000C */ int32_t m_soundEntriesID;
+    /* 0010 */ int32_t m_flags;
+    /* 0014 */ int32_t m_reserved [2];
 
     static const char* GetFilename() {
         return "DBFilesClient\\SpellVisualKitSounds.dbc";
     }
 
     bool Read(SFileImpl* file, const char* stringBuffer) {
-        int32_t read = 1;
+        uint32_t nameOfs = 0;
+        int32_t read = SFileReadFile(file, &this->m_id, sizeof(this->m_id), nullptr, nullptr, 0) ? 1 : 0;
+        read &= SFileReadFile(file, &nameOfs, sizeof(nameOfs), nullptr, nullptr, 0) ? 1 : 0;
 
-        for (int32_t* field : { &this->m_id, &this->m_spellVisualKitID, &this->m_soundEntriesID, &this->m_flags,
-            &this->m_reserved[0], &this->m_reserved[1] }) {
+        for (int32_t* field : { &this->m_spellVisualKitID, &this->m_soundEntriesID, &this->m_flags, &this->m_reserved[0],
+            &this->m_reserved[1] }) {
             read &= SFileReadFile(file, field, sizeof(*field), nullptr, nullptr, 0) ? 1 : 0;
         }
 
+        this->m_name = stringBuffer ? &stringBuffer[nameOfs] : "";
         return read != 0;
     }
 };
