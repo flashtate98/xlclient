@@ -2905,6 +2905,16 @@ static void UpdateAirborneAnims(CGUnit_C* unit) {
 // What `model` (the unit's body or its mount, as `kind` says) plays for `anim`.
 static void TakeWingLogAsk(CGUnit_C* unit, uint32_t asked, uint32_t plays);    // below
 
+// The body's last replacement and the ground animation it was asked for, per unit. One replacement can stand in for
+// several ground animations (Take Wing's 548: the jump's start and loop, Fall, the flight idle), and the animation
+// logic must hear the one it asked for end (a JumpStart heard as SwimIdle never ended, and the jump held to landing).
+struct BodyReplacement {
+    uint32_t replacement;
+    uint32_t ground;
+};
+
+static std::unordered_map<uint64_t, BodyReplacement> s_bodyReplacements;
+
 static uint32_t ReplaceAnim(CGUnit_C* unit, AnimReplaceModel kind, CM2Model* model, uint32_t anim) {
     if (!model || !model->IsLoaded(0, 0)) {
         return anim;
@@ -2915,6 +2925,7 @@ static uint32_t ReplaceAnim(CGUnit_C* unit, AnimReplaceModel kind, CM2Model* mod
             AnimReplacementApplies(unit, entry)) {
             if (kind == AnimReplaceModel::Body) {
                 TakeWingLogAsk(unit, anim, entry.replacement);
+                s_bodyReplacements[unit->m_obj->m_guid.m_guid] = { entry.replacement, anim };
             }
 
             return entry.replacement;
@@ -2923,6 +2934,10 @@ static uint32_t ReplaceAnim(CGUnit_C* unit, AnimReplaceModel kind, CM2Model* mod
 
     if (kind == AnimReplaceModel::Body) {
         TakeWingLogAsk(unit, anim, anim);
+
+        if (!s_bodyReplacements.empty()) {
+            s_bodyReplacements.erase(unit->m_obj->m_guid.m_guid);
+        }
     }
 
     return anim;
@@ -2966,6 +2981,19 @@ static void TakeWingLogAsk(CGUnit_C* unit, uint32_t asked, uint32_t plays) {
 }
 
 // A replacement's ground animation, for the animation state; any other animation as it is.
+static uint32_t GroundAnimFor(AnimReplaceModel kind, uint32_t anim);
+
+// The body's: the ground animation its last replacement was asked for, if that's what ended; else by the table.
+static uint32_t BodyGroundAnimFor(const CGUnit_C* unit, uint32_t anim) {
+    const auto found = s_bodyReplacements.find(unit->m_obj->m_guid.m_guid);
+
+    if (found != s_bodyReplacements.end() && found->second.replacement == anim) {
+        return found->second.ground;
+    }
+
+    return GroundAnimFor(AnimReplaceModel::Body, anim);
+}
+
 static uint32_t GroundAnimFor(AnimReplaceModel kind, uint32_t anim) {
     for (const AnimReplacement& entry : kAnimReplacements) {
         if (entry.model == kind && entry.replacement == anim) {
@@ -16795,7 +16823,12 @@ void CGUnit_C::AnimEndCallback(CM2Model* model, uint32_t boneId, uint32_t sequen
 // VERIFY: a0318ed7 manual
 // OFFSET: 0x0073BBD0
 void CGUnit_C::AnimEndHandler(CM2Model* model, uint32_t boneId, uint32_t sequenceId, int32_t interrupted, uint32_t time) {
-    sequenceId = GroundAnimFor(AnimReplaceModel::Body, sequenceId);    // Not in the original: FlashWOW (kAnimReplacements)
+    // Not in the original: FlashWOW (kAnimReplacements)
+    if (TakeWingLogs(this)) {
+        TakeWingLog(this, "%u ended%s, heard as %u", sequenceId, interrupted ? " (interrupted)" : "", BodyGroundAnimFor(this, sequenceId));
+    }
+
+    sequenceId = BodyGroundAnimFor(this, sequenceId);
 
     // Not in the original: FlashWOW Retail animations, see s_animEndedFor.
     struct AnimEnded {
