@@ -2679,6 +2679,7 @@ enum class AnimReplaceWhen : uint8_t {
     Aura,           // the unit has the aura `spellId`
     SelfMount,      // the unit is mounted on itself (Cataclysm's CGUnit_C::IsMountSelf: Running Wild)
     AuraFlying,     // the unit has the aura `spellId` and is in the air (3.3.5 flies with the swim set; not in water)
+    AuraGrounded,   // the unit has the aura `spellId` and isn't in the air
 };
 
 enum class AnimReplaceModel : uint8_t {
@@ -2726,6 +2727,14 @@ static const AnimReplacement kAnimReplacements[] = {
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 45, 562, false },    // SwimBackwards: MountFlightBackwards
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 43, 552, false },    // SwimLeft: MountFlightLeft
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 44, 554, false },    // SwimRight: MountFlightRight
+    // the air asks for the ground set too (a self-mount moves as its own mount): the same flight set
+    { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 0, 548, false },     // Stand
+    { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 4, 556, false },     // Walk
+    { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 5, 556, false },     // Run
+    { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 143, 556, false },   // Sprint
+    { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 13, 562, false },    // Walk backwards
+    { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 11, 552, false },    // Shuffle left
+    { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 12, 554, false },    // Shuffle right
     // Leaving the ground leans from the hover into flight (TakeOffFinishFly, 1486) in place of the jump's one-shot start;
     // its loops hold the flight idle (548): a one-shot there would end the jump into Fall, held until landing. Touching
     // down hovers on (1612) rather than landing at a run.
@@ -2734,14 +2743,14 @@ static const AnimReplacement kAnimReplacements[] = {
     { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 40, 548, false },     // Fall
     { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 39, 1612, false },    // Jump end
     { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 187, 1612, false },   // Jump land run
-    // On the ground the dragon hovers (DracHover): 3.3.5 asks for the ground set there, never in the air.
-    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 0, 1604, false },     // Stand: DracHoverIdle
-    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 4, 1612, false },     // Walk: DracHoverForward
-    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 5, 1612, false },     // Run
-    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 143, 1612, false },   // Sprint
-    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 13, 1610, false },    // Walk backwards: DracHoverBackward
-    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 11, 1606, false },    // Shuffle left: DracHoverLeft
-    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 12, 1608, false },    // Shuffle right: DracHoverRight
+    // On the ground the dragon hovers (DracHover).
+    { AnimReplaceWhen::AuraGrounded, 901238, AnimReplaceModel::Body, 0, 1604, false },     // Stand: DracHoverIdle
+    { AnimReplaceWhen::AuraGrounded, 901238, AnimReplaceModel::Body, 4, 1612, false },     // Walk: DracHoverForward
+    { AnimReplaceWhen::AuraGrounded, 901238, AnimReplaceModel::Body, 5, 1612, false },     // Run
+    { AnimReplaceWhen::AuraGrounded, 901238, AnimReplaceModel::Body, 143, 1612, false },   // Sprint
+    { AnimReplaceWhen::AuraGrounded, 901238, AnimReplaceModel::Body, 13, 1610, false },    // Walk backwards: DracHoverBackward
+    { AnimReplaceWhen::AuraGrounded, 901238, AnimReplaceModel::Body, 11, 1606, false },    // Shuffle left: DracHoverLeft
+    { AnimReplaceWhen::AuraGrounded, 901238, AnimReplaceModel::Body, 12, 1608, false },    // Shuffle right: DracHoverRight
 
     // Running Wild (Worgen): Cataclysm's s_animSetMountSelfGround, the body's MountSelf set
     { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 0, 618, false },      // Stand: MountSelfIdle
@@ -2772,6 +2781,8 @@ static bool AnimReplacementApplies(CGUnit_C* unit, const AnimReplacement& entry)
             return IsMountSelf(unit);
         case AnimReplaceWhen::AuraFlying:
             return (unit->m_movementData.m_flags & MOVEMENTFLAG_FLYING) && unit->HasAuraBySpellId(entry.spellId);
+        case AnimReplaceWhen::AuraGrounded:
+            return !(unit->m_movementData.m_flags & MOVEMENTFLAG_FLYING) && unit->HasAuraBySpellId(entry.spellId);
     }
 
     return false;
