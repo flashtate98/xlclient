@@ -2682,7 +2682,7 @@ static bool ChooseSeatedHoldAnim(CGUnit_C* unit, uint32_t* anim) {
 enum class AnimReplaceWhen : uint8_t {
     Aura,           // the unit has the aura `spellId`
     SelfMount,      // the unit is mounted on itself (Cataclysm's CGUnit_C::IsMountSelf: Running Wild)
-    AuraFlying,     // the unit has the aura `spellId` and is in the air (3.3.5 flies with the swim set; not in water)
+    AuraFlying,     // the unit has the aura `spellId` and is in the air: flying, or falling (a jump into flight is a fall)
     AuraGrounded,   // the unit has the aura `spellId` and isn't in the air
     AuraForward,    // the unit has the aura `spellId` and is moving forward
 };
@@ -2741,11 +2741,11 @@ static const AnimReplacement kAnimReplacements[] = {
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 11, 552, false },    // Shuffle left
     { AnimReplaceWhen::AuraFlying, 901238, AnimReplaceModel::Body, 12, 554, false },    // Shuffle right
     // Leaving the ground takes off in place of the jump's one-shot start: moving forward, the hover leans into flight
-    // (TakeOffFinishFly, 1486); else it rises into the flight idle (TakeOffFinish, 1474). The jump's loops hold the flight
+    // (TakeOffFinishFly, 1486); else it rises in the flight idle (548; TakeOffFinish, 1474, dipped). The jump's loops hold the flight
     // idle (548): a one-shot there would end the jump into Fall, held until landing. Touching down hovers on (1612)
     // rather than landing at a run.
     { AnimReplaceWhen::AuraForward, 901238, AnimReplaceModel::Body, 37, 1486, false },  // Jump start, moving forward
-    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 37, 1474, false },     // Jump start
+    { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 37, 548, false },      // Jump start
     { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 38, 548, false },     // Jump
     { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 40, 548, false },     // Fall
     { AnimReplaceWhen::Aura, 901238, AnimReplaceModel::Body, 39, 1612, false },    // Jump end
@@ -2775,6 +2775,11 @@ static const AnimReplacement kAnimReplacements[] = {
     { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 94, 636, false },     // Mount special (space, standing)
 };
 
+// Flying, or falling: a jump into flight (Take Wing moving forward) is a fall first, without the flying flag.
+static bool InTheAir(const CGUnit_C* unit) {
+    return (unit->m_movementData.m_flags & (MOVEMENTFLAG_FLYING | MOVEMENTFLAG_FALLING)) != 0;
+}
+
 static bool IsMountSelf(const CGUnit_C* unit) {
     return (unit->m_obj->m_type & TYPE_PLAYER) && unit->m_mountDisplayId > 0 && !(unit->m_clientFlags & 0x10000000) &&
         unit->m_mountDisplayId == static_cast<int32_t>(unit->m_unit->m_unitFieldNativedisplayid);
@@ -2787,9 +2792,9 @@ static bool AnimReplacementApplies(CGUnit_C* unit, const AnimReplacement& entry)
         case AnimReplaceWhen::SelfMount:
             return IsMountSelf(unit);
         case AnimReplaceWhen::AuraFlying:
-            return (unit->m_movementData.m_flags & MOVEMENTFLAG_FLYING) && unit->HasAuraBySpellId(entry.spellId);
+            return InTheAir(unit) && unit->HasAuraBySpellId(entry.spellId);
         case AnimReplaceWhen::AuraGrounded:
-            return !(unit->m_movementData.m_flags & MOVEMENTFLAG_FLYING) && unit->HasAuraBySpellId(entry.spellId);
+            return !InTheAir(unit) && unit->HasAuraBySpellId(entry.spellId);
         case AnimReplaceWhen::AuraForward:
             return (unit->m_movementData.m_flags & MOVEMENTFLAG_FORWARD) && unit->HasAuraBySpellId(entry.spellId);
     }
@@ -2802,7 +2807,35 @@ static bool AnimReplacementApplies(CGUnit_C* unit, const AnimReplacement& entry)
 // one side kept the other side's replacement (Take Wing hovering in flight). A unit on such a mount is asked again for
 // its animation as it goes up or comes down, and the AuraFlying / AuraGrounded rows choose anew.
 static const int32_t kAirborneAnimAuras[] = { 901238 };    // Take Wing (Dracthyr)
-static std::unordered_map<uint64_t, bool> s_airborneAnims;
+
+// Take Wing's sets, to see that the one asked for plays: the animation logic can pass over a request (one that comes
+// while another holds the body), so the client asks again until it does, for a second after going up or coming down.
+static const uint32_t kAirborneFlightSet[] = { 548, 556, 562, 552, 554 };
+static const uint32_t kAirborneHoverSet[] = { 1604, 1612, 1610, 1606, 1608 };
+static constexpr uint32_t kAirborneRetryMs = 1000;
+
+struct AirborneAnimState {
+    bool airborne = false;
+    uint32_t retryUntil = 0;
+};
+
+static std::unordered_map<uint64_t, AirborneAnimState> s_airborneAnims;
+
+static bool PlaysAirborneSet(CGUnit_C* unit, bool airborne) {
+    if (!unit->m_worldModel || !unit->m_worldModel->IsLoaded(0, 0)) {
+        return true;
+    }
+
+    const uint32_t current = unit->m_worldModel->GetBoneSequenceId(0xFFFFFFFF);
+
+    for (uint32_t anim : airborne ? kAirborneFlightSet : kAirborneHoverSet) {
+        if (current == anim) {
+            return true;
+        }
+    }
+
+    return false;
+}
 
 static void UpdateAirborneAnims(CGUnit_C* unit) {
     if (!(unit->m_obj->m_type & TYPE_PLAYER) || unit->m_mountDisplayId <= 0) {
@@ -2824,29 +2857,34 @@ static void UpdateAirborneAnims(CGUnit_C* unit) {
         return;
     }
 
-    const bool airborne = (unit->m_movementData.m_flags & MOVEMENTFLAG_FLYING) != 0;
+    const bool airborne = InTheAir(unit);
     const auto found = s_airborneAnims.find(unit->m_obj->m_guid.m_guid);
 
-    if (found != s_airborneAnims.end() && found->second == airborne) {
+    if (found == s_airborneAnims.end()) {
+        s_airborneAnims[unit->m_obj->m_guid.m_guid].airborne = airborne;
         return;
     }
 
-    // The takeoff (1474, 1486) plays out first: going up is its moment, and asking again would start it over. Asked once
-    // it ends.
-    if (found != s_airborneAnims.end() && unit->m_worldModel && unit->m_worldModel->IsLoaded(0, 0)) {
-        const uint32_t current = unit->m_worldModel->GetBoneSequenceId(0xFFFFFFFF);
+    AirborneAnimState& state = found->second;
 
-        if (current == 1474 || current == 1486) {
-            return;
-        }
+    // The takeoff (1486) plays out first: going up is its moment, and asking again would start it over.
+    if (unit->m_worldModel && unit->m_worldModel->IsLoaded(0, 0) && unit->m_worldModel->GetBoneSequenceId(0xFFFFFFFF) == 1486) {
+        return;
     }
 
-    const bool changed = found != s_airborneAnims.end();
-    s_airborneAnims[unit->m_obj->m_guid.m_guid] = airborne;
-
-    if (changed) {
-        unit->UpdateBaseAnimation(false, -1);
+    if (state.airborne != airborne) {
+        state.airborne = airborne;
+        state.retryUntil = FrameTime::s_curTimeMs + kAirborneRetryMs;
+    } else if (!state.retryUntil) {
+        return;
     }
+
+    if (PlaysAirborneSet(unit, airborne) || static_cast<int32_t>(FrameTime::s_curTimeMs - state.retryUntil) >= 0) {
+        state.retryUntil = 0;
+        return;
+    }
+
+    unit->UpdateBaseAnimation(false, -1);
 }
 
 // What `model` (the unit's body or its mount, as `kind` says) plays for `anim`.
