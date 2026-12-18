@@ -2806,6 +2806,9 @@ static bool AnimReplacementApplies(CGUnit_C* unit, const AnimReplacement& entry)
 // jumping); leaving the ground or touching down on a flying self-mount doesn't, so the standing or running asked for on
 // one side kept the other side's replacement (Take Wing hovering in flight). A unit on such a mount is asked again for
 // its animation as it goes up or comes down, and the AuraFlying / AuraGrounded rows choose anew.
+static bool TakeWingLogs(CGUnit_C* unit);                                   // the diagnostic, below
+static void TakeWingLog(CGUnit_C* unit, const char* format, ...);
+
 static const int32_t kAirborneAnimAuras[] = { 901238 };    // Take Wing (Dracthyr)
 
 // Take Wing's sets, to see that the one asked for plays: the animation logic can pass over a request (one that comes
@@ -2875,19 +2878,33 @@ static void UpdateAirborneAnims(CGUnit_C* unit) {
     if (state.airborne != airborne) {
         state.airborne = airborne;
         state.retryUntil = FrameTime::s_curTimeMs + kAirborneRetryMs;
+
+        if (TakeWingLogs(unit)) {
+            TakeWingLog(unit, airborne ? "went up" : "came down");
+        }
     } else if (!state.retryUntil) {
         return;
     }
 
     if (PlaysAirborneSet(unit, airborne) || static_cast<int32_t>(FrameTime::s_curTimeMs - state.retryUntil) >= 0) {
+        if (TakeWingLogs(unit)) {
+            TakeWingLog(unit, PlaysAirborneSet(unit, airborne) ? "re-pick done" : "re-pick gave up");
+        }
+
         state.retryUntil = 0;
         return;
+    }
+
+    if (TakeWingLogs(unit)) {
+        TakeWingLog(unit, "re-pick: asking again");
     }
 
     unit->UpdateBaseAnimation(false, -1);
 }
 
 // What `model` (the unit's body or its mount, as `kind` says) plays for `anim`.
+static void TakeWingLogAsk(CGUnit_C* unit, uint32_t asked, uint32_t plays);    // below
+
 static uint32_t ReplaceAnim(CGUnit_C* unit, AnimReplaceModel kind, CM2Model* model, uint32_t anim) {
     if (!model || !model->IsLoaded(0, 0)) {
         return anim;
@@ -2896,11 +2913,56 @@ static uint32_t ReplaceAnim(CGUnit_C* unit, AnimReplaceModel kind, CM2Model* mod
     for (const AnimReplacement& entry : kAnimReplacements) {
         if (entry.model == kind && entry.ground == anim && model->HasSequence(entry.replacement) &&
             AnimReplacementApplies(unit, entry)) {
+            if (kind == AnimReplaceModel::Body) {
+                TakeWingLogAsk(unit, anim, entry.replacement);
+            }
+
             return entry.replacement;
         }
     }
 
+    if (kind == AnimReplaceModel::Body) {
+        TakeWingLogAsk(unit, anim, anim);
+    }
+
     return anim;
+}
+
+// Not in the original: FlashWOW, a diagnostic (Logs/Animations.log, "take wing"). For the active player on Take Wing:
+// each animation asked for and what plays, with the movement flags, when either changes; and the airborne re-pick's
+// steps. Remove once Take Wing's sets are settled.
+static bool TakeWingLogs(CGUnit_C* unit) {
+    return unit->m_obj->m_guid == ClntObjMgrGetActivePlayer() && unit->HasAuraBySpellId(901238);
+}
+
+static void TakeWingLog(CGUnit_C* unit, const char* format, ...) {
+    char line[256];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    Blizzard::Log::Printf(1, "Logs/Animations.log", "%u take wing: %s (flags 0x%08x, playing %u)\n", OsGetAsyncTimeMs(), line,
+        unit->m_movementData.m_flags,
+        unit->m_worldModel && unit->m_worldModel->IsLoaded(0, 0) ? unit->m_worldModel->GetBoneSequenceId(0xFFFFFFFF) : 0u);
+}
+
+static void TakeWingLogAsk(CGUnit_C* unit, uint32_t asked, uint32_t plays) {
+    static uint32_t s_lastAsked = 0xFFFFFFFF, s_lastPlays = 0xFFFFFFFF, s_lastFlags = 0;
+
+    if (!TakeWingLogs(unit)) {
+        return;
+    }
+
+    const uint32_t flags = unit->m_movementData.m_flags;
+
+    if (asked == s_lastAsked && plays == s_lastPlays && flags == s_lastFlags) {
+        return;
+    }
+
+    s_lastAsked = asked;
+    s_lastPlays = plays;
+    s_lastFlags = flags;
+    TakeWingLog(unit, "asked for %u, plays %u, in the air %d", asked, plays, InTheAir(unit) ? 1 : 0);
 }
 
 // A replacement's ground animation, for the animation state; any other animation as it is.
