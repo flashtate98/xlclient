@@ -26587,7 +26587,7 @@ void CGUnit_C::OnFlag2Changed(uint32_t oldFlags) {
             AlteredFormTransitionState state;
             state.fromAltered = fromAltered;
             state.start = FrameTime::s_curTimeMs;
-            state.swapAt = data ? data->quickSwapMs : 0;
+            state.swapAt = data ? (animate ? data->quickSwapMs : data->forcedSwapMs) : 0;    // FlashWOW: asked for, or not
             state.quick = true;
             s_alteredFormTransitions[this->m_obj->m_guid.m_guid] = state;
 

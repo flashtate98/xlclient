@@ -28,7 +28,8 @@ struct AlteredFormTransition {
     int32_t toAlteredQuickSound;    // SoundEntries rows played with a quick change (0: none): to the altered form,
     int32_t toNativeQuickSound;     // and to the native one. The full change sounds from the model ($CSD on 486).
     int32_t quickEffect;            // the quick change's puff: an Effect_C.h SPECIALEFFECT_ (12, or the race's own)
-    uint32_t quickSwapMs;           // when the quick change swaps the body, after the puff starts
+    uint32_t quickSwapMs;           // when the quick change swaps the body, after the puff starts: a change the player
+    uint32_t forcedSwapMs;          // asked for (the toggle), and any other (a spell that needs the form, a return)
 };
 
 // Cataclysm's CGUnit_C::UpdateAlteredForm: to the Worgen 486 (then 496), to the Gilnean 487 then 497. Retail's Worgen
@@ -36,11 +37,12 @@ struct AlteredFormTransition {
 // missing, the change back to the Gilnean is a quick one.
 inline const AlteredFormTransition* AlteredFormTransitionFor(uint32_t race) {
     // 999724: back to human (worgen_transform_human); 999725: into the Worgen (spell_worgentaint_impact)
-    static const AlteredFormTransition kWorgen = { 486, { 3200, 2700 }, 487, 497, 999724, 999725, 12, 250 };
+    static const AlteredFormTransition kWorgen = { 486, { 3200, 2700 }, 487, 497, 999724, 999725, 12, 250, 250 };
     // Dracthyr: no change animation; the puff is Retail's CFX_Dracthyr_Visage_Red_CastBase (SPECIALEFFECT_DRACTHYRFORM),
-    // its sound Retail's ChangeForm_Poof (SoundEntries 999745), both ways; the body swaps a quarter second into it (at
-    // once, the swap could show before the puff did)
-    static const AlteredFormTransition kDracthyr = { 0, { 0, 0 }, 0, 0, 999745, 999745, 14, 250 };
+    // its sound Retail's ChangeForm_Poof (SoundEntries 999745), both ways. Visage cast: the body swaps a quarter second
+    // into it (at once, the swap could show before the puff did); any other change (Wing Buffet, Soar, Chosen
+    // Identity, a return after landing) at once, as the spell needs the form
+    static const AlteredFormTransition kDracthyr = { 0, { 0, 0 }, 0, 0, 999745, 999745, 14, 250, 0 };
     switch (race) {
         case 16: return &kWorgen;
         case 20:
