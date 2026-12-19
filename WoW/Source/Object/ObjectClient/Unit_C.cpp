@@ -7960,7 +7960,7 @@ struct AlteredFormTransitionState {
 
 // Not in the original: FlashWOW Two Forms, Cataclysm's quick change (CGUnit_C::UpdateAlteredForm): a body that can't
 // play the change's animation (moving, falling, mounted) changes under a puff (the race's quickEffect), and the new
-// body appears its quickSwapMs in (AlteredForm.h: a Worgen a quarter second, inside the puff; a Dracthyr at once).
+// body appears its quickSwapMs in (AlteredForm.h: a quarter second, inside the puff).
 
 // FlashWOW Two Forms: set by the server (mod-retail-customization) with a form change the player asked for (Two Forms,
 // cast by hand). Only such a change plays the full transformation; any other (combat, Darkflight, Running Wild, Calm
