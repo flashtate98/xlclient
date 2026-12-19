@@ -43,6 +43,8 @@
 #include "WoW/Source/Object/CreatureStats.h"
 
 static void EndExtraKitSounds(const CEffect* effect);    // FlashWOW: SpellVisualKitSounds.dbc, below
+static void PlayExtraKitSounds(CEffect* effect);
+static bool ExtraKitSoundsPlaying(CEffect* effect);
 
 // STATIC: 0x00ADA764
 static const char* s_specialUnitEffectNames[] = {
@@ -532,13 +534,20 @@ void CEffect::AddSoundEffect(int32_t soundId, int32_t expireTime, int32_t spellI
         }
     }
 
-    SI2::PlaySoundKit(soundId, soundPosition, &this->m_soundKitObject, &properties, 0, nullptr, 1, 0);
+    // Not in the original: FlashWOW, a kit may have only extra sounds (SpellVisualKitSounds.dbc): none of its own
+    if (soundId) {
+        SI2::PlaySoundKit(soundId, soundPosition, &this->m_soundKitObject, &properties, 0, nullptr, 1, 0);
 
-    if (!(this->m_flags & 0x200000)) {
-        SI2::AttachToObject(&this->m_soundKitObject, object->m_obj->m_guid);
+        if (!(this->m_flags & 0x200000)) {
+            SI2::AttachToObject(&this->m_soundKitObject, object->m_obj->m_guid);
+        }
     }
 
     this->m_flags |= 0x100800;
+
+    if (this->m_kitRec && !(this->m_flags & 0x400)) {
+        PlayExtraKitSounds(this);    // Not in the original: FlashWOW
+    }
 }
 
 // VERIFY: 561572d5 manual
@@ -1293,7 +1302,8 @@ void CEffect::EffectUpdate() {
         this->MoveToDestroyList();
     }
 
-    if ((this->m_flags & 0x100000) && !SI2::IsPlaying(&this->m_soundKitObject)) {
+    // A sound kit's effect lasts while its sounds play (FlashWOW: its extra sounds too, a delayed one still to come)
+    if ((this->m_flags & 0x100000) && !SI2::IsPlaying(&this->m_soundKitObject) && !ExtraKitSoundsPlaying(this)) {
         this->MoveToDestroyList();
     }
 }
@@ -1482,6 +1492,32 @@ static void PlayExtraKitSounds(CEffect* effect) {
             StartExtraKitSound(effect, sound);
         }
     }
+}
+
+// Not in the original: FlashWOW. Whether a kit has extra sounds: a kit with no model and no sound of its own still makes
+// its sound effect for them (CGUnit_C::PlaySpellVisualKit_PlayAnims).
+bool KitHasExtraSounds(int32_t kitId) {
+    return KitExtraSounds(kitId) != nullptr;
+}
+
+static bool ExtraKitSoundsPlaying(CEffect* effect) {
+    if (s_kitExtraSoundsPending.count(effect)) {
+        return true;
+    }
+
+    const auto found = s_kitExtraSoundObjects.find(effect);
+
+    if (found == s_kitExtraSoundObjects.end()) {
+        return false;
+    }
+
+    for (KitExtraSoundObject& played : found->second) {
+        if (SI2::IsPlaying(played.object.get())) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 // Each frame (CGUnit_C::PreAnimate, the active player's): delayed extra sounds whose moment came, while their kit lasts.

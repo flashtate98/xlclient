@@ -1434,6 +1434,7 @@ void CGUnit_C::ModelLoaded(CM2Model* model) {
 
 static void UpdateAirborneAnims(CGUnit_C* unit);    // Not in the original: FlashWOW, defined by kAnimReplacements
 void UpdateDelayedKitSounds();                      // Not in the original: FlashWOW, Effect_C.cpp
+bool KitHasExtraSounds(int32_t kitId);              // Not in the original: FlashWOW, Effect_C.cpp
 
 // VERIFY: 33d20e31 manual
 // OFFSET: 0x0073DAB0
@@ -19515,7 +19516,8 @@ void CGUnit_C::PlaySpellVisualKit_PlayAnims(const SpellRec* spell, const SpellVi
         this->m_pendingWeaponTrail[1] = 0;
     }
 
-    if (!(a10 & 0x400) && kit->m_soundID) {
+    // FlashWOW: also for a kit with only extra sounds (SpellVisualKitSounds.dbc)
+    if (!(a10 & 0x400) && (kit->m_soundID || KitHasExtraSounds(kit->m_id))) {
         CEffect* effect = new (SMemAlloc(sizeof(CEffect), __FILE__, __LINE__, 0)) CEffect();
         effect->m_flags = a10;
         effect->m_kitRec = kit;
