@@ -1433,6 +1433,7 @@ void CGUnit_C::ModelLoaded(CM2Model* model) {
 }
 
 static void UpdateAirborneAnims(CGUnit_C* unit);    // Not in the original: FlashWOW, defined by kAnimReplacements
+void UpdateDelayedKitSounds();                      // Not in the original: FlashWOW, Effect_C.cpp
 
 // VERIFY: 33d20e31 manual
 // OFFSET: 0x0073DAB0
@@ -1444,6 +1445,11 @@ void CGUnit_C::PreAnimate(CGWorldFrame* frame) {
 #endif
 
     UpdateAirborneAnims(this);    // Not in the original: FlashWOW, Take Wing's flight and hover sets
+
+    // Not in the original: FlashWOW, SpellVisualKitSounds.dbc's delayed sounds, once a frame
+    if (this->m_obj->m_guid == ClntObjMgrGetActivePlayer()) {
+        UpdateDelayedKitSounds();
+    }
 
     if (this->m_vehiclePassenger) {
         this->m_vehiclePassenger->CheckForVehicleTransitionAnimTimeout();

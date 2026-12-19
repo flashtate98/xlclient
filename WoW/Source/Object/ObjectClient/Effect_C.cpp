@@ -1371,14 +1371,14 @@ static int32_t KitSoundFor(const CEffect* effect) {
 // sound, and stops with the kit as its own does (a looping one, on a state kit, lasts as long as the aura).
 //
 // DBFilesClient\SpellVisualKitSounds.dbc: ID, Name (a string, for people: what the row is), SpellVisualKitID,
-// SoundEntriesID, Flags, Reserved1, Reserved2 (flags and the reserved columns are for later uses, delays or conditions,
-// and 0 for now). Optional, and not one of the
+// SoundEntriesID, Flags (0 for now), DelayMs (after the kit starts: a footfall in its animation), FadeInMs, FadeOutMs (a
+// looping sound's, as the kit ends; else the kits' 150), Reserved1, Reserved2 (for the caster's race and sex, later: 0). Optional, and not one of the
 // client's own tables (DBClient.cpp's list is the original client's, which WarcraftXL core binds by address): read
 // here, once, the first time a kit plays its sounds. Without the file, kits play only their own sound.
 class SpellVisualKitSoundsRec {
     public:
-    static const int32_t s_numColumns = 7;
-    static const int32_t s_rowSize = 28;
+    static const int32_t s_numColumns = 10;
+    static const int32_t s_rowSize = 40;
     static const bool s_generatedID = false;
 
     /* 0000 */ int32_t m_id;
@@ -1386,7 +1386,10 @@ class SpellVisualKitSoundsRec {
     /* 0008 */ int32_t m_spellVisualKitID;
     /* 000C */ int32_t m_soundEntriesID;
     /* 0010 */ int32_t m_flags;
-    /* 0014 */ int32_t m_reserved [2];
+    /* 0014 */ int32_t m_delayMs;
+    /* 0018 */ int32_t m_fadeInMs;
+    /* 001C */ int32_t m_fadeOutMs;
+    /* 0020 */ int32_t m_reserved [2];
 
     static const char* GetFilename() {
         return "DBFilesClient\\SpellVisualKitSounds.dbc";
@@ -1397,8 +1400,8 @@ class SpellVisualKitSoundsRec {
         int32_t read = SFileReadFile(file, &this->m_id, sizeof(this->m_id), nullptr, nullptr, 0) ? 1 : 0;
         read &= SFileReadFile(file, &nameOfs, sizeof(nameOfs), nullptr, nullptr, 0) ? 1 : 0;
 
-        for (int32_t* field : { &this->m_spellVisualKitID, &this->m_soundEntriesID, &this->m_flags, &this->m_reserved[0],
-            &this->m_reserved[1] }) {
+        for (int32_t* field : { &this->m_spellVisualKitID, &this->m_soundEntriesID, &this->m_flags, &this->m_delayMs,
+            &this->m_fadeInMs, &this->m_fadeOutMs, &this->m_reserved[0], &this->m_reserved[1] }) {
             read &= SFileReadFile(file, field, sizeof(*field), nullptr, nullptr, 0) ? 1 : 0;
         }
 
@@ -1407,11 +1410,30 @@ class SpellVisualKitSoundsRec {
     }
 };
 
-static std::unordered_map<int32_t, std::vector<int32_t>> s_kitExtraSounds;
-static bool s_kitExtraSoundsBuilt = false;
-static std::unordered_map<const CEffect*, std::vector<std::unique_ptr<SE2SoundKitObject>>> s_kitExtraSoundObjects;
+struct KitExtraSound {
+    int32_t soundId;
+    uint32_t delayMs;
+    float fadeIn;           // seconds
+    float fadeOut;
+};
 
-static const std::vector<int32_t>* KitExtraSounds(int32_t kitId) {
+struct KitExtraSoundObject {
+    std::unique_ptr<SE2SoundKitObject> object;
+    float fadeOut;
+};
+
+struct KitExtraSoundPending {
+    KitExtraSound sound;
+    uint32_t at;            // FrameTime ms
+};
+
+static std::unordered_map<int32_t, std::vector<KitExtraSound>> s_kitExtraSounds;
+static bool s_kitExtraSoundsBuilt = false;
+static std::unordered_map<const CEffect*, std::vector<KitExtraSoundObject>> s_kitExtraSoundObjects;
+static std::unordered_map<CEffect*, std::vector<KitExtraSoundPending>> s_kitExtraSoundsPending;
+static constexpr float kKitSoundStopFade = 0.15000001f;      // the kits' own (CEffect::Release)
+
+static const std::vector<KitExtraSound>* KitExtraSounds(int32_t kitId) {
     if (!s_kitExtraSoundsBuilt) {
         s_kitExtraSoundsBuilt = true;
 
@@ -1428,7 +1450,10 @@ static const std::vector<int32_t>* KitExtraSounds(int32_t kitId) {
             const SpellVisualKitSoundsRec* rec = &s_db.m_records[i];
 
             if (rec->m_spellVisualKitID > 0 && rec->m_soundEntriesID > 0) {
-                s_kitExtraSounds[rec->m_spellVisualKitID].push_back(rec->m_soundEntriesID);
+                s_kitExtraSounds[rec->m_spellVisualKitID].push_back({ rec->m_soundEntriesID,
+                    static_cast<uint32_t>(rec->m_delayMs > 0 ? rec->m_delayMs : 0),
+                    rec->m_fadeInMs > 0 ? rec->m_fadeInMs / 1000.0f : 0.0f,
+                    rec->m_fadeOutMs > 0 ? rec->m_fadeOutMs / 1000.0f : kKitSoundStopFade });
             }
         }
     }
@@ -1437,34 +1462,61 @@ static const std::vector<int32_t>* KitExtraSounds(int32_t kitId) {
     return found != s_kitExtraSounds.end() ? &found->second : nullptr;
 }
 
+static void StartExtraKitSound(CEffect* effect, const KitExtraSound& sound) {
+    KitExtraSoundObject played { std::make_unique<SE2SoundKitObject>(), sound.fadeOut };
+    effect->PlayKitSound(sound.soundId, played.object.get(), sound.fadeIn);
+    s_kitExtraSoundObjects[effect].push_back(std::move(played));
+}
+
 static void PlayExtraKitSounds(CEffect* effect) {
-    const std::vector<int32_t>* sounds = KitExtraSounds(effect->m_kitRec->m_id);
+    const std::vector<KitExtraSound>* sounds = KitExtraSounds(effect->m_kitRec->m_id);
 
     if (!sounds) {
         return;
     }
 
-    std::vector<std::unique_ptr<SE2SoundKitObject>>& objects = s_kitExtraSoundObjects[effect];
+    for (const KitExtraSound& sound : *sounds) {
+        if (sound.delayMs) {
+            s_kitExtraSoundsPending[effect].push_back({ sound, FrameTime::s_curTimeMs + sound.delayMs });
+        } else {
+            StartExtraKitSound(effect, sound);
+        }
+    }
+}
 
-    for (int32_t soundId : *sounds) {
-        objects.push_back(std::make_unique<SE2SoundKitObject>());
-        effect->PlayKitSound(soundId, objects.back().get());
+// Each frame (CGUnit_C::PreAnimate, the active player's): delayed extra sounds whose moment came, while their kit lasts.
+void UpdateDelayedKitSounds() {
+    for (auto it = s_kitExtraSoundsPending.begin(); it != s_kitExtraSoundsPending.end();) {
+        std::vector<KitExtraSoundPending>& pending = it->second;
+
+        for (size_t i = 0; i < pending.size();) {
+            if (static_cast<int32_t>(FrameTime::s_curTimeMs - pending[i].at) >= 0) {
+                const KitExtraSound sound = pending[i].sound;
+                pending.erase(pending.begin() + i);
+                StartExtraKitSound(it->first, sound);
+            } else {
+                i++;
+            }
+        }
+
+        it = pending.empty() ? s_kitExtraSoundsPending.erase(it) : std::next(it);
     }
 }
 
 // As the kit's own sound ends with the kit: a looping one stops, any other plays out.
 static void EndExtraKitSounds(const CEffect* effect) {
+    s_kitExtraSoundsPending.erase(const_cast<CEffect*>(effect));    // a delayed one whose kit ended first: never
     const auto found = s_kitExtraSoundObjects.find(effect);
 
     if (found == s_kitExtraSoundObjects.end()) {
         return;
     }
 
-    for (std::unique_ptr<SE2SoundKitObject>& object : found->second) {
-        if (SI2::IsLooping(object.get())) {
-            SI2::StopSound(object.get(), 0, 0.15000001f, 1);
+    for (KitExtraSoundObject& played : found->second) {
+        if (SI2::IsLooping(played.object.get())) {
+            SI2::StopSound(played.object.get(), 0, played.fadeOut, 1);
         } else {
-            SI2::Detach(object.get());
+            SI2::Detach(played.object.get());
         }
     }
 
@@ -1549,7 +1601,7 @@ void CEffect::PostInitialize() {
 
 // Not in the original: FlashWOW. PostInitialize's kit sound, played into `handle`: the kit's own, or an extra one
 // (SpellVisualKitSounds.dbc), each on the kit's unit as the original played the kit's sound.
-void CEffect::PlayKitSound(int32_t soundId, SE2SoundKitObject* handle) {
+void CEffect::PlayKitSound(int32_t soundId, SE2SoundKitObject* handle, float fadeIn) {
     CGObject_C* object = nullptr;
 
     if (this->m_targetGuid) {
@@ -1560,6 +1612,10 @@ void CEffect::PlayKitSound(int32_t soundId, SE2SoundKitObject* handle) {
 
     SE2SoundKitProperties properties;
     properties.ResetToDefaults();
+
+    if (fadeIn > 0.0f) {
+        properties.m_fadeInTime = fadeIn;    // FlashWOW: SpellVisualKitSounds.dbc's FadeInMs
+    }
     int32_t focus = CGObject_C::GetFocusObject() == object;
     static CVar* s_listenerAtCharacter = CVar::Lookup("Sound_ListenerAtCharacter");
     int32_t listenerAtCharacter = 0;
@@ -1579,7 +1635,7 @@ void CEffect::PlayKitSound(int32_t soundId, SE2SoundKitObject* handle) {
     if (this->m_flags & 0x1) {
         if (!object) {
             C3Vector position = this->TransformPositionByTransport();
-            SI2::PlaySoundKit(soundId, &position, handle, nullptr, 0, nullptr, 1, 0);
+            SI2::PlaySoundKit(soundId, &position, handle, fadeIn > 0.0f ? &properties : nullptr, 0, nullptr, 1, 0);
             return;
         }
 
