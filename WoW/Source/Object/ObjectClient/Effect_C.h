@@ -60,7 +60,7 @@ class CEffect {
     static void CleanUpStaticLists();
     static void Destroy();
     static void DrawFishingString(CM2Model* model, const CM2Lighting* lighting, void* arg);
-    void PlayKitSound(int32_t soundId, SE2SoundKitObject* handle, float fadeIn = 0.0f);    // FlashWOW: a kit sound into `handle`
+    void PlayKitSound(int32_t soundId, SE2SoundKitObject* handle, float fadeIn = 0.0f, bool ownLoop = false);    // FlashWOW: a kit sound into `handle`
 
     /* 0000 */ CM2Model* m_model;
     /* 0004 */ CM2Model* m_lineModel;

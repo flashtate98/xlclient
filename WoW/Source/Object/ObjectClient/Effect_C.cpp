@@ -1485,7 +1485,7 @@ static const std::vector<KitExtraSound>* KitExtraSounds(int32_t kitId) {
 
 static void StartExtraKitSound(CEffect* effect, const KitExtraSound& sound) {
     KitExtraSoundObject played { std::make_unique<SE2SoundKitObject>(), sound.fadeOut };
-    effect->PlayKitSound(sound.soundId, played.object.get(), sound.fadeIn);
+    effect->PlayKitSound(sound.soundId, played.object.get(), sound.fadeIn, true);
     KitSoundLog(effect->m_kitRec ? effect->m_kitRec->m_id : 0, "extra start %p: sound %d, fade in %.2f, fade out %.2f -> playing %d, looping %d",
         effect, sound.soundId, sound.fadeIn, sound.fadeOut, SI2::IsPlaying(played.object.get()) ? 1 : 0, SI2::IsLooping(played.object.get()) ? 1 : 0);
     s_kitExtraSoundObjects[effect].push_back(std::move(played));
@@ -1671,7 +1671,7 @@ void CEffect::PostInitialize() {
 
 // Not in the original: FlashWOW. PostInitialize's kit sound, played into `handle`: the kit's own, or an extra one
 // (SpellVisualKitSounds.dbc), each on the kit's unit as the original played the kit's sound.
-void CEffect::PlayKitSound(int32_t soundId, SE2SoundKitObject* handle, float fadeIn) {
+void CEffect::PlayKitSound(int32_t soundId, SE2SoundKitObject* handle, float fadeIn, bool ownLoop) {
     CGObject_C* object = nullptr;
 
     if (this->m_targetGuid) {
@@ -1728,7 +1728,7 @@ void CEffect::PlayKitSound(int32_t soundId, SE2SoundKitObject* handle, float fad
 
     C3Vector position = C3Vector();
     const C3Vector* soundPosition = nullptr;
-    properties.m_loopMode = 2;
+    properties.m_loopMode = ownLoop ? 0 : 2;    // FlashWOW: an extra sound loops if its SoundEntries row says so (0x200)
     properties.m_maxAudibleBehavior = 0;
 
     if (listenerAtCharacter) {
