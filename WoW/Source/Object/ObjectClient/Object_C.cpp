@@ -49,6 +49,9 @@
 #include "WoW/Source/DB/Rec/SpellVisualEffectNameRec.h"
 #include "WoW/Source/DB/Rec/SpellVisualKitModelAttachRec.h"
 #include "WoW/Source/DB/Rec/SpellRec.h"
+
+void KitSoundLog(int32_t kitId, const char* format, ...);    // Not in the original: FlashWOW, a diagnostic (Effect_C.cpp)
+
 #include "Engine/Source/ShaderEffect/Types.h"
 
 // STATIC: 0x00ADAC98
@@ -1456,6 +1459,8 @@ static float AuraDecaySpeed(CM2Model* model) {
 // VERIFY: 8bec8c39 auto
 // OFFSET: 0x00743250
 void CGObject_C::OnSpellEffectClear(CEffect* effect) {
+    KitSoundLog(effect->m_kitRec ? effect->m_kitRec->m_id : 0, "OnSpellEffectClear %p: flags 0x%08x, model %d", effect, effect->m_flags, effect->m_model ? 1 : 0);
+
     if (effect->m_model && effect->m_model->IsLoaded(0, 0) && effect->m_model->HasSequence(159)) {
         effect->m_flags &= ~0x1000;
         effect->m_model->SetBoneSequence(0xFFFFFFFF, 159, 0xFFFFFFFF, 0, AuraDecaySpeed(effect->m_model), 1, 1);    // Not in the original: FlashWOW, the speed
@@ -1565,6 +1570,8 @@ void CGObject_C::PlaySpellVisualKit(const PlaySpellVisuaKitData& data) {
     if (!data.m_impactVisualKit) {
         return;
     }
+
+    KitSoundLog(data.m_impactVisualKit->m_id, "PlaySpellVisualKit: spell %d, kit type %d, own sound %d", spellId, data.m_kitType, data.m_impactVisualKit->m_soundID);
 
     C3Vector transformed = { 0.0f, 0.0f, 0.0f };
     const C3Vector* position = nullptr;
@@ -1856,6 +1863,7 @@ attachments:
         hasEffect = 1;
     }
 
+    KitSoundLog(data.m_impactVisualKit->m_id, "PlaySpellVisualKit: model effects %d, flags 0x%08x", hasEffect, flags);
     this->PlaySpellVisualKit_PlayAnims(data.m_spellRec, data.m_impactVisualKit, static_cast<SPELL_VISUAL_KIT_TYPE>(data.m_kitType), position, animParam, data.m_harmful, data.m_someGUID, data.m_effectFadeTime, visual, flags, hasEffect);
 }
 

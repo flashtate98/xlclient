@@ -1,5 +1,8 @@
 #include "Effect_C.h"
 #include <cstring>
+#include <cstdarg>
+#include <cstdio>
+#include "Engine/Source/BlizzardCore/Source/System/Log/Log.h"
 #include <cmath>
 #include <memory>
 #include <unordered_map>
@@ -43,6 +46,7 @@
 #include "WoW/Source/Object/CreatureStats.h"
 
 static void EndExtraKitSounds(const CEffect* effect);    // FlashWOW: SpellVisualKitSounds.dbc, below
+void KitSoundLog(int32_t kitId, const char* format, ...);    // Not in the original: FlashWOW, a diagnostic (Effect_C.cpp)
 static void PlayExtraKitSounds(CEffect* effect);
 static bool ExtraKitSoundsPlaying(CEffect* effect);
 
@@ -534,6 +538,8 @@ void CEffect::AddSoundEffect(int32_t soundId, int32_t expireTime, int32_t spellI
         }
     }
 
+    KitSoundLog(this->m_kitRec ? this->m_kitRec->m_id : 0, "AddSoundEffect %p: own sound %d, flags 0x%08x", this, soundId, this->m_flags);
+
     // Not in the original: FlashWOW, a kit may have only extra sounds (SpellVisualKitSounds.dbc): none of its own
     if (soundId) {
         SI2::PlaySoundKit(soundId, soundPosition, &this->m_soundKitObject, &properties, 0, nullptr, 1, 0);
@@ -719,6 +725,11 @@ void CEffect::ClearItemVisualEffect() {
 // VERIFY: 9f9c444f manual
 // OFFSET: 0x006F87C0
 void CEffect::MoveToDestroyList() {
+    if (!(this->m_flags & 0x100)) {
+        KitSoundLog(this->m_kitRec ? this->m_kitRec->m_id : 0, "MoveToDestroyList %p: flags 0x%08x, own playing %d, extras %d",
+            this, this->m_flags, SI2::IsPlaying(&this->m_soundKitObject) ? 1 : 0, ExtraKitSoundsPlaying(this) ? 1 : 0);
+    }
+
     this->LinkTo(&s_destroyedEffects);
     this->m_flags |= 0x900;
 
@@ -1475,11 +1486,14 @@ static const std::vector<KitExtraSound>* KitExtraSounds(int32_t kitId) {
 static void StartExtraKitSound(CEffect* effect, const KitExtraSound& sound) {
     KitExtraSoundObject played { std::make_unique<SE2SoundKitObject>(), sound.fadeOut };
     effect->PlayKitSound(sound.soundId, played.object.get(), sound.fadeIn);
+    KitSoundLog(effect->m_kitRec ? effect->m_kitRec->m_id : 0, "extra start %p: sound %d, fade in %.2f, fade out %.2f -> playing %d, looping %d",
+        effect, sound.soundId, sound.fadeIn, sound.fadeOut, SI2::IsPlaying(played.object.get()) ? 1 : 0, SI2::IsLooping(played.object.get()) ? 1 : 0);
     s_kitExtraSoundObjects[effect].push_back(std::move(played));
 }
 
 static void PlayExtraKitSounds(CEffect* effect) {
     const std::vector<KitExtraSound>* sounds = KitExtraSounds(effect->m_kitRec->m_id);
+    KitSoundLog(effect->m_kitRec->m_id, "PlayExtraKitSounds %p: %d rows", effect, sounds ? static_cast<int32_t>(sounds->size()) : 0);
 
     if (!sounds) {
         return;
@@ -1496,6 +1510,21 @@ static void PlayExtraKitSounds(CEffect* effect) {
 
 // Not in the original: FlashWOW. Whether a kit has extra sounds: a kit with no model and no sound of its own still makes
 // its sound effect for them (CGUnit_C::PlaySpellVisualKit_PlayAnims).
+// Not in the original: FlashWOW, a diagnostic (Logs/KitSounds.log): every step of the Dracthyr kits' (991157-991199)
+// sounds. Remove once Soar's and Glide's sounds are settled.
+void KitSoundLog(int32_t kitId, const char* format, ...) {
+    if (kitId < 991157 || kitId > 991199) {
+        return;
+    }
+
+    char line[256];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    Blizzard::Log::Printf(1, "Logs/KitSounds.log", "%u kit %d: %s\n", OsGetAsyncTimeMs(), kitId, line);
+}
+
 bool KitHasExtraSounds(int32_t kitId) {
     return KitExtraSounds(kitId) != nullptr;
 }
@@ -1529,6 +1558,7 @@ void UpdateDelayedKitSounds() {
             if (static_cast<int32_t>(FrameTime::s_curTimeMs - pending[i].at) >= 0) {
                 const KitExtraSound sound = pending[i].sound;
                 pending.erase(pending.begin() + i);
+                KitSoundLog(it->first->m_kitRec ? it->first->m_kitRec->m_id : 0, "delayed sound %d due", sound.soundId);
                 StartExtraKitSound(it->first, sound);
             } else {
                 i++;
@@ -1549,6 +1579,9 @@ static void EndExtraKitSounds(const CEffect* effect) {
     }
 
     for (KitExtraSoundObject& played : found->second) {
+        KitSoundLog(effect->m_kitRec ? effect->m_kitRec->m_id : 0, "extra end %p: playing %d, looping %d, fade out %.2f", effect,
+            SI2::IsPlaying(played.object.get()) ? 1 : 0, SI2::IsLooping(played.object.get()) ? 1 : 0, played.fadeOut);
+
         if (SI2::IsLooping(played.object.get())) {
             SI2::StopSound(played.object.get(), 0, played.fadeOut, 1);
         } else {
@@ -1569,6 +1602,7 @@ void CEffect::PostInitialize() {
     this->m_flags |= 0x800;
     const int32_t soundId = KitSoundFor(this);      // FlashWOW: by sex for some kits (kSexKitSounds)
     int32_t hasSound = !(this->m_flags & 0x400) && this->m_kitRec && soundId && soundId != -1;
+    KitSoundLog(this->m_kitRec ? this->m_kitRec->m_id : 0, "PostInitialize %p: own sound %d, hasSound %d, flags 0x%08x", this, soundId, hasSound, this->m_flags);
 
     if ((this->m_flags & 0x2) && !this->m_mapEntity && this->m_model) {
         CGObject_C* source = ClntObjMgrObjectPtr(this->m_sourceGuid, TYPE_OBJECT, __FILE__, __LINE__);
