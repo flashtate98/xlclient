@@ -21067,6 +21067,15 @@ void CGUnit_C::AnimEventCallback(CM2Model* model, uint32_t boneId, uint32_t even
 // OFFSET: 0x00732650
 void CGUnit_C::HandleAnimEvent(uint32_t boneId, uint32_t eventId, uint32_t data, const C3Vector* position, uint32_t time) {
     switch (eventId) {
+        // Not in the original: FlashWOW. $DSO (a sound, by its SoundEntries ID in the event's data) as a gameobject plays it:
+        // retail creature models (Fel Spike's spike) carry their sounds this way. $DSL, a loop, stays a gameobject's.
+        case 0x4F534424:
+            if (data && position) {
+                SI2::PlaySoundKit(data, position, nullptr, nullptr, 0, nullptr, 1, 0);
+            }
+
+            return;
+
         case 0x48414324:
         case 0x48544424:
         case 0x50504324:
