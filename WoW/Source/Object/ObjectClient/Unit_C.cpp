@@ -1433,6 +1433,8 @@ void CGUnit_C::ModelLoaded(CM2Model* model) {
 }
 
 static void UpdateAirborneAnims(CGUnit_C* unit);    // Not in the original: FlashWOW, defined by kAnimReplacements
+static void UpdateUnitModelLoop(CGUnit_C* unit);    // Not in the original: FlashWOW, a unit's $DSL (HandleAnimEvent)
+static void StopUnitModelLoop(uint64_t guid, float fadeOut);
 void UpdateDelayedKitSounds();                      // Not in the original: FlashWOW, Effect_C.cpp
 bool KitHasExtraSounds(int32_t kitId);              // Not in the original: FlashWOW, Effect_C.cpp
 
@@ -1446,6 +1448,7 @@ void CGUnit_C::PreAnimate(CGWorldFrame* frame) {
 #endif
 
     UpdateAirborneAnims(this);    // Not in the original: FlashWOW, Take Wing's flight and hover sets
+    UpdateUnitModelLoop(this);    // Not in the original: FlashWOW, a model's $DSL ends with its animation
 
     // Not in the original: FlashWOW, SpellVisualKitSounds.dbc's delayed sounds, once a frame
     if (this->m_obj->m_guid == ClntObjMgrGetActivePlayer()) {
@@ -12656,6 +12659,7 @@ CGUnit_C::~CGUnit_C() {
     this->RemoveMountModel();
     SI2::StopSound(&this->m_npcInteractSound, 1, -1.0f, 1);
     this->KillCreatureLoopSound();
+    StopUnitModelLoop(this->m_obj->m_guid.m_guid, 0.0f);    // Not in the original: FlashWOW, a model's $DSL
     this->DestroyNamePlate();
 
     if (this->m_chatBubble) {
@@ -12751,6 +12755,7 @@ CGUnit_C::~CGUnit_C() {
 // OFFSET: 0x00734FD0
 void CGUnit_C::Disable() {
     CGObject_C::Disable();
+    StopUnitModelLoop(this->m_obj->m_guid.m_guid, 0.0f);    // Not in the original: FlashWOW, a model's $DSL
     CMissileCollision::RemoveUnitFromSystem(this);
 
     VehicleRec* vehicleRec = this->m_vehicle ? this->m_vehicle->m_vehicleRec : nullptr;
@@ -21065,13 +21070,98 @@ void CGUnit_C::AnimEventCallback(CM2Model* model, uint32_t boneId, uint32_t even
 
 // VERIFY: 88971327 manual
 // OFFSET: 0x00732650
+// Not in the original: FlashWOW. A unit's $DSL: a model's looping sound (the caravan cart's wheels on its walk and run),
+// as a gameobject's but ending: it fades in as the animation that fires it starts and fades out once the unit has
+// been in another animation a moment (one that fires it again keeps it going). It stops with the unit.
+struct UnitModelLoop {
+    std::unique_ptr<SE2SoundKitObject> sound;
+    uint32_t animId;
+    uint32_t otherSince;    // FrameTime ms the unit left animId, 0 while in it
+};
+
+static std::unordered_map<uint64_t, UnitModelLoop> s_unitModelLoops;
+static constexpr uint32_t kUnitModelLoopGraceMs = 300;
+
+static void StartUnitModelLoop(CGUnit_C* unit, uint32_t soundId, const C3Vector* position) {
+    const uint64_t guid = unit->m_obj->m_guid.m_guid;
+    UnitModelLoop& loop = s_unitModelLoops[guid];
+    loop.animId = unit->m_worldModel ? unit->m_worldModel->GetBoneSequenceId(0xFFFFFFFF) : 0;
+    loop.otherSince = 0;
+
+    if (loop.sound && SI2::IsPlaying(loop.sound.get())) {
+        return;
+    }
+
+    loop.sound = std::make_unique<SE2SoundKitObject>();
+    SE2SoundKitProperties properties;
+    properties.ResetToDefaults();
+    properties.m_fadeInTime = 1.0f;
+    properties.m_fadeOutTime = 1.0f;
+    properties.m_loopMode = 1;
+    properties.m_maxAudibleBehavior = 0;
+    properties.m_streaming = true;
+    properties.m_software = 1;
+    SI2::PlaySoundKit(soundId, position, loop.sound.get(), &properties, 0, nullptr, 1, 0);
+    SI2::AttachToObject(loop.sound.get(), unit->m_obj->m_guid);
+}
+
+static void StopUnitModelLoop(uint64_t guid, float fadeOut) {
+    const auto found = s_unitModelLoops.find(guid);
+
+    if (found == s_unitModelLoops.end()) {
+        return;
+    }
+
+    if (found->second.sound) {
+        SI2::StopSound(found->second.sound.get(), fadeOut > 0.0f ? 0 : 1, fadeOut, 1);
+    }
+
+    s_unitModelLoops.erase(found);
+}
+
+// Each frame (CGUnit_C::PreAnimate): a unit's loop ends a moment after its animation does.
+static void UpdateUnitModelLoop(CGUnit_C* unit) {
+    if (s_unitModelLoops.empty()) {
+        return;
+    }
+
+    const uint64_t guid = unit->m_obj->m_guid.m_guid;
+    const auto found = s_unitModelLoops.find(guid);
+
+    if (found == s_unitModelLoops.end()) {
+        return;
+    }
+
+    UnitModelLoop& loop = found->second;
+    const uint32_t animId = unit->m_worldModel ? unit->m_worldModel->GetBoneSequenceId(0xFFFFFFFF) : 0;
+
+    if (animId == loop.animId) {
+        loop.otherSince = 0;
+        return;
+    }
+
+    if (!loop.otherSince) {
+        loop.otherSince = FrameTime::s_curTimeMs ? FrameTime::s_curTimeMs : 1;
+    } else if (FrameTime::s_curTimeMs - loop.otherSince >= kUnitModelLoopGraceMs) {
+        StopUnitModelLoop(guid, 1.0f);
+    }
+}
+
 void CGUnit_C::HandleAnimEvent(uint32_t boneId, uint32_t eventId, uint32_t data, const C3Vector* position, uint32_t time) {
     switch (eventId) {
         // Not in the original: FlashWOW. $DSO (a sound, by its SoundEntries ID in the event's data) as a gameobject plays it:
-        // retail creature models (Fel Spike's spike) carry their sounds this way. $DSL, a loop, stays a gameobject's.
+        // retail creature models (Fel Spike's spike) carry their sounds this way.
         case 0x4F534424:
             if (data && position) {
                 SI2::PlaySoundKit(data, position, nullptr, nullptr, 0, nullptr, 1, 0);
+            }
+
+            return;
+
+        // Not in the original: FlashWOW. $DSL, a looping sound, for as long as the animation that fires it (above)
+        case 0x4C534424:
+            if (data && position) {
+                StartUnitModelLoop(this, data, position);
             }
 
             return;
