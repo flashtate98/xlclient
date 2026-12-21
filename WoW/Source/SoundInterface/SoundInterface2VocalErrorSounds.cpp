@@ -13,10 +13,17 @@ static int32_t s_vocalErrorSounds[NUM_VOCALUISOUNDS];
 // STATIC: 0x00DCEC08
 static SE2SoundKitObject s_vocalErrorObject;
 
+// Not in the original: FlashWOW, after Cataclysm (SI3::PlayVocalErrorSound): the race and sex the sounds were read
+// for, so a form change (Two Forms: Gilnean, Visage) reads its own
+static int32_t s_vocalErrorRace = -1;
+static uint32_t s_vocalErrorSex = 0xFFFFFFFF;
+
 // VERIFY: 2b3e2ff2 manual
 // OFFSET: 0x00986C90
 void SI2::InitVocalErrorSounds(int32_t race, uint32_t sex) {
     memset(s_vocalErrorSounds, 0, sizeof(s_vocalErrorSounds));
+    s_vocalErrorRace = race;    // FlashWOW
+    s_vocalErrorSex = sex;
 
     if (sex > 1) {
         return;
@@ -44,12 +51,23 @@ void SI2::PlayVocalErrorSound(int32_t error) {
         return;
     }
 
+    CGPlayer_C* player = ClntObjMgrGetActivePlayerObj();
+
+    // Not in the original: FlashWOW, as Cataclysm does: the voice of the race shown (an altered form's own, Gilnean or
+    // Visage), read again when it changed
+    if (player) {
+        const int32_t race = static_cast<int32_t>(player->GetAppearanceRace());
+        const uint32_t sex = player->m_player->m_playerBytes3[0];
+
+        if (race != s_vocalErrorRace || sex != s_vocalErrorSex) {
+            SI2::InitVocalErrorSounds(race, sex);
+        }
+    }
+
     int32_t soundKitId = s_vocalErrorSounds[error];
     SE2SoundKitProperties properties;
     properties.ResetToDefaults();
     properties.m_group = 7;
-
-    CGPlayer_C* player = ClntObjMgrGetActivePlayerObj();
 
     if (player && player->m_unit->m_unitFieldBytes0[1] == 6) {
         properties.m_useDspChain = 1;
