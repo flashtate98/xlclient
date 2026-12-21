@@ -1013,8 +1013,9 @@ int32_t MACRONODE::FindSpellID() {
                     slot = second.ToNumber() - 1;
 
                     if (bagIndex == -1) {
-                        slot += 23;
-                        maxSlot = 38;
+                        // FlashWOW: a Vulpera's 17-24 are the Alpaca Saddlebags (150-157); -1 past the backpack
+                        slot = Player_BackpackIndexToSlot(slot);
+                        maxSlot = slot;
                         CGPlayer_C* player = static_cast<CGPlayer_C*>(ClntObjMgrObjectPtr(ClntObjMgrGetActivePlayer(), TYPE_PLAYER, __FILE__, __LINE__));
 
                         if (player) {

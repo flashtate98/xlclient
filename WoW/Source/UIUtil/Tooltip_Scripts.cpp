@@ -867,7 +867,7 @@ static int32_t Script_SetBagItem(lua_State* L) {
     int32_t slot = static_cast<int32_t>(lua_tonumber(L, 3)) - 1;
 
     if (bag == &player->m_bag) {
-        slot += 23;
+        slot = Player_BackpackIndexToSlot(slot);    // FlashWOW: a Vulpera's 17-24 are the Alpaca Saddlebags (150-157)
     }
 
     CGItem_C* item;
