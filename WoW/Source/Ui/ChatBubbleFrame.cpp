@@ -176,7 +176,7 @@ bool CGChatBubbleFrame::Update(CGUnit_C* player, CGUnit_C* unit) {
     C3Vector position = unit->IsInVehicle() ? unit->m_vehiclePassenger->ComputeInterpolatedUnitPosition() : unit->GetPosition();
     C3Vector delta = player->GetPosition() - position;
 
-    if (World::QueryObjectVisible(entity) && delta.y * delta.y + delta.x * delta.x + delta.z * delta.z < 625.0f) {
+    if (World::QueryObjectVisible(entity) && delta.y * delta.y + delta.x * delta.x + delta.z * delta.z < this->m_rangeSq) {    // FlashWOW: its own range
         if (this->GetEffectiveAlpha() != 255) {
             this->FadeIn();
         }
@@ -239,7 +239,8 @@ bool CGChatBubbleFrame::Update(CGUnit_C* player, CGUnit_C* unit) {
 
 // VERIFY: 1309b080 manual
 // OFFSET: 0x0056C7F0
-void CGChatBubbleFrame::Initialize(const WOWGUID& unit, const char* text, const CImVector& color) {
+void CGChatBubbleFrame::Initialize(const WOWGUID& unit, const char* text, const CImVector& color, float range) {
+    this->m_rangeSq = range * range;    // FlashWOW
     char buffer[3000];
     StripHyperlinks(LanguageProcess(text), buffer, sizeof(buffer));
     this->m_fontString->SetVertexColor(color);

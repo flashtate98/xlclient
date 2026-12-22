@@ -39,13 +39,14 @@ class CGChatBubbleFrame : public TSLinkedNode<CGChatBubbleFrame>, public CSimple
     /* 02D0 */ WOWGUID m_unit;
     /* 02D8 */ float m_height;
     /* 02DC */ uint8_t m_positionValid;
+    float m_rangeSq = 625.0f;    // Not in the original: FlashWOW, how far it shows (squared yd): 25 yd, a yell's 100
 
     ~CGChatBubbleFrame() override;
 
     CGChatBubbleFrame(CSimpleFrame* parent);
     void FadeIn();
     void FadeOut(bool remove);
-    void Initialize(const WOWGUID& unit, const char* text, const CImVector& color);
+    void Initialize(const WOWGUID& unit, const char* text, const CImVector& color, float range = 25.0f);
     void Render(CGWorldFrame* worldFrame);
     bool Update(CGUnit_C* player, CGUnit_C* unit);
 };

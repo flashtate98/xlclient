@@ -22116,12 +22116,16 @@ void CGUnit_C::ChatBubbleShow(int32_t type, const char* text) {
 
             C3Vector delta = this->GetPosition() - player->GetPosition();
 
-            if (delta.y * delta.y + delta.z * delta.z + delta.x * delta.x <= 625.0f) {
+            // Not in the original: FlashWOW. A yell's bubble (a player's, 6, or a creature's, 14: Kael'thas in Tempest
+            // Keep) shows from 100 yd, as in later patches; any other, 25 yd
+            const float range = (type == 6 || type == 14) ? 100.0f : 25.0f;
+
+            if (delta.y * delta.y + delta.z * delta.z + delta.x * delta.x <= range * range) {
                 CImVector color = CGChat::GetChatColor(type);
                 this->ChatBubbleRemove();
                 this->m_chatBubble = CGChatBubbleFrame::GetNewChatBubble(CGWorldFrame::s_currentWorldFrame);
                 WOWGUID guid = this->m_obj->m_guid;
-                this->m_chatBubble->Initialize(guid, text, color);
+                this->m_chatBubble->Initialize(guid, text, color, range);
             }
 
             break;
