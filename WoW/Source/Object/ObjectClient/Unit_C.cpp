@@ -1438,6 +1438,84 @@ static void StopUnitModelLoop(uint64_t guid, float fadeOut);
 void UpdateDelayedKitSounds();                      // Not in the original: FlashWOW, Effect_C.cpp
 bool KitHasExtraSounds(int32_t kitId);              // Not in the original: FlashWOW, Effect_C.cpp
 
+// Not in the original: FlashWOW. A player's head turns toward her target, as in Retail: the yaw from her drawn facing
+// to the target (held to 75 degrees either way, and none for a target more than 120 degrees off, behind her), the
+// pitch from her eyes to the target's (held to 35 degrees). Both ease in and out (a 0.15 s time constant), so the head
+// follows a moving target smoothly and returns forward when the target is cleared. Players only, standing and alive.
+// Returns whether the head is turned this frame; s_headLookEnded is set on the frame it settles back forward.
+static bool s_headLookEnded = false;
+
+static bool HeadLookAngles(CGUnit_C* unit, float& yaw, float& pitch) {
+    struct Look {
+        float yaw;
+        float pitch;
+    };
+
+    static std::unordered_map<uint64_t, Look> s_looks;
+    s_headLookEnded = false;
+
+    if (!(unit->m_obj->m_type & TYPE_PLAYER) || !unit->m_worldModel) {
+        return false;
+    }
+
+    float wantYaw = 0.0f;
+    float wantPitch = 0.0f;
+    WOWGUID targetGuid = unit->m_unit->m_unitFieldTarget;
+
+    if (targetGuid.m_guid && targetGuid != unit->m_obj->m_guid && unit->m_unit->m_unitFieldHealth > 0 && unit->GetClientStandState() == UNIT_STANDING) {
+        CGUnit_C* target = static_cast<CGUnit_C*>(ClntObjMgrObjectPtr(targetGuid, TYPE_UNIT, __FILE__, __LINE__));
+
+        if (target) {
+            C3Vector from = unit->GetPosition();
+            C3Vector to = target->GetPosition();
+            float dx = to.x - from.x;
+            float dy = to.y - from.y;
+            float flat = sqrtf(dx * dx + dy * dy);
+
+            if (flat > 0.1f) {
+                float off = CMath::normalizeAnglePi(atan2f(dy, dx) - unit->m_renderFacing);
+
+                if (fabsf(off) <= 2.0943952f) {
+                    const float kMaxYaw = 1.3089969f;
+                    const float kMaxPitch = 0.6108652f;
+                    wantYaw = off > kMaxYaw ? kMaxYaw : (off < -kMaxYaw ? -kMaxYaw : off);
+
+                    float eyes = from.z + unit->m_movementData.m_collisionHeight * 0.9f;
+                    float targetEyes = to.z + target->m_movementData.m_collisionHeight * 0.9f;
+                    float up = atan2f(targetEyes - eyes, flat);
+                    wantPitch = up > kMaxPitch ? kMaxPitch : (up < -kMaxPitch ? -kMaxPitch : up);
+                }
+            }
+        }
+    }
+
+    auto it = s_looks.find(unit->m_obj->m_guid.m_guid);
+
+    if (it == s_looks.end()) {
+        if (wantYaw == 0.0f && wantPitch == 0.0f) {
+            return false;
+        }
+
+        it = s_looks.emplace(unit->m_obj->m_guid.m_guid, Look{ 0.0f, 0.0f }).first;
+    }
+
+    float dt = CGWorldFrame::s_currentWorldFrame->m_elapsedSec;
+    float blend = 1.0f - expf(-dt / 0.15f);
+    Look& look = it->second;
+    look.yaw += (wantYaw - look.yaw) * blend;
+    look.pitch += (wantPitch - look.pitch) * blend;
+
+    if (wantYaw == 0.0f && wantPitch == 0.0f && fabsf(look.yaw) < 0.002f && fabsf(look.pitch) < 0.002f) {
+        s_looks.erase(it);
+        s_headLookEnded = true;
+        return false;
+    }
+
+    yaw = look.yaw;
+    pitch = look.pitch;
+    return true;
+}
+
 // VERIFY: 33d20e31 manual
 // OFFSET: 0x0073DAB0
 void CGUnit_C::PreAnimate(CGWorldFrame* frame) {
@@ -1576,6 +1654,8 @@ void CGUnit_C::PreAnimate(CGWorldFrame* frame) {
     float absDelta = fabsf(delta);
     float turn = 0.0f;
     bool clearTwist = absDelta < 0.001f;
+    float headTwist = 0.0f;      // Not in the original: FlashWOW, the head's twist, applied with the head look
+    bool headTwisted = false;
 
     if (!clearTwist) {
         if (1.5707964f < absDelta) {
@@ -1615,18 +1695,33 @@ void CGUnit_C::PreAnimate(CGWorldFrame* frame) {
 
             if (this->m_animationState & 0x100) {
                 float twist = 0.7853982f <= remaining ? 0.7853982f : remaining;
-                float angle = delta < 0.0f ? -twist : twist;
-                this->m_worldModel->SetBoneFlags(6, 0x80, 0x80);
-                CM2Model* model = this->m_worldModel;
-                C3Vector axis(0.0f, 0.0f, 1.0f);
-                model->SetBoneProceduralTransform(6, C44Matrix::Rotation(angle, axis, true));
+                headTwist = delta < 0.0f ? -twist : twist;
+                headTwisted = true;   // FlashWOW: set below, with the head look
             }
         }
     }
 
+    // Not in the original: FlashWOW. A player's head turns to look at her target (HeadLookAngles), added to the
+    // head's twist above; the head bone (key bone 6) carries both.
+    float lookYaw = 0.0f;
+    float lookPitch = 0.0f;
+    bool looking = HeadLookAngles(this, lookYaw, lookPitch);
+
+    if (headTwisted || looking) {
+        this->m_worldModel->SetBoneFlags(6, 0x80, 0x80);
+        C3Vector yawAxis(0.0f, 0.0f, 1.0f);
+        C3Vector pitchAxis(0.0f, 1.0f, 0.0f);
+        this->m_worldModel->SetBoneProceduralTransform(6, C44Matrix::Rotation(-lookPitch, pitchAxis, true) * C44Matrix::Rotation(headTwist + lookYaw, yawAxis, true));
+    } else if (s_headLookEnded) {
+        this->m_worldModel->SetBoneFlags(6, 0, 0x80);
+    }
+
     if (clearTwist) {
         this->m_worldModel->SetBoneFlags(4, 0, 0x80);
-        this->m_worldModel->SetBoneFlags(6, 0, 0x80);
+
+        if (!looking) {
+            this->m_worldModel->SetBoneFlags(6, 0, 0x80);
+        }
     }
 
     if (pitchBone) {
@@ -5289,6 +5384,7 @@ static const uint32_t s_offHandAnims[][2] = {
     { 818,  970  },   // CombatAbility1H01 / CombatAbility1H01Off
     { 822,  972  },   // CombatAbility1H02 / CombatAbility1H02Off
     { 824,  1320 },   // CombatAbility1HBig01 / CombatAbility1H03Off
+    { 996,  998  },   // Retail's rogue one-hand strike and its off-hand version (Sinister Strike's)
 };
 
 static const uint32_t kCombatWhirlwind = 814;      // Retail's CombatWhirlwind: a full spin with both weapons
@@ -5384,7 +5480,17 @@ uint32_t ChooseWeaponVariantAnim(const CGUnit_C* unit, uint32_t animId) {
             }
         }
     }
-    { 996,  998  },   // Retail's rogue one-hand strike and its off-hand version (Sinister Strike's)
+
+    // An ability animation with an off-hand version but no versions per weapon (996, the rogue's strike, is one-hand
+    // only): dual wielding, it alternates by chance with its off-hand one, as the rows above do for their one-hand
+    // versions.
+    if (IsDualWielding(unit)) {
+        for (const auto& pair : s_offHandAnims) {
+            if (pair[0] == animId) {
+                return ChooseOffHandAnim(unit, animId, namedOff);
+            }
+        }
+    }
 
     return ChooseCastHandAnim(unit, animId);
 }
@@ -5481,17 +5587,6 @@ static uint32_t ChooseLevitateAnim(const CGUnit_C* unit, uint32_t animId) {
         if (!since && unit->m_obj->m_guid == ClntObjMgrGetActivePlayer()) {
             ChargeLog(unit, "priest hover starts with %u %s", animId, AnimName(animId));
         }
-    // An ability animation with an off-hand version but no versions per weapon (996, the rogue's strike, is one-hand
-    // only): dual wielding, it alternates by chance with its off-hand one, as the rows above do for their one-hand
-    // versions.
-    if (IsDualWielding(unit)) {
-        for (const auto& pair : s_offHandAnims) {
-            if (pair[0] == animId) {
-                return ChooseOffHandAnim(unit, animId, namedOff);
-            }
-        }
-    }
-
 
         since = OsGetAsyncTimeMs();
     }
