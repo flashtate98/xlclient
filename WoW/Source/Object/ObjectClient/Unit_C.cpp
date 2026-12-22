@@ -1718,7 +1718,15 @@ void CGUnit_C::PreAnimate(CGWorldFrame* frame) {
         }
 
         if (!(this->m_movement->m_flags & 0xC) && !(this->m_animationState & 0x1)) {
-            float maxTurn = static_cast<float>(OsGetAsyncTimeMs() - this->m_lastTurnTimeMs) * 0.001f * this->m_movementData.m_turnRate * 8.0f;
+            // Not in the original: FlashWOW, the step from the frame's time, as Cataclysm's client has it. The original
+            // timed it from m_lastTurnTimeMs, which UpdateSmoothFacing stamps every frame the player is not turning,
+            // earlier in the same frame: a step of the 0-2 ms between the two, times 8, so the body's last catch-up
+            // to its facing after a turn key was let go crept in uneven jerks, and on frames with no step the
+            // shuffle animation stopped short. The active mover's twist and shuffle now finish smoothly. Other units
+            // keep the original (never stamped, their step is unlimited: they face at once, as before).
+            float maxTurn = this->m_obj->m_guid == CGUnit_C::s_activeMover
+                ? CGWorldFrame::s_currentWorldFrame->m_elapsedSec * this->m_movementData.m_turnRate
+                : static_cast<float>(OsGetAsyncTimeMs() - this->m_lastTurnTimeMs) * 0.001f * this->m_movementData.m_turnRate * 8.0f;
             float step = absDelta < maxTurn ? absDelta : maxTurn;
             turn = (delta < 0.0f ? -step : step) + turn;
         }
