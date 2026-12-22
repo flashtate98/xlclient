@@ -5384,6 +5384,7 @@ uint32_t ChooseWeaponVariantAnim(const CGUnit_C* unit, uint32_t animId) {
             }
         }
     }
+    { 996,  998  },   // Retail's rogue one-hand strike and its off-hand version (Sinister Strike's)
 
     return ChooseCastHandAnim(unit, animId);
 }
@@ -5480,6 +5481,17 @@ static uint32_t ChooseLevitateAnim(const CGUnit_C* unit, uint32_t animId) {
         if (!since && unit->m_obj->m_guid == ClntObjMgrGetActivePlayer()) {
             ChargeLog(unit, "priest hover starts with %u %s", animId, AnimName(animId));
         }
+    // An ability animation with an off-hand version but no versions per weapon (996, the rogue's strike, is one-hand
+    // only): dual wielding, it alternates by chance with its off-hand one, as the rows above do for their one-hand
+    // versions.
+    if (IsDualWielding(unit)) {
+        for (const auto& pair : s_offHandAnims) {
+            if (pair[0] == animId) {
+                return ChooseOffHandAnim(unit, animId, namedOff);
+            }
+        }
+    }
+
 
         since = OsGetAsyncTimeMs();
     }
