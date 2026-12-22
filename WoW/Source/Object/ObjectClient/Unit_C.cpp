@@ -1497,6 +1497,32 @@ static C44Matrix KeyBoneRotationInParent(CM2Model* model, uint32_t keyBone, cons
     return neck * rotation * transposed(neck);
 }
 
+// Where a unit's head is, from its model's head bone (key bone 6): the bone's pivot through last frame's bone matrix
+// (view space) and the scene's inverse view, so the eyes sit where the model's head really is (a tall Worgen, a
+// toad, a corpse on the ground). False when the model is not loaded or has no head bone.
+static bool HeadWorldPosition(CGUnit_C* unit, C3Vector& head) {
+    CM2Model* model = unit->m_worldModel;
+
+    if (!model || !(model->m_fFlags & 1) || !model->m_shared || !model->m_shared->m_data || !model->m_boneMatrices || !model->m_scene) {
+        return false;
+    }
+
+    M2Data* data = model->m_shared->m_data;
+
+    if (data->m_boneIndicesById.m_count <= 6) {
+        return false;
+    }
+
+    uint32_t index = data->m_boneIndicesById[6];
+
+    if (index >= data->m_bones.m_count) {
+        return false;
+    }
+
+    head = data->m_bones[index].m_pivot * model->m_boneMatrices[index] * model->m_scene->m_viewInv;
+    return true;
+}
+
 static bool HeadLookAngles(CGUnit_C* unit, float& yaw, float& pitch) {
     struct Look {
         float yaw;
@@ -1532,9 +1558,12 @@ static bool HeadLookAngles(CGUnit_C* unit, float& yaw, float& pitch) {
                     const float kMaxPitch = 0.5235988f;   // 30 degrees
                     wantYaw = off > kMaxYaw ? kMaxYaw : (off < -kMaxYaw ? -kMaxYaw : off);
 
-                    float eyes = from.z + unit->m_movementData.m_collisionHeight * 0.9f;
-                    // A dead target lies on the ground: look at the body, not where its head stood.
-                    float targetEyes = to.z + (target->m_unit->m_unitFieldHealth > 0 ? target->m_movementData.m_collisionHeight * 0.9f : 0.25f);
+                    // Eye to eye, from each model's head bone; without one, from the collision height (a dead target
+                    // lies on the ground: its body, not where its head stood).
+                    C3Vector head;
+                    float eyes = HeadWorldPosition(unit, head) ? head.z : from.z + unit->m_movementData.m_collisionHeight * 0.9f;
+                    float targetEyes = HeadWorldPosition(target, head) ? head.z
+                        : to.z + (target->m_unit->m_unitFieldHealth > 0 ? target->m_movementData.m_collisionHeight * 0.9f : 0.25f);
                     float up = atan2f(targetEyes - eyes, flat);
                     wantPitch = up > kMaxPitch ? kMaxPitch : (up < -kMaxPitch ? -kMaxPitch : up);
                 }
