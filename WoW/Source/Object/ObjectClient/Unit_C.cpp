@@ -1445,6 +1445,7 @@ bool KitHasExtraSounds(int32_t kitId);              // Not in the original: Flas
 // follows a moving target smoothly and returns forward when the target is cleared. Players only, standing and alive.
 // Returns whether the head is turned this frame; s_headLookEnded is set on the frame it settles back forward.
 static bool s_headLookEnded = false;
+static std::unordered_map<uint64_t, float> s_lookSpine;   // each looking player's eased spine turn (PreAnimate)
 
 // The head bone's procedural transform is applied in its parent's (the neck's) frame, which leans with the pose: a
 // crouched Vulpera's neck tilts forward, so a turn about its Z axis twisted the head sideways. This gives the
@@ -1769,11 +1770,20 @@ void CGUnit_C::PreAnimate(CGWorldFrame* frame) {
         // the turn, as a body does: at the full 70 degrees the head turns about 47 and the chest about 23, which reads
         // as turning to look rather than a neck wrung round. The head's turn is measured from the neck, which the
         // spine's carries, so the two add up to the look.
+        //
+        // Turning in place, the turn's own spine twist turns the chest toward the new facing too: the spine carries
+        // both (held to 60 degrees), eased like the look, so the chest neither snaps forward as the turn starts nor
+        // back as it ends; the head turns the rest of the look from there.
         C3Vector yawAxis(0.0f, 0.0f, 1.0f);
         C3Vector pitchAxis(0.0f, 1.0f, 0.0f);
-        float spineYaw = spineTwisted ? spineTwist : (this->m_mountModel ? 0.0f : lookYaw * 0.33f);
+        float spineYaw = 0.0f;
 
-        if (!spineTwisted && !this->m_mountModel) {
+        if (!this->m_mountModel) {
+            float want = (spineTwisted ? spineTwist : 0.0f) + lookYaw * 0.33f;
+            want = want > 1.0471976f ? 1.0471976f : (want < -1.0471976f ? -1.0471976f : want);
+            float& spine = s_lookSpine[this->m_obj->m_guid.m_guid];
+            spine += (want - spine) * (1.0f - expf(-CGWorldFrame::s_currentWorldFrame->m_elapsedSec / 0.12f));
+            spineYaw = spine;
             this->m_worldModel->SetBoneFlags(4, 0x80, 0x80);
             this->m_worldModel->SetBoneProceduralTransform(4, KeyBoneRotationInParent(this->m_worldModel, 4, C44Matrix::Rotation(spineYaw, yawAxis, true)));
         }
@@ -1789,8 +1799,12 @@ void CGUnit_C::PreAnimate(CGWorldFrame* frame) {
         this->m_worldModel->SetBoneFlags(6, 0, 0x80);
     }
 
-    if (s_headLookEnded && !spineTwisted) {
-        this->m_worldModel->SetBoneFlags(4, 0, 0x80);
+    if (s_headLookEnded) {
+        s_lookSpine.erase(this->m_obj->m_guid.m_guid);
+
+        if (!spineTwisted) {
+            this->m_worldModel->SetBoneFlags(4, 0, 0x80);
+        }
     }
 
     if (clearTwist && !looking) {
