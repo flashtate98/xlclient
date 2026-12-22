@@ -36,6 +36,37 @@
 #include "WarcraftXL/Seams.h"
 
 namespace {
+    // SXC: the sun shadow's constants, which CShadowCache::SetShadowMapGenericGlobal sets once per scene pass for every model
+    // after it (vertex c224-235 the three cascades' matrices, pixel c4 the sun's view direction, c5-12 the PCF offsets).
+    // A retail model's batch overwrites some of them for its own draw: its texture weights go to pixel c4 (SetupRetailTextures)
+    // and a skin section of more than 64 bones runs its palette (from c31, three registers a bone) past c223. 3.3.5's
+    // sections stop at 64, so the stock never restores them, and every stock model drawn after it until the next pass read a
+    // bone as its shadow matrix: dark squares and lost shadows on the rocks and doodads, depending on which way the camera
+    // faced and, since the draw order changes between sessions, on the launch. Set when overwritten; the draw restores them
+    // after itself (RestoreShadowConstants).
+    bool s_shadowConstantsTaken = false;
+    /// The constants were restored over a palette reaching past c223: the next batch of that model uploads it again.
+    bool s_paletteOverwritten = false;
+    bool s_paletteReachesShadow = false;
+
+    void NotePalette(uint32_t registers) {
+        s_paletteReachesShadow = 31u + registers > 224u;
+
+        if (s_paletteReachesShadow) {
+            s_shadowConstantsTaken = true;
+        }
+    }
+
+    void RestoreShadowConstants() {
+        if (!s_shadowConstantsTaken) {
+            return;
+        }
+
+        CShadowCache::SetShadowMapGenericGlobal();
+        s_shadowConstantsTaken = false;
+        s_paletteOverwritten = s_paletteOverwritten || s_paletteReachesShadow;
+    }
+
     // SXC: the alpha key's reference. 3.3.5 keeps alpha >= 224/255; later clients keep >= 128/255, and
     // their textures (Cataclysm corals, bushes, grasses) put the cut there, so at 224 they vanish.
     float AlphaKeyRef() {
@@ -83,6 +114,7 @@ namespace {
         }
 
         GxShaderConstantsSet(GxSh_Pixel, 4, weights, 1);
+        s_shadowConstantsTaken = true;   // SXC: c4 is the sun's direction for the stock models after it
     }
 
     // Not in the original: SXC, our model shader (SXC::ModelShader; kb: model-uber-shader). A retail model's batch whose
@@ -689,7 +721,9 @@ void CM2SceneRender::DrawBatch() {
             static_cast<double>(color.x), static_cast<double>(color.y), static_cast<double>(color.z), this->m_curLocalLighting ? 1 : 0);
     }
 
-    if (CShaderEffect::s_enableShaders && (this->m_curType != this->m_prevType || this->m_curModel != this->m_prevModel || this->m_curSkinSection->m_boneComboIndex != this->m_prevSkinSection->m_boneComboIndex)) {
+    if (CShaderEffect::s_enableShaders && (this->m_curType != this->m_prevType || this->m_curModel != this->m_prevModel || this->m_curSkinSection->m_boneComboIndex != this->m_prevSkinSection->m_boneComboIndex
+                                           || s_paletteOverwritten)) {   // SXC: the shadow constants were put back over it
+        s_paletteOverwritten = false;
         float* constants = g_theGxDevicePtr->ShaderConstantsLock(GxSh_Vertex) + 31 * 4;
 
         for (uint32_t i = 0; i < this->m_curSkinSection->m_boneCount; i++) {
@@ -710,6 +744,7 @@ void CM2SceneRender::DrawBatch() {
         }
 
         g_theGxDevicePtr->ShaderConstantsUnlock(GxSh_Vertex, 31, 3 * this->m_curSkinSection->m_boneCount);
+        NotePalette(3 * this->m_curSkinSection->m_boneCount);   // SXC: past c223 it takes the shadow matrices
     }
 
     if (this->m_curElement->m_flags & 4) {
@@ -755,6 +790,7 @@ void CM2SceneRender::DrawBatch() {
             SXC::ModelShader::EndDraw();
         }
 #endif
+        RestoreShadowConstants();   // SXC: for the stock models after it
     } else if (sharedVertices) {
         CGxMatrixStack& world = g_theGxDevicePtr->m_xforms[GxXform_World];
         world.m_dirty = 1;
@@ -994,6 +1030,8 @@ void CM2SceneRender::DrawBatchDoodad(M2Element* elements, uint32_t* indices) {
             }
 
             g_theGxDevicePtr->ShaderConstantsUnlock(GxSh_Vertex, 31, 3 * registers);
+            s_paletteOverwritten = false;
+            NotePalette(3 * registers);   // SXC: past c223 it takes the shadow matrices
             CShaderEffect::SetShaders(this->m_curElement->m_vertexPermute, this->m_curElement->m_pixelPermute);
 
             batch.m_count = instances * this->m_curSkinSection->m_indexCount;
@@ -1007,6 +1045,7 @@ void CM2SceneRender::DrawBatchDoodad(M2Element* elements, uint32_t* indices) {
                 SXC::ModelShader::EndDraw();
             }
 #endif
+            RestoreShadowConstants();   // SXC: for the stock models after it
         }
     } else {
         for (uint32_t done = 0; done < total; done += instances) {
@@ -1435,6 +1474,8 @@ void CM2SceneRender::Draw(M2PASS pass, M2Element* elements, uint32_t* indices, u
         this->m_matrix = this->m_matrix.Transpose();
         CShaderEffect::UpdateProjMatrix();
         CShadowCache::SetShadowMapGenericGlobal();
+        s_shadowConstantsTaken = false;   // SXC: set afresh; a palette past c223 from the last pass is gone (RestoreShadowConstants)
+        s_paletteOverwritten = s_paletteOverwritten || s_paletteReachesShadow;
     }
 
     this->m_pass = pass;
