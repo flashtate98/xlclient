@@ -1438,9 +1438,10 @@ static void StopUnitModelLoop(uint64_t guid, float fadeOut);
 void UpdateDelayedKitSounds();                      // Not in the original: FlashWOW, Effect_C.cpp
 bool KitHasExtraSounds(int32_t kitId);              // Not in the original: FlashWOW, Effect_C.cpp
 
-// Not in the original: FlashWOW. A player's head turns toward her target, as in Retail: the yaw from her drawn facing
-// to the target (held to 75 degrees either way, and none for a target more than 120 degrees off, behind her), the
-// pitch from her eyes to the target's (held to 35 degrees). Both ease in and out (a 0.15 s time constant), so the head
+// Not in the original: FlashWOW. A player's head turns toward her target, as in Retail: any unit she can select (a
+// player, a creature, a critter, a bot). The yaw from her drawn facing to the target is held to 70 degrees either way,
+// and a target more than 95 degrees off (beside or behind her) gets no look at all, so the head never strains past
+// what a neck does; the pitch from her eyes to the target's is held to 30 degrees. Both ease in and out (a 0.15 s time constant), so the head
 // follows a moving target smoothly and returns forward when the target is cleared. Players only, standing and alive.
 // Returns whether the head is turned this frame; s_headLookEnded is set on the frame it settles back forward.
 static bool s_headLookEnded = false;
@@ -1475,9 +1476,9 @@ static bool HeadLookAngles(CGUnit_C* unit, float& yaw, float& pitch) {
             if (flat > 0.1f) {
                 float off = CMath::normalizeAnglePi(atan2f(dy, dx) - unit->m_renderFacing);
 
-                if (fabsf(off) <= 2.0943952f) {
-                    const float kMaxYaw = 1.3089969f;
-                    const float kMaxPitch = 0.6108652f;
+                if (fabsf(off) <= 1.6580628f) {         // 95 degrees
+                    const float kMaxYaw = 1.2217305f;     // 70 degrees
+                    const float kMaxPitch = 0.5235988f;   // 30 degrees
                     wantYaw = off > kMaxYaw ? kMaxYaw : (off < -kMaxYaw ? -kMaxYaw : off);
 
                     float eyes = from.z + unit->m_movementData.m_collisionHeight * 0.9f;
