@@ -120,11 +120,13 @@ namespace gxvk::vk::pipelines
         inline uint32_t Lights(uint32_t o) { return (o >> kLightsShift) & 7u; }
         inline uint32_t ShadowMode(uint32_t o) { return (o >> kShadowShift) & 3u; }
         /// The samplers the pixel module declares: the batch's textures (0-3; 3 the masked crossfade's mask) and the stock
-        /// shadow cascades (4; 4-7 in modes 2 and 3).
-        inline uint32_t SamplerMask(uint32_t o)
+        /// shadow cascades (4-7). Always all eight, whatever the shadow mode: Model.frag declares and loads s4-s7 in every
+        /// permutation (behind the kShadowMode branch, which the specialisation folds but SPIR-V still counts as a static
+        /// use), and a layout without them is invalid (VUID-VkGraphicsPipelineCreateInfo-layout-07988). A mode the draw
+        /// doesn't sample in binds whatever the stage holds, or the white image.
+        inline uint32_t SamplerMask(uint32_t)
         {
-            const uint32_t mode = ShadowMode(o);
-            return 0xFu | (mode >= 1 ? 1u << 4 : 0u) | (mode >= 2 ? 0xEu << 4 : 0u);
+            return 0xFFu;
         }
     }
 
@@ -159,13 +161,13 @@ namespace gxvk::vk::pipelines
         inline uint32_t Shader(uint32_t o) { return o & kShaderMask; }
         inline uint32_t ShadowMode(uint32_t o) { return (o >> kShadowShift) & 3u; }
         /// The samplers the pixel module declares: the material's textures (0, 1, 2), the stock shadow
-        /// cascades (4; 4-7 in modes 2 and 3), and for retail's 22 and 23 their further textures (8-13:
-        /// color_3, flags_3, runTimeData[0..3]; MapObjCata::Apply).
-        inline uint32_t SamplerMask(uint32_t o)
+        /// cascades (4-7), and retail's 22 and 23's further textures (8-13: color_3, flags_3,
+        /// runTimeData[0..3]; MapObjCata::Apply). Always every one of them, whatever the shader and shadow mode: Wmo.frag loads all of them in every permutation
+        /// (behind specialisation-constant branches, still static uses in SPIR-V), and a layout without one is invalid
+        /// (VUID-VkGraphicsPipelineCreateInfo-layout-07988). A slot the draw doesn't sample in binds the white image.
+        inline uint32_t SamplerMask(uint32_t)
         {
-            const uint32_t mode = ShadowMode(o);
-            const bool extra = Shader(o) == 22 || Shader(o) == 23;
-            return 0x7u | (mode >= 1 ? 1u << 4 : 0u) | (mode >= 2 ? 0xEu << 4 : 0u) | (extra ? 0x3Fu << 8 : 0u);
+            return 0x7u | 0xF0u | (0x3Fu << 8);
         }
     }
 

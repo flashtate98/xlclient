@@ -233,7 +233,12 @@ namespace gxvk::vk::texture
         if (rgba)
             for (unsigned i = 0; i < 4; ++i) colour.float32[i] = rgba[i];
         const VkImageSubresourceRange range = WholeColour(img.levels, img.layers);
-        s.dapi->CmdClearColorImage(cmd, img.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &colour, 1, &range);
+        // A block-compressed image cannot be cleared (VUID-vkCmdClearColorImage-image-00007): it only takes
+        // the transitions, and a level the engine never uploads keeps undefined contents. The engine uploads
+        // every level of a BLP's chain, so in practice none stays that way.
+        const bool compressed = img.format >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && img.format <= VK_FORMAT_BC7_SRGB_BLOCK;
+        if (!compressed)
+            s.dapi->CmdClearColorImage(cmd, img.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &colour, 1, &range);
         Transition(cmd, img.handle, img.levels, img.layers, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kSampled,
                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                    kReaders | VK_PIPELINE_STAGE_TRANSFER_BIT,
