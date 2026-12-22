@@ -1,9 +1,13 @@
 // The fixed-function vertex stage in the translated interface: what a translated pixel module pairs
 // with when the engine binds no vertex shader (or one this backend has no program for). Inputs by
-// semantic at the translated locations (position0 0, color0 2, texcoord0 4, texcoord1 5; the
-// elements the vertex lacks come from the constant stream), texcoords 0 and 1 through their stages'
-// fixed-function texture transforms, every varying of the interface written so any pixel module's
-// reads are covered: colour 1 black, texcoord 2..7 zero, fog factor 1 (no fog).
+// semantic at the translated locations (position0 0, color0 2, texcoord0 4, texcoord1 5, texcoord2 6,
+// texcoord3 7; the elements the vertex lacks come from the constant stream), texcoords 0 and 1 through
+// their stages' fixed-function texture transforms, 2 and 3 as they are (the push block holds two
+// stages' transforms; D3D's fixed function passes a set through when its stage has none), every
+// varying of the interface written so any pixel module's reads are covered: colour 1 black, texcoord
+// 4..7 zero, fog factor 1 (no fog). The full-screen effects' four-tap passes (FFX::SetupVB_PCT4:
+// FFXBox4, FFXGauss4, the glow's) read all four sets; with 2 and 3 zeroed, half their taps read the
+// screen's corner texel, and the ghost world's glow flickered with whatever stood in that corner.
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
@@ -13,6 +17,8 @@ layout(location = 0) in vec4 inPos;
 layout(location = 2) in vec4 inColor;
 layout(location = 4) in vec4 inTexCoord0;
 layout(location = 5) in vec4 inTexCoord1;
+layout(location = 6) in vec4 inTexCoord2;
+layout(location = 7) in vec4 inTexCoord3;
 
 layout(location = 0) out vec4 color0;
 layout(location = 1) out vec4 color1;
@@ -37,8 +43,8 @@ void main()
     color1      = vec4(0.0);
     texcoord0   = vec4(TexTransform(0u, inPos.xyz, inTexCoord0.xy), inTexCoord0.zw);
     texcoord1   = vec4(TexTransform(1u, inPos.xyz, inTexCoord1.xy), inTexCoord1.zw);
-    texcoord2   = vec4(0.0);
-    texcoord3   = vec4(0.0);
+    texcoord2   = inTexCoord2;
+    texcoord3   = inTexCoord3;
     texcoord4   = vec4(0.0);
     texcoord5   = vec4(0.0);
     texcoord6   = vec4(0.0);

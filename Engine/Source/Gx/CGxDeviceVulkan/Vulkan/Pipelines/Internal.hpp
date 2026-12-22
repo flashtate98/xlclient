@@ -122,6 +122,8 @@ namespace gxvk::vk::pipelines::detail
     constexpr uint32_t kAttribColor1    = 5;  // SXC: our WMO shader (the blend set)
     constexpr uint32_t kAttribTexCoord0 = 6;
     constexpr uint32_t kAttribTexCoord1 = 7;
+    constexpr uint32_t kAttribTexCoord2 = 8;  // the fixed-function semantic stage's four-tap sets (FfSem.vert)
+    constexpr uint32_t kAttribTexCoord3 = 9;
 
     /// Whether a program is of the translated family (reads set 1, the semantic interface).
     inline bool TranslatedFamily(VertexProgram v) { return v == VertexProgram::Translated || v == VertexProgram::FixedFunctionSemantic || v == VertexProgram::Terrain || v == VertexProgram::Decal || v == VertexProgram::Water || v == VertexProgram::Wmo || v == VertexProgram::WmoWindow || v == VertexProgram::Model || v == VertexProgram::Particle || v == VertexProgram::Projected; }
