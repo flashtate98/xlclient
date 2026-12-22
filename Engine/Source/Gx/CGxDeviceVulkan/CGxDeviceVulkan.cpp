@@ -199,10 +199,12 @@ int32_t CGxDeviceVulkan::DeviceSetFormat(const CGxFormat& format) {
 // exists.
 int32_t CGxDeviceVulkan::ICreateVulkan(const CGxFormat& format) {
     // Validation is a developer switch: GX_VULKAN_VALIDATION=1 in the environment asks for the
-    // Khronos layer; a layer that is not installed is a log line, not a failure.
+    // Khronos layer; a layer that is not installed is a log line, not a failure. "sync" asks for its
+    // synchronization validation as well (much slower: for hunting flicker and other ordering bugs).
     char validation[8];
     DWORD length = GetEnvironmentVariableA("GX_VULKAN_VALIDATION", validation, sizeof(validation));
-    context::SetValidation(length > 0 && length < sizeof(validation) && validation[0] != '0');
+    const bool validationOn = length > 0 && length < sizeof(validation) && validation[0] != '0';
+    context::SetValidation(validationOn, validationOn && (validation[0] == 's' || validation[0] == 'S'));
 
     // Before the swapchain is built: the format's vsync picks its present mode.
     context::SetVsync(format.m_vsync != 0);

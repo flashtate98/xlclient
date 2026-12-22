@@ -208,7 +208,11 @@ namespace gxvk::vk::context
 
     void SetVsync(bool on) { g.vsync = on; }
 
-    void SetValidation(bool on) { g.validationWanted = on; }
+    void SetValidation(bool on, bool sync)
+    {
+        g.validationWanted = on;
+        g.syncWanted       = on && sync;
+    }
 
     const Handles* Get()
     {

@@ -78,6 +78,7 @@ namespace gxvk::vk::context::detail
         bool vsync            = true;  ///< the engine's format asks for vsync (SetVsync)
         bool zeroSizeLogged   = false; ///< the "window is zero-size" line was written for the current down period
         bool validationWanted = false; ///< SetValidation: ask for the Khronos validation layer
+        bool syncWanted       = false; ///< SetValidation: and its synchronization validation
         bool capsWanted       = true;  ///< probe and enable the optional capabilities (Caps.cpp)
 
         /// The chosen adapter's properties, for AdapterText and the caps.

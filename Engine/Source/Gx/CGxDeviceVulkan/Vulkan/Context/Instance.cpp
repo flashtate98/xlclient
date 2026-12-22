@@ -43,6 +43,7 @@ namespace gxvk::vk::context::detail
         extensions.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
 
         std::vector<const char*> layers;
+        bool syncFeatures = false;
         if (g.validationWanted)
         {
             static const char* const kValidationLayer = "VK_LAYER_KHRONOS_validation";
@@ -72,6 +73,31 @@ namespace gxvk::vk::context::detail
                 extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
                 g.validation = true;
                 g.debugUtils = true;
+
+                // Synchronization validation (GX_VULKAN_VALIDATION=sync): turned on through the layer's own
+                // VK_EXT_validation_features, which the layer, not the loader, offers.
+                if (g.syncWanted)
+                {
+                    uint32_t layerExtCount = 0;
+                    std::vector<VkExtensionProperties> layerExts;
+                    if (api.EnumerateInstanceExtensionProperties(kValidationLayer, &layerExtCount, nullptr) == VK_SUCCESS && layerExtCount)
+                    {
+                        layerExts.resize(layerExtCount);
+                        if (api.EnumerateInstanceExtensionProperties(kValidationLayer, &layerExtCount, layerExts.data()) != VK_SUCCESS)
+                            layerExtCount = 0;
+                        layerExts.resize(layerExtCount);
+                    }
+                    if (HasExtension(layerExts, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME))
+                    {
+                        extensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+                        syncFeatures = true;
+                    }
+                    else
+                    {
+                        Write(Warn, "vulkan: synchronization validation was asked for but the layer offers no %s; plain validation only",
+                              VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+                    }
+                }
             }
             else
             {
@@ -97,6 +123,18 @@ namespace gxvk::vk::context::detail
         // layers' complaints about vkCreateInstance itself visible -- they are emitted before any
         // messenger object can exist.
         info.pNext                   = g.debugUtils ? &messenger : nullptr;
+
+        // The synchronization validation, chained ahead of the messenger.
+        static const VkValidationFeatureEnableEXT kSyncEnable = VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
+        VkValidationFeaturesEXT features = {};
+        features.sType                         = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT;
+        features.enabledValidationFeatureCount = 1;
+        features.pEnabledValidationFeatures    = &kSyncEnable;
+        if (syncFeatures)
+        {
+            features.pNext = info.pNext;
+            info.pNext     = &features;
+        }
         info.pApplicationInfo        = &app;
         info.enabledLayerCount       = static_cast<uint32_t>(layers.size());
         info.ppEnabledLayerNames     = layers.empty() ? nullptr : layers.data();
@@ -118,6 +156,16 @@ namespace gxvk::vk::context::detail
             info.enabledLayerCount   = 0;
             info.ppEnabledLayerNames = nullptr;
             g.instance               = nullptr;
+
+            // The layer offered VK_EXT_validation_features; without it the extension and its struct go too.
+            if (syncFeatures)
+            {
+                extensions.pop_back();
+                info.enabledExtensionCount   = static_cast<uint32_t>(extensions.size());
+                info.ppEnabledExtensionNames = extensions.data();
+                info.pNext                   = features.pNext;
+                syncFeatures                 = false;
+            }
 
             r = api.CreateInstance(&info, nullptr, &g.instance);
             if (r == VK_SUCCESS) g.validation = false;
@@ -154,7 +202,7 @@ namespace gxvk::vk::context::detail
 
         Write(Debug, "vulkan: instance created: api %u.%u requested, %u extension(s), validation %s",
               VK_API_VERSION_MAJOR(app.apiVersion), VK_API_VERSION_MINOR(app.apiVersion),
-              static_cast<unsigned>(extensions.size()), g.validation ? "on" : "off");
+              static_cast<unsigned>(extensions.size()), g.validation ? (syncFeatures ? "on, with synchronization" : "on") : "off");
         return true;
     }
 }

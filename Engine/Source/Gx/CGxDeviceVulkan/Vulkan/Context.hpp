@@ -71,8 +71,10 @@ namespace gxvk::vk::context
      * that is not installed is a log line, not a failure.
      *
      * @param bool on
+     * @param bool sync : also the layer's synchronization validation (GX_VULKAN_VALIDATION=sync): the
+     *                    hazards between commands that read and write the same image or buffer
      */
-    void SetValidation(bool on);
+    void SetValidation(bool on, bool sync = false);
 
     /**
      * Destroys everything, in exact reverse order of creation: swapchain, logical device (after
