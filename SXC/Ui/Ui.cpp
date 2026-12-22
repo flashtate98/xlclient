@@ -70,6 +70,8 @@ namespace {
     HWND s_hwnd;
     bool s_visible;
     bool s_win32;
+    /// A new window while the Win32 backend held the old one: RenderVulkan restarts both backends.
+    bool s_win32Stale;
     bool s_showDemo;
 
     // The shell's options, in WTF\SXC.ini. Built on first use, not at static initialisation.
@@ -615,10 +617,13 @@ namespace SXC::Ui {
         // A new window: the device makes one for a new format (CGxDeviceVulkan::DeviceSetFormat, some
         // graphics settings), the old one gone. ImGui's Win32 side follows it (it kept reading the old
         // window: no overlay after such a change).
+        // The swap itself waits for the next RenderVulkan: ImGui_ImplWin32_Shutdown destroys every viewport's
+        // renderer data too (ImGui::DestroyPlatformWindows), the main viewport's Vulkan buffers among them,
+        // and done here it left ImGui_ImplVulkan_RenderDrawData reading freed data (a crash opening the
+        // overlay after a graphics setting made a new window) and could free buffers a frame still used.
         if (s_hwnd != static_cast<HWND>(hwnd)) {
             if (s_win32) {
-                ImGui_ImplWin32_Shutdown();
-                s_win32 = false;
+                s_win32Stale = true;
             }
 
             s_hwnd = static_cast<HWND>(hwnd);
@@ -634,7 +639,7 @@ namespace SXC::Ui {
             return true;
         }
 
-        if (!s_visible || !s_win32) {
+        if (!s_visible || !s_win32 || s_win32Stale) {
             return false;
         }
 
@@ -668,6 +673,15 @@ namespace SXC::Ui {
         }
 
         EnsureContext();
+
+        // A new window (WndProc): both backends start over, the Vulkan side first (it waits for the device
+        // and frees its own buffers), then the Win32 side, which would otherwise free them under it.
+        if (s_win32Stale) {
+            ShutdownVulkan();
+            ImGui_ImplWin32_Shutdown();
+            s_win32 = false;
+            s_win32Stale = false;
+        }
 
         if (!s_win32) {
             ImGui_ImplWin32_Init(s_hwnd);
