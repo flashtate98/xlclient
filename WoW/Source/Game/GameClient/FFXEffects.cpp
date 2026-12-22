@@ -18,7 +18,6 @@
 #include "WoW/Source/Game/GameClient/PassFogSeed.h"
 #include "WoW/Source/Game/GameClient/PassPropagateFog.h"
 #include "WoW/Source/Game/GameClient/PassFogCombine.h"
-#include "SXC/Log.h"  // SXC: diagnostic, the ghost flicker (revert after)
 #include "WoW/Source/WorldClient/FrameTime.h"
 #include "Engine/Source/Tempest/C44Matrix.h"
 #include "Engine/Source/Tempest/CMath.h"
@@ -745,21 +744,6 @@ void PassDeath::Execute() {
     color.g = 0x93;
     color.r = 0x53;
     color.a = static_cast<uint8_t>(CMath::fint_(DayNight::GetInfo()->m_bands.m_glow * 255.0f));
-
-    // SXC: diagnostic for the ghost-world flicker (Vulkan only): the glow the pass mixes in, logged when
-    // it moves by 2 or more, with the frames since the last line. A jump here in step with the flicker
-    // puts the cause in the lighting (CPU); none puts it in the GPU side. Revert after.
-    {
-        static int32_t s_lastGlow = -100;
-        static uint32_t s_frames = 0;
-        s_frames++;
-        const int32_t glow = color.a;
-        if (glow - s_lastGlow >= 2 || s_lastGlow - glow >= 2) {
-            SXC::Log("GhostDiag: glow %d (was %d, %u frame(s) since), shader %s", glow, s_lastGlow, s_frames, this->m_useRect ? "rect" : "2d");
-            s_lastGlow = glow;
-            s_frames = 0;
-        }
-    }
 
     GxPrimVertexPtr(4, FFX::s_gridPos, sizeof(C3Vector), nullptr, 0, &color, 0, texCoords0, sizeof(C2Vector), texCoords1, sizeof(C2Vector));
     GxPrimIndexPtr(4, FFX::s_quadIndices);
