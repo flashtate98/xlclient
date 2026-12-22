@@ -1171,6 +1171,8 @@ int32_t CEffect::UpdateAttachment() {
         scale = modelData->m_attachedEffectScale;
     }
 
+    const float modelScale = scale;    // FlashWOW: the model's own, for the ModelAttach offset below
+
     if (this->m_effectNameRec) {
         scale *= this->m_effectNameRec->m_scale;
         float effectScale = scale;
@@ -1190,6 +1192,12 @@ int32_t CEffect::UpdateAttachment() {
 
         if (this->m_attachRec) {
             CEffect::ApplyModelAttachRecToMatrix(this->m_attachRec, transform, 0.0f);
+
+            // Not in the original: FlashWOW. The offset shrinks with the model's AttachedEffectScale as the effect does:
+            // a small race's Sprint trail sits as far from its back as a Human's does from theirs, for its size.
+            transform.d0 *= modelScale;
+            transform.d1 *= modelScale;
+            transform.d2 *= modelScale;
         }
 
         transform.Scale(scale);
