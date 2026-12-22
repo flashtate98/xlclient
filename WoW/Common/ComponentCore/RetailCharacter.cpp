@@ -2565,6 +2565,20 @@ void RetailCharacterAfterStockGeometry(CCharacterComponent* character) {
     }
     ApplyCollections(model);
 
+    // Hoofed bodies: Tauren and Draenei (6, 11), and any race on the same body, as an NPC race slot of
+    // ChrRaces is (its model folder, m_clientFileString, is theirs): a Tauren guard kept his hooves.
+    const auto HoofedBody = [](uint32_t raceId) {
+        if (raceId == 6 || raceId == 11) return true;
+        const ChrRacesRec* rec = g_chrRacesDB.GetRecord(raceId);
+        if (!rec || !rec->m_clientFileString || !*rec->m_clientFileString) return false;
+        for (const int32_t hoofed : {6, 11}) {
+            const ChrRacesRec* base = g_chrRacesDB.GetRecord(hoofed);
+            if (base && base->m_clientFileString && !SStrCmpI(base->m_clientFileString, rec->m_clientFileString, 0x7FFFFFFF))
+                return true;
+        }
+        return false;
+    };
+
     // Feet. Retail bodies have a bare foot with toes (2001) and a closed shoe (2002) as separate meshes;
     // the 3.3.5 boot texture painted on the bare foot showed the toes. With boots that paint the foot, only
     // the shoe shows (Esteria's ApplyLegacyFootGeometry); boots that paint no foot (ankle wraps, leg bands)
@@ -2579,7 +2593,7 @@ void RetailCharacterAfterStockGeometry(CCharacterComponent* character) {
     if (ownFeet) {
         model->SetGeometryVisible(2001, 2099, 0);
         model->SetGeometryVisible(ownFeet, ownFeet, 1);
-    } else if (race != 6 && race != 11) {
+    } else if (!HoofedBody(race)) {
         bool hasShoe = false;
         if ((model->m_fFlags & 1) && model->m_shared && model->m_shared->m_skinData) {
             const auto& sections = model->m_shared->m_skinData->m_skinSections;
