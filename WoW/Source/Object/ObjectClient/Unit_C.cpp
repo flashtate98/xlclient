@@ -1446,6 +1446,55 @@ bool KitHasExtraSounds(int32_t kitId);              // Not in the original: Flas
 // Returns whether the head is turned this frame; s_headLookEnded is set on the frame it settles back forward.
 static bool s_headLookEnded = false;
 
+// The head bone's procedural transform is applied in its parent's (the neck's) frame, which leans with the pose: a
+// crouched Vulpera's neck tilts forward, so a turn about its Z axis twisted the head sideways. This gives the
+// transform that turns the head by a rotation meant in the model's own frame (Z up, X forward): the neck's rotation
+// relative to the model root, from last frame's bone matrices (each carries the model's matrix, m_matrixF4, which
+// cancels), around the rotation. The rotation unchanged when the model or its head has no parent to measure.
+static C44Matrix HeadRotationInParent(CM2Model* model, const C44Matrix& rotation) {
+    if (!model || !(model->m_fFlags & 1) || !model->m_shared || !model->m_shared->m_data || !model->m_boneMatrices) {
+        return rotation;
+    }
+
+    M2Data* data = model->m_shared->m_data;
+
+    if (data->m_boneIndicesById.m_count <= 6) {
+        return rotation;
+    }
+
+    uint32_t index = data->m_boneIndicesById[6];
+
+    if (index >= data->m_bones.m_count || data->m_bones[index].m_parentIndex >= data->m_bones.m_count) {
+        return rotation;
+    }
+
+    auto rotationOf = [](const C44Matrix& m) {
+        C3Vector a(m.a0, m.a1, m.a2);
+        C3Vector b(m.b0, m.b1, m.b2);
+        C3Vector c(m.c0, m.c1, m.c2);
+        a.NormalizeSafe();
+        b.NormalizeSafe();
+        c.NormalizeSafe();
+        C44Matrix r;
+        r.a0 = a.x; r.a1 = a.y; r.a2 = a.z; r.a3 = 0.0f;
+        r.b0 = b.x; r.b1 = b.y; r.b2 = b.z; r.b3 = 0.0f;
+        r.c0 = c.x; r.c1 = c.y; r.c2 = c.z; r.c3 = 0.0f;
+        r.d0 = 0.0f; r.d1 = 0.0f; r.d2 = 0.0f; r.d3 = 1.0f;
+        return r;
+    };
+    auto transposed = [](const C44Matrix& m) {
+        C44Matrix r = m;
+        r.a1 = m.b0; r.a2 = m.c0;
+        r.b0 = m.a1; r.b2 = m.c1;
+        r.c0 = m.a2; r.c1 = m.b2;
+        return r;
+    };
+
+    // Row vectors: a neck-frame vector times neck goes to the model's frame.
+    C44Matrix neck = rotationOf(model->m_boneMatrices[data->m_bones[index].m_parentIndex]) * transposed(rotationOf(model->m_matrixF4));
+    return neck * rotation * transposed(neck);
+}
+
 static bool HeadLookAngles(CGUnit_C* unit, float& yaw, float& pitch) {
     struct Look {
         float yaw;
@@ -1482,7 +1531,8 @@ static bool HeadLookAngles(CGUnit_C* unit, float& yaw, float& pitch) {
                     wantYaw = off > kMaxYaw ? kMaxYaw : (off < -kMaxYaw ? -kMaxYaw : off);
 
                     float eyes = from.z + unit->m_movementData.m_collisionHeight * 0.9f;
-                    float targetEyes = to.z + target->m_movementData.m_collisionHeight * 0.9f;
+                    // A dead target lies on the ground: look at the body, not where its head stood.
+                    float targetEyes = to.z + (target->m_unit->m_unitFieldHealth > 0 ? target->m_movementData.m_collisionHeight * 0.9f : 0.25f);
                     float up = atan2f(targetEyes - eyes, flat);
                     wantPitch = up > kMaxPitch ? kMaxPitch : (up < -kMaxPitch ? -kMaxPitch : up);
                 }
@@ -1708,11 +1758,18 @@ void CGUnit_C::PreAnimate(CGWorldFrame* frame) {
     float lookPitch = 0.0f;
     bool looking = HeadLookAngles(this, lookYaw, lookPitch);
 
-    if (headTwisted || looking) {
+    if (looking) {
+        // The look alone (the turn's twist would add to it while the camera swings the player around), turned in the
+        // model's frame: up first, then toward the target, so the head never rolls.
         this->m_worldModel->SetBoneFlags(6, 0x80, 0x80);
         C3Vector yawAxis(0.0f, 0.0f, 1.0f);
         C3Vector pitchAxis(0.0f, 1.0f, 0.0f);
-        this->m_worldModel->SetBoneProceduralTransform(6, C44Matrix::Rotation(-lookPitch, pitchAxis, true) * C44Matrix::Rotation(headTwist + lookYaw, yawAxis, true));
+        C44Matrix look = C44Matrix::Rotation(-lookPitch, pitchAxis, true) * C44Matrix::Rotation(lookYaw, yawAxis, true);
+        this->m_worldModel->SetBoneProceduralTransform(6, HeadRotationInParent(this->m_worldModel, look));
+    } else if (headTwisted) {
+        this->m_worldModel->SetBoneFlags(6, 0x80, 0x80);
+        C3Vector axis(0.0f, 0.0f, 1.0f);
+        this->m_worldModel->SetBoneProceduralTransform(6, C44Matrix::Rotation(headTwist, axis, true));
     } else if (s_headLookEnded) {
         this->m_worldModel->SetBoneFlags(6, 0, 0x80);
     }
