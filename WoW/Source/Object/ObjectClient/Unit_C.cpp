@@ -1450,19 +1450,20 @@ static bool s_headLookEnded = false;
 // crouched Vulpera's neck tilts forward, so a turn about its Z axis twisted the head sideways. This gives the
 // transform that turns the head by a rotation meant in the model's own frame (Z up, X forward): the neck's rotation
 // relative to the model root, from last frame's bone matrices (each carries the model's matrix, m_matrixF4, which
-// cancels), around the rotation. The rotation unchanged when the model or its head has no parent to measure.
-static C44Matrix HeadRotationInParent(CM2Model* model, const C44Matrix& rotation) {
+// cancels), around the rotation. The rotation unchanged when the model or its bone has no parent to measure. For the
+// head (key bone 6) and the upper spine (key bone 4) alike.
+static C44Matrix KeyBoneRotationInParent(CM2Model* model, uint32_t keyBone, const C44Matrix& rotation) {
     if (!model || !(model->m_fFlags & 1) || !model->m_shared || !model->m_shared->m_data || !model->m_boneMatrices) {
         return rotation;
     }
 
     M2Data* data = model->m_shared->m_data;
 
-    if (data->m_boneIndicesById.m_count <= 6) {
+    if (data->m_boneIndicesById.m_count <= keyBone) {
         return rotation;
     }
 
-    uint32_t index = data->m_boneIndicesById[6];
+    uint32_t index = data->m_boneIndicesById[keyBone];
 
     if (index >= data->m_bones.m_count || data->m_bones[index].m_parentIndex >= data->m_bones.m_count) {
         return rotation;
@@ -1707,6 +1708,8 @@ void CGUnit_C::PreAnimate(CGWorldFrame* frame) {
     bool clearTwist = absDelta < 0.001f;
     float headTwist = 0.0f;      // Not in the original: FlashWOW, the head's twist, applied with the head look
     bool headTwisted = false;
+    bool spineTwisted = false;   // Not in the original: FlashWOW, the spine twisted this frame, by spineTwist
+    float spineTwist = 0.0f;
 
     if (!clearTwist) {
         if (1.5707964f < absDelta) {
@@ -1742,6 +1745,8 @@ void CGUnit_C::PreAnimate(CGWorldFrame* frame) {
                 C3Vector axis(0.0f, 0.0f, 1.0f);
                 model->SetBoneProceduralTransform(4, C44Matrix::Rotation(angle, axis, true));
                 remaining = remaining - twist;
+                spineTwisted = true;   // FlashWOW: the head look leaves it alone, and turns the head the rest (below)
+                spineTwist = angle;
             }
 
             if (this->m_animationState & 0x100) {
@@ -1760,12 +1765,22 @@ void CGUnit_C::PreAnimate(CGWorldFrame* frame) {
 
     if (looking) {
         // The look alone (the turn's twist would add to it while the camera swings the player around), turned in the
-        // model's frame: up first, then toward the target, so the head never rolls.
-        this->m_worldModel->SetBoneFlags(6, 0x80, 0x80);
+        // model's frame: up first, then toward the target, so the head never rolls. The upper spine takes a third of
+        // the turn, as a body does: at the full 70 degrees the head turns about 47 and the chest about 23, which reads
+        // as turning to look rather than a neck wrung round. The head's turn is measured from the neck, which the
+        // spine's carries, so the two add up to the look.
         C3Vector yawAxis(0.0f, 0.0f, 1.0f);
         C3Vector pitchAxis(0.0f, 1.0f, 0.0f);
-        C44Matrix look = C44Matrix::Rotation(-lookPitch, pitchAxis, true) * C44Matrix::Rotation(lookYaw, yawAxis, true);
-        this->m_worldModel->SetBoneProceduralTransform(6, HeadRotationInParent(this->m_worldModel, look));
+        float spineYaw = spineTwisted ? spineTwist : (this->m_mountModel ? 0.0f : lookYaw * 0.33f);
+
+        if (!spineTwisted && !this->m_mountModel) {
+            this->m_worldModel->SetBoneFlags(4, 0x80, 0x80);
+            this->m_worldModel->SetBoneProceduralTransform(4, KeyBoneRotationInParent(this->m_worldModel, 4, C44Matrix::Rotation(spineYaw, yawAxis, true)));
+        }
+
+        this->m_worldModel->SetBoneFlags(6, 0x80, 0x80);
+        C44Matrix look = C44Matrix::Rotation(-lookPitch, pitchAxis, true) * C44Matrix::Rotation(lookYaw - spineYaw, yawAxis, true);
+        this->m_worldModel->SetBoneProceduralTransform(6, KeyBoneRotationInParent(this->m_worldModel, 6, look));
     } else if (headTwisted) {
         this->m_worldModel->SetBoneFlags(6, 0x80, 0x80);
         C3Vector axis(0.0f, 0.0f, 1.0f);
@@ -1774,12 +1789,13 @@ void CGUnit_C::PreAnimate(CGWorldFrame* frame) {
         this->m_worldModel->SetBoneFlags(6, 0, 0x80);
     }
 
-    if (clearTwist) {
+    if (s_headLookEnded && !spineTwisted) {
         this->m_worldModel->SetBoneFlags(4, 0, 0x80);
+    }
 
-        if (!looking) {
-            this->m_worldModel->SetBoneFlags(6, 0, 0x80);
-        }
+    if (clearTwist && !looking) {
+        this->m_worldModel->SetBoneFlags(4, 0, 0x80);
+        this->m_worldModel->SetBoneFlags(6, 0, 0x80);
     }
 
     if (pitchBone) {
