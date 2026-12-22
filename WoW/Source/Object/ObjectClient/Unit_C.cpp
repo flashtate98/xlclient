@@ -1439,10 +1439,11 @@ void UpdateDelayedKitSounds();                      // Not in the original: Flas
 bool KitHasExtraSounds(int32_t kitId);              // Not in the original: FlashWOW, Effect_C.cpp
 
 // Not in the original: FlashWOW. A player's head turns toward her target, as in Retail: any unit she can select (a
-// player, a creature, a critter, a bot). The yaw from her drawn facing to the target is held to 70 degrees either way,
+// player, a creature, a critter, a bot); a friendly or neutral NPC on a playable race's model turns toward the player
+// near it (HeadLookTarget). The yaw from her drawn facing to the target is held to 70 degrees either way,
 // and a target more than 95 degrees off (beside or behind her) gets no look at all, so the head never strains past
 // what a neck does; the pitch from her eyes to the target's is held to 30 degrees. Both ease in and out (a 0.15 s time constant), so the head
-// follows a moving target smoothly and returns forward when the target is cleared. Players only, standing and alive.
+// follows a moving target smoothly and returns forward when the target is cleared. Standing and alive only.
 // Returns whether the head is turned this frame; s_headLookEnded is set on the frame it settles back forward.
 static bool s_headLookEnded = false;
 static std::unordered_map<uint64_t, float> s_lookSpine;   // each looking player's eased spine turn (PreAnimate)
@@ -1523,6 +1524,39 @@ static bool HeadWorldPosition(CGUnit_C* unit, C3Vector& head) {
     return true;
 }
 
+// Who a unit's head looks at (HeadLookAngles). A player: her target. As in Retail, a friendly or neutral NPC built on
+// a playable race's model (a display with a CreatureDisplayInfoExtra race) looks at the active player once she comes
+// within 10 yards, out of combat. Others: no one.
+static CGUnit_C* HeadLookTarget(CGUnit_C* unit) {
+    if (unit->m_obj->m_type & TYPE_PLAYER) {
+        WOWGUID targetGuid = unit->m_unit->m_unitFieldTarget;
+
+        if (!targetGuid.m_guid || targetGuid == unit->m_obj->m_guid) {
+            return nullptr;
+        }
+
+        return static_cast<CGUnit_C*>(ClntObjMgrObjectPtr(targetGuid, TYPE_UNIT, __FILE__, __LINE__));
+    }
+
+    if (!unit->m_displayInfoExtra || unit->m_displayInfoExtra->m_displayRaceID <= 0 || (unit->m_unit->m_unitFieldFlags & 0x80000)) {
+        return nullptr;
+    }
+
+    CGUnit_C* player = static_cast<CGUnit_C*>(ClntObjMgrObjectPtr(ClntObjMgrGetActivePlayer(), TYPE_UNIT, __FILE__, __LINE__));
+
+    if (!player || player->m_unit->m_unitFieldHealth <= 0 || unit->UnitReaction(player) < UNIT_REACTION_NEUTRAL) {
+        return nullptr;
+    }
+
+    C3Vector a = unit->GetPosition();
+    C3Vector b = player->GetPosition();
+    float dx = b.x - a.x;
+    float dy = b.y - a.y;
+    float dz = b.z - a.z;
+
+    return dx * dx + dy * dy + dz * dz <= 100.0f ? player : nullptr;
+}
+
 static bool HeadLookAngles(CGUnit_C* unit, float& yaw, float& pitch) {
     struct Look {
         float yaw;
@@ -1532,16 +1566,15 @@ static bool HeadLookAngles(CGUnit_C* unit, float& yaw, float& pitch) {
     static std::unordered_map<uint64_t, Look> s_looks;
     s_headLookEnded = false;
 
-    if (!(unit->m_obj->m_type & TYPE_PLAYER) || !unit->m_worldModel) {
+    if (!unit->m_worldModel) {
         return false;
     }
 
     float wantYaw = 0.0f;
     float wantPitch = 0.0f;
-    WOWGUID targetGuid = unit->m_unit->m_unitFieldTarget;
 
-    if (targetGuid.m_guid && targetGuid != unit->m_obj->m_guid && unit->m_unit->m_unitFieldHealth > 0 && unit->GetClientStandState() == UNIT_STANDING) {
-        CGUnit_C* target = static_cast<CGUnit_C*>(ClntObjMgrObjectPtr(targetGuid, TYPE_UNIT, __FILE__, __LINE__));
+    if (unit->m_unit->m_unitFieldHealth > 0 && unit->GetClientStandState() == UNIT_STANDING) {
+        CGUnit_C* target = HeadLookTarget(unit);
 
         if (target) {
             C3Vector from = unit->GetPosition();
