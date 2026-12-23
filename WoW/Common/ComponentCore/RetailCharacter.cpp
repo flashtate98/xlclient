@@ -306,6 +306,11 @@ std::shared_ptr<Look> FindLook(const std::string& key) {
 
 // The characters waiting for a look the worker is building, by its key (main thread).
 std::unordered_map<CCharacterComponent*, std::string> s_waitingLooks;
+// FlashWOW: a finished look held for the character it was built for, until that character's next geometry pass
+// takes it (RetailLook). RetailCharacterPump tells a character its look is ready, but the character asks for it
+// only on its next pass; meanwhile dozens of other looks finished, this one fell out of the 24 kept, and the
+// character had it built again (Dalaran: 957 rebuilds, every one of a look nobody had shown yet). Main thread.
+std::unordered_map<const CCharacterComponent*, std::shared_ptr<Look>> s_readyLooks;
 std::mutex s_lookMutex;
 std::map<std::string, CTexture*> s_bodies;
 std::deque<std::string> s_bodyOrder;
@@ -1045,6 +1050,7 @@ std::shared_ptr<Look> RetailLook(CCharacterComponent* character) {
         return placeholder;
     }
     s_waitingLooks.erase(character);
+    s_readyLooks.erase(character);
     s_shownLooks[character] = look;
     look->taken = true;
     return look;
@@ -1856,6 +1862,7 @@ void RetailCustomizationForget(const CCharacterComponent* character) {
     s_extraChoices.erase(character);
     s_boundGuids.erase(character);
     s_npcLooks.erase(character);
+    s_readyLooks.erase(character);
     if (const auto shown = s_shownLooks.find(character); shown != s_shownLooks.end() && shown->second && !shown->second->placeholder) {
         std::lock_guard<std::mutex> lock(s_lookMutex);
         ++s_forgottenWithLook;
@@ -2275,8 +2282,14 @@ void RetailCharacterPump() {
     {
         std::lock_guard<std::mutex> lock(s_lookMutex);
         // Also one whose look is neither kept nor being built (dropped from the cache): it asks again.
-        for (const auto& waiting : s_waitingLooks)
-            if (FindLook(waiting.second) || !s_jobs.count(waiting.second)) ready.push_back(waiting.first);
+        for (const auto& waiting : s_waitingLooks) {
+            if (auto look = FindLook(waiting.second)) {
+                s_readyLooks[waiting.first] = std::move(look);    // held until the character takes it
+                ready.push_back(waiting.first);
+            } else if (!s_jobs.count(waiting.second)) {
+                ready.push_back(waiting.first);
+            }
+        }
     }
     for (CCharacterComponent* character : ready) {
         if (!s_waitingLooks.erase(character)) continue;
@@ -2306,6 +2319,7 @@ void RetailCharacterShutdown() {
     s_bodyJobs.clear();
     s_bodyWaiting.clear();
     s_waitingLooks.clear();
+    s_readyLooks.clear();
     s_shownLooks.clear();
     s_hiddenCharacters.clear();
     {
