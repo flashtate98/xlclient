@@ -277,6 +277,8 @@ uint32_t StockValue(const CharacterPreferences& prefs, Stock stock) {
 // texture system and the graphics device go (RetailCharacterShutdown), not by static destruction.
 std::map<std::string, std::shared_ptr<Look>> s_looks;
 std::deque<std::string> s_lookOrder;
+// The characters waiting for a look the worker is building, by its key (main thread).
+std::unordered_map<CCharacterComponent*, std::string> s_waitingLooks;
 std::mutex s_lookMutex;
 std::map<std::string, CTexture*> s_bodies;
 std::deque<std::string> s_bodyOrder;
@@ -453,13 +455,22 @@ std::shared_ptr<Look> FinishLook(LookJob& job) {
     Blizzard::Log::Printf(1, kLog, "Retail race %u sex %u: ChrModel %u, choices%s\n%s", static_cast<unsigned>(job.retailRace),
         static_cast<unsigned>(job.sex), static_cast<unsigned>(job.chrModel), text.c_str(), job.warnings.c_str());
 
+    // FlashWOW: a look a character still waits for is never dropped. A crowded city finishes dozens of looks in one
+    // pump; keeping only the last 24 dropped the first ones before their characters took them, so those asked
+    // again and were built again (Dalaran: 800 builds for 264 looks, 112 characters shown by the timeout).
+    std::set<std::string> wanted;
+    for (const auto& waiting : s_waitingLooks) wanted.insert(waiting.second);
     std::lock_guard<std::mutex> lock(s_lookMutex);
     s_looks[job.key] = job.look;
     s_lookOrder.push_back(job.key);
-    while (s_lookOrder.size() > 24) {
-        const auto old = s_looks.find(s_lookOrder.front());
-        if (old != s_looks.end()) s_looks.erase(old);   // its textures close with the last reference
-        s_lookOrder.pop_front();
+    for (auto it = s_lookOrder.begin(); s_lookOrder.size() > 24 && it != s_lookOrder.end();) {
+        if (wanted.count(*it)) {
+            ++it;
+            continue;
+        }
+        // Its textures close with the last reference. A key kept twice (built again) loses its older entry only.
+        if (std::count(s_lookOrder.begin(), s_lookOrder.end(), *it) == 1) s_looks.erase(*it);
+        it = s_lookOrder.erase(it);
     }
     return job.look;
 }
@@ -652,9 +663,8 @@ std::shared_ptr<Look> RequestLook(uint32_t retailRace, uint32_t sex, uint32_t ch
     return FinishLook(*done);
 }
 
-// The look each character shows, and the characters waiting for a look the worker is building (by its key).
+// The look each character shows (the characters waiting for one: s_waitingLooks, above).
 std::unordered_map<const CCharacterComponent*, std::shared_ptr<Look>> s_shownLooks;
-std::unordered_map<CCharacterComponent*, std::string> s_waitingLooks;
 
 // FlashWOW: puts the shown look's hair, eye, horn and other single-layer textures back on the body. The geometry
 // pass sets them, but a stock section pass that runs after it (the body sheet finishing, a choice changing on the
