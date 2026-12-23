@@ -16,7 +16,7 @@ namespace SXC::Units {
 
     // [Units] RetailNpcModels. NPCs whose CreatureDisplayInfoExtra row has a line in NpcCustomization.dbc are
     // drawn with the Retail body and the Retail customization choices that line names, composed like a
-    // player's (RetailCharacter), instead of their 3.3.5 model and baked texture. Read once per session.
+    // player's (RetailCharacter), instead of their 3.3.5 model and baked texture. On by default; read once per session.
     bool RetailNpcModels();
 
     // A line of NpcCustomization.dbc (client only): the Retail look of a CreatureDisplayInfoExtra row, from

@@ -473,7 +473,11 @@ std::condition_variable s_jobWake, s_jobDone;
 std::map<std::string, std::unique_ptr<LookJob>> s_jobs;    // by look key; queued, running and done
 std::deque<LookJob*> s_jobQueue;
 bool s_jobStop = false;
-std::thread* s_jobWorker = nullptr;                        // never destroyed: joined at shutdown
+// FlashWOW: two workers, each taking the next look or body. A crowded city builds a hundred NPC looks the moment it
+// loads (Dalaran: ~22 ms each, one after another, the last NPC waiting 4.6 s); a look and a body depend only on their
+// own job and the locked caches, so two can be built at once.
+constexpr size_t kLookWorkers = 2;
+std::thread* s_jobWorkers[kLookWorkers] = {};             // never destroyed: joined at shutdown
 
 // A body sheet in the making: the look's composed skin with the equipped item textures painted over their
 // sections. The main thread gathers the items (decoded ones it kept, else their bytes from the texture
@@ -546,7 +550,9 @@ void BelowNormalPriority() {
 
 void LookWorker() {
     BelowNormalPriority();
-    Retail::SetHelperThreads(std::max(1u, std::thread::hardware_concurrency() / 2), &BelowNormalPriority);
+    // Together the workers' painting helpers still take at most half the cores (the helper limit is per thread).
+    Retail::SetHelperThreads(std::max(1u, std::thread::hardware_concurrency() / 2 / static_cast<uint32_t>(kLookWorkers)),
+        &BelowNormalPriority);
     std::unique_lock<std::mutex> lock(s_jobMutex);
     for (;;) {
         s_jobWake.wait(lock, [] { return s_jobStop || !s_jobQueue.empty() || !s_bodyQueue.empty(); });
@@ -575,7 +581,8 @@ void LookWorker() {
 
 // Under s_jobMutex.
 void EnsureLookWorker() {
-    if (!s_jobWorker) s_jobWorker = new std::thread(LookWorker);
+    for (std::thread*& worker : s_jobWorkers)
+        if (!worker) worker = new std::thread(LookWorker);
 }
 
 // The look for these choices: kept, or built now on this thread (waiting for the worker if it is on it).
@@ -2226,14 +2233,17 @@ void RetailCharacterPump() {
 
 void RetailCharacterShutdown() {
     // The worker first: it reads the caches below and the Retail files.
-    if (s_jobWorker) {
+    if (s_jobWorkers[0]) {
         {
             std::lock_guard<std::mutex> lock(s_jobMutex);
             s_jobStop = true;
         }
         s_jobWake.notify_all();
-        s_jobWorker->join();
-        s_jobWorker = nullptr;    // the thread object itself is left: nothing runs on it
+        for (std::thread*& worker : s_jobWorkers) {
+            if (!worker) continue;
+            worker->join();
+            worker = nullptr;     // the thread object itself is left: nothing runs on it
+        }
     }
     s_jobQueue.clear();
     s_jobs.clear();

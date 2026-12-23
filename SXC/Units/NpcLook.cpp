@@ -19,7 +19,7 @@ namespace SXC::Units {
     }
 
     bool RetailNpcModels() {
-        static SXC::Settings::Bool s_setting("Units", "RetailNpcModels", false, "Retail NPC models",
+        static SXC::Settings::Bool s_setting("Units", "RetailNpcModels", true, "Retail NPC models",
                                              "NPCs drawn like players of their race: the Retail body with the Retail customization choices "
                                              "of their CreatureDisplayInfoExtra row (NpcCustomization.dbc), their items composited on top, "
                                              "instead of the 3.3.5 model and its baked texture. NPCs without a row keep the old look. "
