@@ -128,6 +128,14 @@ uint32_t RetailCharacterFacialCount(const CCharacterComponent* character);
 // The same for the skin selector (Skin Color, Fur Color, ...).
 uint32_t RetailCharacterSkinCount(const CCharacterComponent* character);
 
+// FlashWOW Retail NPCs (SXC/Units/NpcLook.h). The body an NPC of the ChrModel and sex wears: for a playable race
+// the file its players load, with that client race and its CreatureModelData scale; for a creature race Retail's
+// own body (client race 0, scale 0: the NPC's own). False when there is none, and the NPC keeps its 3.3.5 model.
+bool RetailCharacterNpcBody(uint32_t chrModel, uint32_t sex, const char*& file, uint32_t& clientRace, float& modelScale);
+// Gives an NPC's component (showing the unit `guid`) its Retail look: the ChrModel and Retail's choices, taken as they are. A zero
+// ChrModel takes it away. Forgotten with the component (RetailCustomizationForget).
+void RetailCharacterSetNpcLook(const CCharacterComponent* character, uint64_t guid, uint32_t chrModel, const std::vector<uint32_t>& choices);
+
 // Drops the stored choices of a component that is going away.
 void RetailCustomizationForget(const CCharacterComponent* character);
 

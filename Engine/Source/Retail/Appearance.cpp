@@ -297,6 +297,18 @@ bool ClassImplied(uint32_t optionId) {
     return true;
 }
 
+uint32_t RaceFor(uint32_t chrModel) {
+    Index& x = Ready();
+    if (!x.ready || !chrModel) return 0;
+    uint32_t race = 0;
+    for (const auto& entry : x.modelByRaceSex)
+        if (entry.second == chrModel) {
+            const uint32_t candidate = static_cast<uint32_t>(entry.first >> 32);
+            if (!race || candidate < race) race = candidate;
+        }
+    return race;
+}
+
 uint32_t ChrModelFor(uint32_t retailRace, uint32_t sex) {
     Index& x = Ready();
     if (!x.ready) return 0;

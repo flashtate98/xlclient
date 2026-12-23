@@ -770,6 +770,14 @@ std::unordered_map<uint64_t, std::map<uint32_t, uint32_t>> s_storedChoices;
 std::unordered_map<const CCharacterComponent*, uint64_t> s_boundGuids;
 std::set<uint64_t> s_askedGuids;
 
+// FlashWOW Retail NPCs: the Retail look an NPC's component shows (RetailCharacterSetNpcLook), from
+// NpcCustomization.dbc. Its choices are taken as they are: no 3.3.5 selector drives them.
+struct NpcLook {
+    uint32_t chrModel = 0;
+    std::vector<uint32_t> choices;
+};
+std::unordered_map<const CCharacterComponent*, NpcLook> s_npcLooks;
+
 void RefreshUiModels(const CCharacterComponent* character) {
     const auto bound = s_boundGuids.find(character);
     if (bound == s_boundGuids.end() || !ClntObjMgrGetActivePlayer()) return;    // in the world only
@@ -917,6 +925,12 @@ uint32_t ResolveFor(const CharacterPreferences& prefs, const std::map<uint32_t, 
 
 uint32_t Resolve(const CCharacterComponent* character, uint32_t chrModel, std::vector<ResolvedOption>& resolved,
     std::vector<uint32_t>& choices) {
+    // FlashWOW Retail NPCs: Retail's own choices for the NPC, none of them a row the player can change.
+    if (const auto npc = s_npcLooks.find(character); npc != s_npcLooks.end() && npc->second.chrModel == chrModel) {
+        resolved.clear();
+        choices = npc->second.choices;
+        return chrModel;
+    }
     return ResolveFor(character->m_data.m_preferences, ExtraChoicesOf(character), chrModel, resolved, choices);
 }
 
@@ -924,6 +938,12 @@ uint32_t Resolve(const CCharacterComponent* character, uint32_t chrModel, std::v
 uint32_t RetailModelOf(const CCharacterComponent* character, uint32_t& retailRace) {
     CM2Model* model = character->m_data.m_model;
     if (!model || !model->m_shared || !Retail::Source().Handles(model->m_shared->m_fileName)) return 0;
+    // FlashWOW Retail NPCs: the ChrModel named for the NPC, which a creature race (Vrykul, Taunka, ...) has
+    // without a client race.
+    if (const auto npc = s_npcLooks.find(character); npc != s_npcLooks.end()) {
+        retailRace = Retail::Appearance::RaceFor(npc->second.chrModel);
+        return npc->second.chrModel;
+    }
     const auto& prefs = character->m_data.m_preferences;
     const auto& map = RaceMap();
     const auto race = map.find(prefs.m_raceID);
@@ -1777,6 +1797,7 @@ void RetailCustomizationForget(const CCharacterComponent* character) {
         it = it->second.parent == character->m_data.m_model ? s_collections.erase(it) : std::next(it);
     s_extraChoices.erase(character);
     s_boundGuids.erase(character);
+    s_npcLooks.erase(character);
     s_originalBodies.erase(character);
     s_bodyOwners.erase(character);
     s_shownLooks.erase(character);
@@ -1864,6 +1885,66 @@ int32_t CCommand_RetailBotLooks(const char*, const char*) {
     ConsolePrintf("%u choices for %u race, sex and class combinations written to %s", static_cast<unsigned>(rows),
         static_cast<unsigned>(combos), path.string().c_str());
     return 1;
+}
+
+void RetailCharacterSetNpcLook(const CCharacterComponent* character, uint64_t guid, uint32_t chrModel,
+    const std::vector<uint32_t>& choices) {
+    if (!character) return;
+    if (!chrModel) {
+        s_npcLooks.erase(character);
+        return;
+    }
+    // Bound like a player's component, quietly (no choices to ask the server for): its portraits take a new copy
+    // when the look lands, and a conditional body (Orc Upright) can be swapped in.
+    if (guid) s_boundGuids[character] = guid;
+    NpcLook& look = s_npcLooks[character];
+    look.chrModel = chrModel;
+    look.choices = choices;
+}
+
+bool RetailCharacterNpcBody(uint32_t chrModel, uint32_t sex, const char*& file, uint32_t& clientRace, float& modelScale) {
+    struct Body {
+        std::string file;
+        uint32_t clientRace = 0;
+        float modelScale = 0.0f;
+    };
+    // Per ChrModel and sex, found once; an empty file is a body that is not there.
+    static std::map<uint64_t, Body> s_bodies;
+    const uint64_t key = (static_cast<uint64_t>(chrModel) << 32) | sex;
+    auto found = s_bodies.find(key);
+    if (found == s_bodies.end()) {
+        Body body;
+        // A playable race's body: the one its players wear (ChrRaces display -> CreatureModelData), so an NPC
+        // and a player of the race load the same file. Stock races before new ones sharing their ChrModel.
+        for (const auto& [race, retailRace] : RaceMap()) {
+            if (Retail::Appearance::ChrModelFor(retailRace, sex) != chrModel) continue;
+            const ChrRacesRec* raceRec = g_chrRacesDB.GetRecord(static_cast<int32_t>(race));
+            const CreatureDisplayInfoRec* display = raceRec
+                ? g_creatureDisplayInfoDB.GetRecord(sex ? raceRec->m_femaleDisplayID : raceRec->m_maleDisplayID) : nullptr;
+            const CreatureModelDataRec* modelData = display ? g_creatureModelDataDB.GetRecord(display->m_modelID) : nullptr;
+            if (!modelData || !modelData->m_modelName || !*modelData->m_modelName) continue;
+            body.file = modelData->m_modelName;
+            body.clientRace = race;
+            body.modelScale = modelData->m_modelScale;
+            break;
+        }
+        // A creature race's (Vrykul, Taunka, ...): Retail's own body for the ChrModel, when the file is there.
+        if (body.file.empty()) {
+            uint32_t fileDataId = 0;
+            Retail::Appearance::BodyModel(chrModel, {}, fileDataId);
+            const std::string name = fileDataId ? Retail::FileName(fileDataId, ".m2") : std::string();
+            if (!name.empty() && SFile::FileExistsEx(name.c_str(), 0)) body.file = name;
+        }
+        Blizzard::Log::Printf(1, kLog, "Retail NPC body for ChrModel %u sex %u: %s (client race %u)\n",
+            static_cast<unsigned>(chrModel), static_cast<unsigned>(sex), body.file.empty() ? "none, the 3.3.5 model stays" : body.file.c_str(),
+            static_cast<unsigned>(body.clientRace));
+        found = s_bodies.emplace(key, std::move(body)).first;
+    }
+    if (found->second.file.empty()) return false;
+    file = found->second.file.c_str();
+    clientRace = found->second.clientRace;
+    modelScale = found->second.modelScale;
+    return true;
 }
 
 bool RetailCustomizationBind(const CCharacterComponent* character, uint64_t guid) {

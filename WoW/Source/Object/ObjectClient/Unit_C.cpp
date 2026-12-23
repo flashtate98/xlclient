@@ -172,6 +172,34 @@
 #include "SXC/Units/NpcLook.h" // SXC: NPCs without their baked textures
 #include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's loading rows
 
+#if defined(WOWDECOMP_RETAIL_MODELS)
+// FlashWOW Retail NPCs (SXC/Units/NpcLook.h): the Retail look of a unit drawn from a CreatureDisplayInfoExtra row,
+// with the body file it wears and the client race it takes; null when it keeps its 3.3.5 model (the setting is
+// off, NpcCustomization.dbc has no line for the row, or the body is not there). The unit's model
+// (GetModelFileName), its size (GetModelScale) and its character (InitializeExtendedDisplay) all ask, so they
+// always agree. `modelScale` is the body's CreatureModelData scale (0: keep the NPC's own).
+static const SXC::Units::RetailNpcLook* RetailNpcLookOf(const CGUnit_C* unit, const CreatureDisplayInfoExtraRec* extra,
+    const char** file, uint32_t* clientRace, float* modelScale) {
+    if (!extra || (unit->m_obj->m_type & TYPE_PLAYER)) {
+        return nullptr;
+    }
+
+    const SXC::Units::RetailNpcLook* look = SXC::Units::RetailNpcLookFor(static_cast<uint32_t>(extra->m_id));
+    const char* body = nullptr;
+    uint32_t race = 0;
+    float scale = 0.0f;
+
+    if (!look || !RetailCharacterNpcBody(look->chrModel, static_cast<uint32_t>(extra->m_displaySexID), body, race, scale)) {
+        return nullptr;
+    }
+
+    if (file) *file = body;
+    if (clientRace) *clientRace = race;
+    if (modelScale) *modelScale = scale;
+    return look;
+}
+#endif
+
 static const float UNDERWATER_BUBBLE_THRESHOLD = 5.0f;
 static const float MOUSE_LOOK_SEND_FACING_DELTA = 0.1f;
 
@@ -955,7 +983,17 @@ static float GetExtraDisplayScale(const CreatureDisplayInfoRec* displayInfo) {
 // OFFSET: 0x0071C110
 float CGUnit_C::GetModelScale(const CreatureDisplayInfoRec* displayInfo, const CreatureModelDataRec* modelData) {
     CreatureFamilyRec* family = g_creatureFamilyDB.GetRecord(this->m_creatureCacheEntry ? this->m_creatureCacheEntry->m_family : 0);
-    float scale = GetExtraDisplayScale(displayInfo) * displayInfo->m_creatureModelScale * modelData->m_modelScale;
+    float modelScale = modelData->m_modelScale;
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    // Not in the original: a FlashWOW Retail NPC is sized by the body it wears (its race's player model data:
+    // the Retail Tauren male is modelled 1.35x and sized down there), its own display scale kept.
+    float bodyScale = 0.0f;
+    if (RetailNpcLookOf(this, g_creatureDisplayInfoExtraDB.GetRecord(displayInfo->m_extendedDisplayInfoID), nullptr, nullptr, &bodyScale) &&
+        bodyScale > 0.0f) {
+        modelScale = bodyScale;
+    }
+#endif
+    float scale = GetExtraDisplayScale(displayInfo) * displayInfo->m_creatureModelScale * modelScale;
     float fraction = 0.0f;
 
     if (scale <= 0.0f) {
@@ -10452,6 +10490,13 @@ float CGUnit_C::GetStandHeight() const {
 int32_t CGUnit_C::GetModelFileName(const char** name) const {
     CreatureModelDataRec* modelData = this->GetModelData();
 
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    // Not in the original: FlashWOW Retail NPCs wear their race's Retail body.
+    if (modelData && RetailNpcLookOf(this, this->m_displayInfoExtra, name, nullptr, nullptr)) {
+        return 1;
+    }
+#endif
+
     if (modelData) {
         *name = modelData->m_modelName;
 #if defined(WOWDECOMP_RETAIL_MODELS)
@@ -16467,6 +16512,20 @@ int32_t CGUnit_C::InitializeExtendedDisplay(CGPlayer_C* player, int32_t hasDispl
         data.m_preferences.m_hairColorId = this->m_displayInfoExtra->m_hairColorID;
         data.m_preferences.m_facialHairId = this->m_displayInfoExtra->m_facialHairID;
 
+        bool retailNpc = false;
+#if defined(WOWDECOMP_RETAIL_MODELS)
+        // Not in the original: a FlashWOW Retail NPC is its race's player: the playable race ID instead of the NPC
+        // race slot (a creature race keeps its own), Retail's choices for the look, composed instead of baked.
+        uint32_t clientRace = 0;
+        if (const SXC::Units::RetailNpcLook* look = RetailNpcLookOf(this, this->m_displayInfoExtra, nullptr, &clientRace, nullptr)) {
+            if (clientRace) {
+                data.m_preferences.m_raceID = static_cast<int32_t>(clientRace);
+            }
+            RetailCharacterSetNpcLook(this->m_characterComponent, this->m_obj->m_guid.m_guid, look->chrModel, look->choices);
+            retailNpc = true;
+        }
+#endif
+
         if (!CGPlayer_C::IsXRayVisionActive() || !this->UsesNpcBakedTexture()) {
             if (!this->m_displayInfoExtra) {
                 return 0;
@@ -16475,7 +16534,7 @@ int32_t CGUnit_C::InitializeExtendedDisplay(CGPlayer_C* player, int32_t hasDispl
             const char* bakeName = this->m_displayInfoExtra->m_bakeName;
 
             // SXC: baked textures ignored, the NPC is composited like a player (SXC/Units/NpcLook.h).
-            if (!SXC::Units::IgnoreBakedNpcTextures()) {
+            if (!retailNpc && !SXC::Units::IgnoreBakedNpcTextures()) {
                 if (!bakeName || !*bakeName) {
                     return 0;
                 }
