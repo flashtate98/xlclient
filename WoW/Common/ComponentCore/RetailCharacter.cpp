@@ -277,6 +277,22 @@ uint32_t StockValue(const CharacterPreferences& prefs, Stock stock) {
 // texture system and the graphics device go (RetailCharacterShutdown), not by static destruction.
 std::map<std::string, std::shared_ptr<Look>> s_looks;
 std::deque<std::string> s_lookOrder;
+// FlashWOW: every look still shown by some character, by key, past the 24 kept above. A crowded city shows hundreds
+// of looks, and a character arriving with a look another already shows found it dropped from s_looks and had it
+// built again (Dalaran: 718 builds for 266 looks, one Blood Elf look seven times). Costs nothing: only looks that
+// are alive anyway are found. Under s_lookMutex.
+std::unordered_map<std::string, std::weak_ptr<Look>> s_liveLooks;
+
+// A kept or still shown look, or null. Under s_lookMutex.
+std::shared_ptr<Look> FindLook(const std::string& key) {
+    if (const auto found = s_looks.find(key); found != s_looks.end()) return found->second;
+    const auto live = s_liveLooks.find(key);
+    if (live == s_liveLooks.end()) return nullptr;
+    if (auto look = live->second.lock()) return look;
+    s_liveLooks.erase(live);
+    return nullptr;
+}
+
 // The characters waiting for a look the worker is building, by its key (main thread).
 std::unordered_map<CCharacterComponent*, std::string> s_waitingLooks;
 std::mutex s_lookMutex;
@@ -463,6 +479,9 @@ std::shared_ptr<Look> FinishLook(LookJob& job) {
     std::lock_guard<std::mutex> lock(s_lookMutex);
     s_looks[job.key] = job.look;
     s_lookOrder.push_back(job.key);
+    s_liveLooks[job.key] = job.look;
+    if (s_liveLooks.size() > 1024)
+        for (auto it = s_liveLooks.begin(); it != s_liveLooks.end();) it = it->second.expired() ? s_liveLooks.erase(it) : std::next(it);
     for (auto it = s_lookOrder.begin(); s_lookOrder.size() > 24 && it != s_lookOrder.end();) {
         if (wanted.count(*it)) {
             ++it;
@@ -601,8 +620,7 @@ std::shared_ptr<Look> LookFor(uint32_t retailRace, uint32_t sex, uint32_t chrMod
     const std::string key = LookKey(retailRace, sex, picked);
     {
         std::lock_guard<std::mutex> lock(s_lookMutex);
-        const auto found = s_looks.find(key);
-        if (found != s_looks.end()) return found->second;
+        if (auto found = FindLook(key)) return found;
     }
     std::unique_ptr<LookJob> job;
     {
@@ -635,8 +653,7 @@ std::shared_ptr<Look> RequestLook(uint32_t retailRace, uint32_t sex, uint32_t ch
     key = LookKey(retailRace, sex, picked);
     {
         std::lock_guard<std::mutex> lock(s_lookMutex);
-        const auto found = s_looks.find(key);
-        if (found != s_looks.end()) return found->second;
+        if (auto found = FindLook(key)) return found;
     }
     std::unique_ptr<LookJob> done;
     {
@@ -2231,7 +2248,7 @@ void RetailCharacterPump() {
         std::lock_guard<std::mutex> lock(s_lookMutex);
         // Also one whose look is neither kept nor being built (dropped from the cache): it asks again.
         for (const auto& waiting : s_waitingLooks)
-            if (s_looks.count(waiting.second) || !s_jobs.count(waiting.second)) ready.push_back(waiting.first);
+            if (FindLook(waiting.second) || !s_jobs.count(waiting.second)) ready.push_back(waiting.first);
     }
     for (CCharacterComponent* character : ready) {
         if (!s_waitingLooks.erase(character)) continue;
@@ -2266,6 +2283,7 @@ void RetailCharacterShutdown() {
     {
         std::lock_guard<std::mutex> lock(s_lookMutex);
         s_looks.clear();
+        s_liveLooks.clear();
         s_lookOrder.clear();
     }
     s_composedBodies.clear();
