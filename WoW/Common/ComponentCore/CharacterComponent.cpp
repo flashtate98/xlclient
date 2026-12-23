@@ -3663,6 +3663,13 @@ void CCharacterComponent::GeosRenderPrep() {
         }
 
         for (uint32_t group = 20; group <= 29; group++) {
+            if (group == 20 && known && !hasFirst[0] && (this->m_flags & 0x10)) {
+                // FlashWOW: the feet group of a bare-footed race (ChrRaces flag 0x2: Tauren,
+                // Draenei and their NPC slots) stays hidden. The retroported Tauren NPC models
+                // keep only the retail shoe (2002) there, a cover over the hooves in their body.
+                continue;
+            }
+
             if (!known || hasFirst[group - 20]) {
                 this->m_data.m_model->SetGeometryVisible(group * 100 + 1, group * 100 + 1, 1);
             } else {
