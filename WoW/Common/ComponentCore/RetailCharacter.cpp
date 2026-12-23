@@ -1941,6 +1941,43 @@ void RetailCharacterSetNpcLook(const CCharacterComponent* character, uint64_t gu
     NpcLook& look = s_npcLooks[character];
     look.chrModel = chrModel;
     look.choices = choices;
+
+    // FlashWOW: a choice that changes the whole body (the Orc male posture: Hunched or Upright, orcmaleupright.m2) is
+    // rolled per NPC for variety. Retail gives every Orc male NPC Hunched. The roll comes from the unit's GUID, so a
+    // spawn keeps its posture across logins and relogs; summoned creatures roll anew each time.
+    if (!guid) return;
+    // The body options of each ChrModel, found once (main thread).
+    static std::unordered_map<uint32_t, std::vector<Retail::Appearance::Option>> s_bodyOptions;
+    auto found = s_bodyOptions.find(chrModel);
+    if (found == s_bodyOptions.end()) {
+        std::vector<Retail::Appearance::Option> options, bodyOptions;
+        Retail::Appearance::Options(chrModel, 0, options);
+        for (auto& option : options) {
+            if (option.choices.size() < 2) continue;
+            uint32_t ignored = 0;
+            for (const uint32_t candidate : option.choices)
+                if (Retail::Appearance::BodyModel(chrModel, { candidate }, ignored)) {
+                    bodyOptions.push_back(std::move(option));
+                    break;
+                }
+        }
+        found = s_bodyOptions.emplace(chrModel, std::move(bodyOptions)).first;
+    }
+    for (const auto& option : found->second) {
+        // Mixed with the option ID so each body option rolls on its own (splitmix64's finaliser).
+        uint64_t roll = guid ^ (static_cast<uint64_t>(option.id) << 32);
+        roll = (roll ^ (roll >> 30)) * 0xBF58476D1CE4E5B9ull;
+        roll = (roll ^ (roll >> 27)) * 0x94D049BB133111EBull;
+        roll ^= roll >> 31;
+        const uint32_t picked = option.choices[roll % option.choices.size()];
+        bool replaced = false;
+        for (uint32_t& taken : look.choices)
+            if (std::find(option.choices.begin(), option.choices.end(), taken) != option.choices.end()) {
+                taken = picked;
+                replaced = true;
+            }
+        if (!replaced) look.choices.push_back(picked);
+    }
 }
 
 bool RetailCharacterNpcBody(uint32_t chrModel, uint32_t sex, const char*& file, uint32_t& clientRace, float& modelScale) {
