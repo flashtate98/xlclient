@@ -125,7 +125,6 @@ struct Look {
     std::map<uint32_t, std::shared_ptr<OwnedTexture>> textures;     // every other type (hair, eyes, ...)
     uint32_t eyeTint = 0;                                            // FlashWOW Death Knight eye colour (0xRRGGBB), 0 for Frost
     bool placeholder = false;    // the tables only, no textures: shown (hidden) while a new character's look is built
-    bool taken = false;          // FlashWOW diagnostics: some character showed it (RetailLook)
 };
 
 bool FetchBlp(uint32_t fileDataId, std::vector<uint8_t>& bytes, void*) {
@@ -283,16 +282,6 @@ std::deque<std::string> s_lookOrder;
 // built again (Dalaran: 718 builds for 266 looks, one Blood Elf look seven times). Costs nothing: only looks that
 // are alive anyway are found. Under s_lookMutex.
 std::unordered_map<std::string, std::weak_ptr<Look>> s_liveLooks;
-
-// FlashWOW diagnostics: why a look is built more than once. Per key: builds queued, when the last was, whether
-// its look was ever shown; and how many components showing a built look were freed. Under s_lookMutex.
-struct LookHistory {
-    uint32_t builds = 0;
-    std::chrono::steady_clock::time_point last;
-    std::weak_ptr<Look> look;
-};
-std::unordered_map<std::string, LookHistory> s_lookHistory;
-uint32_t s_forgottenWithLook = 0;
 
 // A kept or still shown look, or null. Under s_lookMutex.
 std::shared_ptr<Look> FindLook(const std::string& key) {
@@ -496,7 +485,6 @@ std::shared_ptr<Look> FinishLook(LookJob& job) {
     s_looks[job.key] = job.look;
     s_lookOrder.push_back(job.key);
     s_liveLooks[job.key] = job.look;
-    s_lookHistory[job.key].look = job.look;
     if (s_liveLooks.size() > 1024)
         for (auto it = s_liveLooks.begin(); it != s_liveLooks.end();) it = it->second.expired() ? s_liveLooks.erase(it) : std::next(it);
     for (auto it = s_lookOrder.begin(); s_lookOrder.size() > 24 && it != s_lookOrder.end();) {
@@ -682,17 +670,6 @@ std::shared_ptr<Look> RequestLook(uint32_t retailRace, uint32_t sex, uint32_t ch
             s_jobs.erase(queued);
         } else {
             EnsureLookWorker();
-            {
-                std::lock_guard<std::mutex> history(s_lookMutex);
-                LookHistory& seen = s_lookHistory[key];
-                if (seen.builds++) {
-                    const auto previous = seen.look.lock();
-                    Blizzard::Log::Printf(1, kLog, "Look built again (%u): race %u sex %u, last built %.0f ms ago, %s; %u components freed while "
-                        "showing a look so far\n", seen.builds, static_cast<unsigned>(retailRace), static_cast<unsigned>(sex),
-                        Since(seen.last), previous ? "its look still alive but not found" : "its look gone", s_forgottenWithLook);
-                }
-                seen.last = Clock::now();
-            }
             auto job = std::make_unique<LookJob>();
             job->key = key;
             job->retailRace = retailRace;
@@ -1052,7 +1029,6 @@ std::shared_ptr<Look> RetailLook(CCharacterComponent* character) {
     s_waitingLooks.erase(character);
     s_readyLooks.erase(character);
     s_shownLooks[character] = look;
-    look->taken = true;
     return look;
 }
 
@@ -1863,10 +1839,6 @@ void RetailCustomizationForget(const CCharacterComponent* character) {
     s_boundGuids.erase(character);
     s_npcLooks.erase(character);
     s_readyLooks.erase(character);
-    if (const auto shown = s_shownLooks.find(character); shown != s_shownLooks.end() && shown->second && !shown->second->placeholder) {
-        std::lock_guard<std::mutex> lock(s_lookMutex);
-        ++s_forgottenWithLook;
-    }
     s_originalBodies.erase(character);
     s_bodyOwners.erase(character);
     s_shownLooks.erase(character);
