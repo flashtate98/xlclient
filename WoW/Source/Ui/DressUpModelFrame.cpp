@@ -13,6 +13,9 @@
 #include "WoW/Source/DB/DBClient/DBClient.h"
 #include "WoW/Source/DB/DBClient/DBCacheInstances.h"
 #include "WoW/Source/DB/DBClient/CreatureStats_C.h"
+#if defined(WOWDECOMP_RETAIL_MODELS)
+#include "WoW/Common/ComponentCore/RetailCharacter.h"
+#endif
 #include "WoW/Source/DB/Rec/SpellRec.h"
 #include "WoW/Source/Magic/MagicClient/SpellEnums.h"
 #include "WoW/Source/Object/ItemStats.h"
@@ -624,7 +627,24 @@ void CGDressUpModelFrame::SetModel(CM2Model* model) {
     }
 
     const char* bakeName = extra->m_bakeName;
-    const bool baked = !SXC::Units::IgnoreBakedNpcTextures();  // SXC: else composited like a player (SXC/Units/NpcLook.h)
+    bool baked = !SXC::Units::IgnoreBakedNpcTextures();  // SXC: else composited like a player (SXC/Units/NpcLook.h)
+    uint32_t raceId = static_cast<uint32_t>(extra->m_displayRaceID);
+    const SXC::Units::RetailNpcLook* retailLook = nullptr;
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    // Not in the original: a FlashWOW Retail NPC (its Retail body loaded by SetUpModel) is its race's player here too.
+    {
+        const char* body = nullptr;
+        uint32_t clientRace = 0;
+        float scale = 0.0f;
+        retailLook = SXC::Units::RetailNpcLookFor(static_cast<uint32_t>(extra->m_id));
+        if (retailLook && RetailCharacterNpcBody(retailLook->chrModel, static_cast<uint32_t>(extra->m_displaySexID), body, clientRace, scale)) {
+            baked = false;
+            if (clientRace) raceId = clientRace;
+        } else {
+            retailLook = nullptr;
+        }
+    }
+#endif
 
     if (baked && (!bakeName || !*bakeName)) {
         return;
@@ -635,7 +655,7 @@ void CGDressUpModelFrame::SetModel(CM2Model* model) {
     data.m_preferences.m_sexID = extra->m_displaySexID;
     data.m_preferences.m_faceId = extra->m_faceID;
     data.m_preferences.m_hairColorId = extra->m_hairColorID;
-    data.m_preferences.m_raceID = extra->m_displayRaceID;
+    data.m_preferences.m_raceID = static_cast<int32_t>(raceId);
     data.m_preferences.m_skinID = extra->m_skinID;
     data.m_preferences.m_classId = 1;
     data.m_preferences.m_hairStyleId = extra->m_hairStyleID;
@@ -648,6 +668,9 @@ void CGDressUpModelFrame::SetModel(CM2Model* model) {
     }
 
     data.m_model->m_refCount++;
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    if (retailLook) RetailCharacterSetNpcLook(this->m_component, 0, retailLook->chrModel, retailLook->choices);
+#endif
     this->m_component->Init(&data, nullptr);
 
     for (uint32_t i = 0; i < 11; i++) {

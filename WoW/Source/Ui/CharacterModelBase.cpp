@@ -22,6 +22,11 @@
 #include "Engine/Source/Base/Handle.h"
 #include "Engine/Source/Tempest/CAaSphere.h"
 #include "WoW/Source/DB/DBClient/CreatureStats_C.h"
+#include "WoW/Source/DB/Rec/CreatureDisplayInfoExtraRec.h"
+#if defined(WOWDECOMP_RETAIL_MODELS)
+#include "WoW/Common/ComponentCore/RetailCharacter.h"
+#include "SXC/Units/NpcLook.h"   // FlashWOW Retail NPCs
+#endif
 
 // STATIC: 0x00ACF510
 const char* CGCharacterModelBase::s_objectTypeName = "PlayerModel";
@@ -302,13 +307,32 @@ void CGCharacterModelBase::SetUpModel(CreatureStats_C* stats) {
         return;
     }
 
-    CM2Model* model = this->GetScene()->CreateModel(modelRec->m_modelName, 0);
+    const char* modelName = modelRec->m_modelName;
+    bool retailNpc = false;
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    // Not in the original: a FlashWOW Retail NPC wears its race's Retail body here too, as in the world.
+    if (const CreatureDisplayInfoExtraRec* extra = g_creatureDisplayInfoExtraDB.GetRecord(displayRec->m_extendedDisplayInfoID)) {
+        const char* body = nullptr;
+        uint32_t clientRace = 0;
+        float scale = 0.0f;
+        const SXC::Units::RetailNpcLook* look = SXC::Units::RetailNpcLookFor(static_cast<uint32_t>(extra->m_id));
+        if (look && RetailCharacterNpcBody(look->chrModel, static_cast<uint32_t>(extra->m_displaySexID), body, clientRace, scale)) {
+            modelName = body;
+            retailNpc = true;
+        }
+    }
+#endif
+
+    CM2Model* model = this->GetScene()->CreateModel(modelName, 0);
 
     if (!model) {
         return;
     }
 
-    CCharacterComponent::ReplaceMonsterSkin(model, displayRec, modelRec);
+    if (!retailNpc) {
+        CCharacterComponent::ReplaceMonsterSkin(model, displayRec, modelRec);
+    }
+
     this->SetModel(model);
     model->SetBoneSequence(0xFFFFFFFF, 0, 0xFFFFFFFF, 0, 1.0f, 1, 1);
     model->Release();
