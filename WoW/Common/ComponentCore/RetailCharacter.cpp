@@ -1928,17 +1928,21 @@ bool RetailCharacterNpcBody(uint32_t chrModel, uint32_t sex, const char*& file, 
             body.modelScale = modelData->m_modelScale;
             break;
         }
-        // A creature race's (Vrykul, Taunka, ...): Retail's own body for the ChrModel, when the file is there.
+        // A creature race's (Vrykul, Taunka, ...): Retail's own body for the ChrModel, once it is exported. Its listfile
+        // path is usually the 3.3.5 creature model's own (Creature\IceTroll\IceTrollMale.m2), which the archives
+        // still hold as the old model: the body counts only when that file is the Retail (MD21) one, loaded by its path.
         if (body.file.empty()) {
             uint32_t fileDataId = 0;
             Retail::Appearance::BodyModel(chrModel, {}, fileDataId);
-            const std::string name = fileDataId ? Retail::FileName(fileDataId, ".m2") : std::string();
-            std::string missing, path;
-            if (!name.empty() && Retail::Source().Exists(name.c_str(), missing)) body.file = name;
-            else if (fileDataId)
-                Blizzard::Log::Printf(1, kLog, "Retail NPC body for ChrModel %u is FileDataID %u (%s), not found\n",
-                    static_cast<unsigned>(chrModel), static_cast<unsigned>(fileDataId),
-                    Retail::Source().PathOf(fileDataId, path) ? path.c_str() : "no listfile path");
+            std::string path;
+            if (fileDataId && Retail::Source().PathOf(fileDataId, path) && Retail::Source().Handles(path.c_str())) {
+                std::replace(path.begin(), path.end(), '/', '\\');
+                body.file = path;
+            } else if (fileDataId) {
+                Blizzard::Log::Printf(1, kLog, "Retail NPC body for ChrModel %u is FileDataID %u (%s): %s\n",
+                    static_cast<unsigned>(chrModel), static_cast<unsigned>(fileDataId), path.empty() ? "no listfile path" : path.c_str(),
+                    path.empty() ? "not found" : "not exported yet (the file there is the 3.3.5 model)");
+            }
         }
         Blizzard::Log::Printf(1, kLog, "Retail NPC body for ChrModel %u sex %u: %s (client race %u)\n",
             static_cast<unsigned>(chrModel), static_cast<unsigned>(sex),
