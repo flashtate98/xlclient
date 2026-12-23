@@ -1933,10 +1933,16 @@ bool RetailCharacterNpcBody(uint32_t chrModel, uint32_t sex, const char*& file, 
             uint32_t fileDataId = 0;
             Retail::Appearance::BodyModel(chrModel, {}, fileDataId);
             const std::string name = fileDataId ? Retail::FileName(fileDataId, ".m2") : std::string();
-            if (!name.empty() && SFile::FileExistsEx(name.c_str(), 0)) body.file = name;
+            std::string missing, path;
+            if (!name.empty() && Retail::Source().Exists(name.c_str(), missing)) body.file = name;
+            else if (fileDataId)
+                Blizzard::Log::Printf(1, kLog, "Retail NPC body for ChrModel %u is FileDataID %u (%s), not found\n",
+                    static_cast<unsigned>(chrModel), static_cast<unsigned>(fileDataId),
+                    Retail::Source().PathOf(fileDataId, path) ? path.c_str() : "no listfile path");
         }
         Blizzard::Log::Printf(1, kLog, "Retail NPC body for ChrModel %u sex %u: %s (client race %u)\n",
-            static_cast<unsigned>(chrModel), static_cast<unsigned>(sex), body.file.empty() ? "none, the 3.3.5 model stays" : body.file.c_str(),
+            static_cast<unsigned>(chrModel), static_cast<unsigned>(sex),
+            body.file.empty() ? "none, the 3.3.5 model stays (export Retail's body for this ChrModel to use it)" : body.file.c_str(),
             static_cast<unsigned>(body.clientRace));
         found = s_bodies.emplace(key, std::move(body)).first;
     }
