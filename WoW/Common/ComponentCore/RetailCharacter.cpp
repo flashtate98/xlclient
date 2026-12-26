@@ -103,6 +103,47 @@ const std::map<uint32_t, uint32_t>& RaceMap() {
     return map;
 }
 
+// FlashWOW: the choices a client race offers on a body it shares with another race, by ChrCustomizationChoice ID.
+// The create screen's panel filters these itself (CharacterCreate.lua: CUSTOMIZE_HIDDEN_CHOICES and
+// CUSTOMIZE_ONLY_CHOICES); keep the two in step. Here they keep the playerbot pool (retailBotLooks) to what a player
+// of the race could pick: the Eredar take only their six skins on the Retail Draenei body, the Draenei every skin but
+// those, and the Tauren none of the three Highmountain fur colours Retail also lists for them.
+struct RaceChoiceRule {
+    uint32_t race, sex;
+    bool only;                          // true: the option offers only these; false: never these
+    std::vector<uint32_t> choices;
+};
+
+const std::vector<RaceChoiceRule>& RaceChoiceRules() {
+    static const std::vector<RaceChoiceRule> rules = {
+        {6, 0, false, {1070, 1071, 1072}},
+        {6, 1, false, {1131, 1132, 1133}},
+        {11, 0, false, {54850, 54851, 55706, 1886, 1887, 1888}},
+        {11, 1, false, {54908, 54909, 55705, 1959, 1960, 1961}},
+        {22, 0, true, {54850, 54851, 55706, 1886, 1887, 1888}},
+        {22, 1, true, {54908, 54909, 55705, 1959, 1960, 1961}},
+    };
+    return rules;
+}
+
+// Whether a character of the race and sex may take `choice`, one of `option` (the option's choices). An "only" rule
+// limits just the option it names a choice of (the Eredar's Skin Color), not the race's other options.
+bool RaceOffersChoice(uint32_t race, uint32_t sex, const std::vector<uint32_t>& option, uint32_t choice) {
+    for (const auto& rule : RaceChoiceRules()) {
+        if (rule.race != race || rule.sex != sex) continue;
+        const bool listed = std::find(rule.choices.begin(), rule.choices.end(), choice) != rule.choices.end();
+        if (!rule.only) {
+            if (listed) return false;
+            continue;
+        }
+        bool ruled = false;
+        for (const uint32_t id : option)
+            if (std::find(rule.choices.begin(), rule.choices.end(), id) != rule.choices.end()) ruled = true;
+        if (ruled && !listed) return false;
+    }
+    return true;
+}
+
 // A client texture made from a composed image, shared by every look that paints the same layers.
 struct OwnedTexture {
     CTexture* texture = nullptr;
@@ -1900,8 +1941,15 @@ int32_t CCommand_RetailBotLooks(const char*, const char*) {
                         const std::vector<uint32_t>* own = nullptr;
                         for (const auto& mine : ownClass)
                             if (mine.id == option.id) own = &mine.choices;
+                        // How many choices the selector cycles (option 0xFFFFFF18 + the selector): the body draws a
+                        // value % this, so mod-retail-customization can tell which choice a bot's value lands on.
+                        out << (first ? "INSERT INTO `retail_customization_bot_pool` (`race`, `sex`, `class`, `option_id`, `choice_id`) VALUES\n" : ",\n")
+                            << "(" << race << ", " << sex << ", " << cls << ", " << (0xFFFFFF18u + static_cast<uint32_t>(option.stock))
+                            << ", " << option.offered.size() << ")";
+                        first = false;
                         for (uint32_t value = 0; value < option.offered.size() && value < 256; ++value) {
                             if (own && std::find(own->begin(), own->end(), option.offered[value]) == own->end()) continue;
+                            if (!RaceOffersChoice(race, sex, option.offered, option.offered[value])) continue;
                             out << (first ? "INSERT INTO `retail_customization_bot_pool` (`race`, `sex`, `class`, `option_id`, `choice_id`) VALUES\n" : ",\n")
                                 << "(" << race << ", " << sex << ", " << cls << ", " << (0xFFFFFF10u + static_cast<uint32_t>(option.stock))
                                 << ", " << value << ")";
@@ -1911,6 +1959,7 @@ int32_t CCommand_RetailBotLooks(const char*, const char*) {
                     }
                     if (!option.Row()) continue;
                     for (const uint32_t choice : option.offered) {
+                        if (!RaceOffersChoice(race, sex, option.offered, choice)) continue;
                         out << (first ? "INSERT INTO `retail_customization_bot_pool` (`race`, `sex`, `class`, `option_id`, `choice_id`) VALUES\n" : ",\n")
                             << "(" << race << ", " << sex << ", " << cls << ", " << option.id << ", " << choice << ")";
                         first = false;
