@@ -360,6 +360,59 @@ struct LocalSource::Impl {
         return texturePaths.Find(id, name) || modelPaths.Find(id, name);
     }
 
+    // Called with the mutex held. The FileDataID the listfile names `key` by (a scan: asked only for a model with a texture
+    // the listfile can't name, below), else 0.
+    uint32_t IdOfName(const std::string& key) {
+        for (const auto& entry : listfile) {
+            if (entry.second == key) return entry.first;
+        }
+        return 0;
+    }
+
+    // FlashWOW: a model's textures whose FileDataIDs no listfile names (new files, not yet named by the community) are
+    // found beside the model under the names wow.export saves them by: <model's FileDataID>_<id>.blp, else
+    // <model name>_<id>.blp, else <id>.blp, in the model's folder. Each one found is published under its virtual name
+    // (retail/<id>.blp), for the converter's names and the engine's alike, and logged once. Without one it stays
+    // missing (drawn green), as before.
+    void PublishUnnamedTextures(const std::string& key, const ModelFiles& files) {
+        std::vector<uint32_t> unnamed;
+        uint32_t model = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            std::string name;
+            for (uint32_t id : files.textures) {
+                if (id && !NameOf(id, name) && !dependencies.count(FileName(id, ".blp"))) unnamed.push_back(id);
+            }
+            if (unnamed.empty()) return;
+            if (!AliasOf(key, model)) model = IdOfName(key);
+        }
+        const auto slash = key.find_last_of('/');
+        const auto folder = slash == std::string::npos ? std::string() : key.substr(0, slash + 1);
+        for (uint32_t id : unnamed) {
+            const auto digits = std::to_string(id);
+            std::vector<std::string> candidates;
+            if (model) candidates.push_back(folder + std::to_string(model) + "_" + digits + ".blp");
+            candidates.push_back(Stem(key) + "_" + digits + ".blp");
+            candidates.push_back(folder + digits + ".blp");
+            bool found = false;
+            for (const auto& path : candidates) {
+                if (!RawExists(path)) continue;
+                Reference file;
+                file.id = id;
+                file.path = path;
+                std::lock_guard<std::mutex> lock(mutex);
+                dependencies[FileName(id, ".blp")] = file;
+                LogLine("%s: texture FileDataID %u has no listfile name; read as %s\n", key.c_str(), id, path.c_str());
+                found = true;
+                break;
+            }
+            if (!found) {
+                LogLine("%s: texture FileDataID %u has no listfile name, and none of its wow.export names is beside the model (%s)\n",
+                    key.c_str(), id, candidates.front().c_str());
+            }
+        }
+    }
+
     // Called with the mutex held. Another name for a FileDataID: a line of listfile-custom.csv, or the name an
     // older community listfile gave a file it couldn't name, <name>_<FileDataID>.<ext>, as ADTs ported back
     // then still say (models and WMO roots, six digits or more, the id's name having the same extension).
@@ -667,6 +720,7 @@ bool LocalSource::Read(const char* name, std::vector<uint8_t>& bytes, std::strin
     bool success = true;
     ModelFiles inspected;
     const bool inspectedOk = (ext == ".m2" || ext == ".mdx") && InspectModel(bytes, inspected, error);
+    if (inspectedOk) s.PublishUnnamedTextures(key, inspected);
     if (inspectedOk && !inspected.skeleton && NativeModels()) {
         // Native: as it is (above). Nothing published: the engine names the model's files by their FileDataIDs.
     } else if (ext == ".m2" || ext == ".mdx") {
