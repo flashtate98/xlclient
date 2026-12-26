@@ -142,6 +142,13 @@ float RampAverage(float ua, float ub)
     return (RampIntegral(ub) - RampIntegral(ua)) / (ub - ua);
 }
 
+// FlashWOW: no fog in the earth. A layer lies on the lowest ground around (a ray from the sky finds it) and is
+// full below it, so it fills hollows; but under that ground there is only what is in the earth: Undercity under
+// Tirisfal, Ironforge inside its mountain, a cave. A point more than kUnderStart yd below the floor loses the fog
+// over the next kUnderBand yd. `h`: the height above the floor (negative below it).
+const float kUnderStart = 8.0, kUnderBand = 8.0;
+float AboveEarth(float h) { return clamp(1.0 + (h + kUnderStart) / kUnderBand, 0.0, 1.0); }
+
 // --- the near field at a point ------------------------------------------------------------------------
 
 struct Field
@@ -265,6 +272,7 @@ vec4 StepMedium(vec3 a, vec3 b, Field fa, Field fb, bool farOnly)
         float patchy = 0.5 * (fa.light.w + fb.light.w) * fp.noise.x;
         float n = Patches(middle - vec3(displace, 0.0));
         light = 0.5 * (da + db) * profile * clamp(1.0 - patchy + 2.0 * patchy * n, 0.0, 2.0);
+        light *= AboveEarth(middle.z - 0.5 * (floorA + floorB));
     }
 
     // Pools: below their flat top, a soft band under it.
@@ -276,6 +284,7 @@ vec4 StepMedium(vec3 a, vec3 b, Field fa, Field fb, bool farOnly)
         float ua = (fa.pool.y - a.z) / max(fa.pool.z, 0.05) + 0.5;
         float ub = (fb.pool.y - b.z) / max(fb.pool.z, 0.05) + 0.5;
         pool = 0.5 * (pa + pb) * RampAverage(ua, ub);
+        pool *= AboveEarth(middle.z - 0.5 * (fa.pool.y + fb.pool.y));
     }
 
     // The far map: each zone's typical layer on the chunks' low ground, the same profile. An end
@@ -288,6 +297,7 @@ vec4 StepMedium(vec3 a, vec3 b, Field fa, Field fb, bool farOnly)
         float floorA = fda > 0.0 ? fa.far.y : fb.far.y, floorB = fdb > 0.0 ? fb.far.y : fa.far.y;
         float thickness = max(max(fa.far.z, fb.far.z), 0.25);
         far = 0.5 * (fda + fdb) * LayerAverage(a.z - floorA, b.z - floorB, thickness);
+        far *= AboveEarth(middle.z - 0.5 * (floorA + floorB));
     }
 
     // The haze: everywhere, thinning above its base (the same profile), in the look's colour.
@@ -296,6 +306,13 @@ vec4 StepMedium(vec3 a, vec3 b, Field fa, Field fb, bool farOnly)
     if (!farOnly && fp.misc.w > 0.0)
     {
         haze = fp.misc.w * LayerAverage(a.z - fp.haze.x, b.z - fp.haze.x, max(fp.haze.y, 1.0));
+        // The haze follows the player's height, so it has no floor of its own: the near field's ground, else
+        // the far map's, keeps it out of the earth too.
+        bool nearReady = fa.light.z > 0.0 && fb.light.z > 0.0;
+        if (nearReady)
+            haze *= AboveEarth(middle.z - 0.5 * (fa.light.y + fb.light.y));
+        else if (fa.far.x > 0.0 && fb.far.x > 0.0)
+            haze *= AboveEarth(middle.z - 0.5 * (fa.far.y + fb.far.y));
     }
 
     // Units push the ground fog aside (not the haze).
