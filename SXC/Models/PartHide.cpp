@@ -15,6 +15,8 @@
 #include "Engine/Source/Model2/M2Model.h"
 #include "Engine/Source/Model2/M2Shared.h"
 #include "Engine/Source/Services/ParticleSystem2.h"
+#include "Engine/Source/ShaderEffect/ShaderEffect.h"
+#include "SXC/ModelShader/ParticleShader.h"
 
 namespace SXC::Models {
 namespace {
@@ -173,7 +175,9 @@ void PartsModelDone(const CM2Model* model) {
         char line[512];
         snprintf(line, sizeof(line), "  emitter %u: file flags 0x%08X, blend %u, type %u, texture field 0x%04X%s%s%s\n", i, particle.m_flags,
             particle.m_blendMode, particle.m_emitterType, particle.m_textureIndex,
-            emitter && emitter->m_sxcRetail.shader ? ", our particle shader" : ", stock particle path",
+            // As CM2SceneRender::DrawParticle decides it when it draws (m_sxcRetail.shader is set only then).
+            emitter && emitter->m_sxcRetail.retail && CShaderEffect::s_enableShaders && SXC::ParticleShader::OurShader()
+                ? ", our particle shader" : ", stock particle path",
             emitter && emitter->m_sxcRetail.multi ? ", multi-texture" : "", HideEmitter(model, i) ? ", HIDDEN" : "");
         log << line;
     }

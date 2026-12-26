@@ -509,6 +509,13 @@ bool CGxDeviceVulkan::IDecalOnCover(pipelines::Draw& d, const SXC::Cover::Decal&
         if (SXC::ProjectedShader::Drawing(projected)) {
             s_pixel[28] = static_cast<float>(projected.textures);
 
+            // FlashWOW: the third texture (proj_three_texture's, often the mask that rounds the decal off) wasn't bound:
+            // the box is drawn under the default shaders, whose stages are 0 and 1, so Decal.frag's s2 read nothing and a
+            // three-texture decal came out as a hard square on raised covers (the Spatial Rift missile).
+            if (projected.textures >= 3) {
+                this->ITexResolve(static_cast<CGxTex*>(this->m_appRenderStates[GxRs_Texture2].m_value.m_data.p), 2, d);
+            }
+
             for (uint32_t k = 0; k < 2; k++) {
                 float* u = &s_pixel[32 + k * 8];
                 float* v = u + 4;
