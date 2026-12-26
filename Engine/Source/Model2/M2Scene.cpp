@@ -35,6 +35,7 @@
 #include "SXC/Lights/Lights.h"  // SXC: the world's lights only on the world's scene
 #include "SXC/ModelShader/ModelShader.h"  // SXC: our model shader keeps a batch's shadow
 #include "SXC/Physics/PhysicsWorld.h"  // SXC: the floors under simulated bodies (kb: item-physics)
+#include "SXC/Models/PartHide.h"  // FlashWOW: m2Hide / m2Parts
 
 // SXC: the mesh IntersectHitTestTriangles is testing, for its out-of-range check and report: set by
 // HitTestGeometry (a skin section) and HitTestCollision (the collision mesh, section -1).
@@ -2013,6 +2014,11 @@ int32_t CM2Scene::Animate(const C3Vector& cameraPos) {
                 continue;
             }
 
+            // FlashWOW: m2Hide (SXC/Models/PartHide.h).
+            if (SXC::Models::PartsActive() && SXC::Models::HideBatch(model, i)) {
+                continue;
+            }
+
             float alpha = model->m_alpha;
 
             if (batch->m_colorIndex < data->m_colors.m_count) {
@@ -2052,6 +2058,10 @@ int32_t CM2Scene::Animate(const C3Vector& cameraPos) {
 
             if (!element) {
                 return 0;
+            }
+
+            if (SXC::Models::PartsActive()) {
+                SXC::Models::PartsBatch(model, i, batch, projected != 0, transparent != 0);  // FlashWOW: m2Parts
             }
 
             if (projected) {
@@ -2194,9 +2204,17 @@ int32_t CM2Scene::Animate(const C3Vector& cameraPos) {
             }
         }
 
+        if (SXC::Models::PartsActive()) {
+            SXC::Models::PartsModelDone(model);  // FlashWOW: m2Parts
+        }
+
         for (uint32_t i = 0; i < data->m_ribbons.m_count; i++) {
             if (model->m_ribbonEmitters[i]->IsDead()) {
                 continue;
+            }
+
+            if (SXC::Models::PartsActive() && SXC::Models::HideRibbon(model, i)) {
+                continue;   // FlashWOW: m2Hide
             }
 
             float alpha = model->m_effectiveAlpha;
@@ -2303,6 +2321,10 @@ int32_t CM2Scene::Animate(const C3Vector& cameraPos) {
 
             if (emitter->m_flags & 0x2000000) {
                 continue;
+            }
+
+            if (SXC::Models::PartsActive() && SXC::Models::HideEmitter(model, i)) {
+                continue;   // FlashWOW: m2Hide
             }
 
             if (!model->m_particles[i].m_active) {
