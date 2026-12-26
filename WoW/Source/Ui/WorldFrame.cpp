@@ -1787,6 +1787,7 @@ void CGWorldFrame::OnWorldRender() {
 
     scene->SetFloat18(-CWorld::s_unk_CD7758);
     scene->m_passMask = CWorld::m_M2PassMask;
+    scene->m_sxcSplitFaded = true;  // SXC: models fading at their draw distance go before the fog (M2Scene.h)
     namespace prof = SXC::Profiler;  // SXC: the frame profiler's scopes below
     prof::Enter(prof::kModels);
     scene->Draw(M2PASS_0);
@@ -1805,7 +1806,7 @@ void CGWorldFrame::OnWorldRender() {
     if (World::SceneCamLiquidStatus(nullptr)) {
         SXC::View::WorldEnd();  // SXC: the world's opaque part is drawn (no mirror under water: a no-op)
         { prof::Scope p(prof::kWeather); CWorldScene::RenderBarriers(this->m_elapsedSec); }
-        { prof::Scope p(prof::kModels); scene->Draw(M2PASS_1); }
+        { prof::Scope p(prof::kModels); scene->Draw(M2PASS_1); scene->DrawFaded(); }  // SXC: no fog under water
         { prof::Scope p(prof::kWeather); CWorldScene::RenderWeather(); }
         { prof::Scope p(prof::kLiquids); CWorldScene::RenderLiquidPass(); }
         { prof::Scope p(prof::kLiquids); SXC::Wmo::DrawWindows(*World::GetCamPos()); }  // SXC: the liquid windows, after all water
@@ -1813,6 +1814,7 @@ void CGWorldFrame::OnWorldRender() {
         { prof::Scope p(prof::kLiquids); SXC::Water::MediumComposite(); }  // SXC: the underwater medium, over the world and the surface
     } else {
         { prof::Scope p(prof::kModels); scene->Draw(M2PASS_2); }
+        { prof::Scope p(prof::kModels); scene->DrawFaded(); }  // SXC: models fading at their draw distance, under the fog
         { prof::Scope p(prof::kMirror); SXC::View::WorldEnd(); }  // SXC: the world's opaque part is drawn: the mirror's copies run
         { prof::Scope p(prof::kLiquids); CWorldScene::RenderLiquidPass(); }
         { prof::Scope p(prof::kLiquids); SXC::Wmo::DrawWindows(*World::GetCamPos()); }  // SXC: the liquid windows, after all water

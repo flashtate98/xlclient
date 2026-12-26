@@ -1943,6 +1943,8 @@ int32_t CM2Scene::Animate(const C3Vector& cameraPos) {
         this->m_passElements[i].m_count = 0;
     }
 
+    this->m_sxcFadedElements.m_count = 0;  // SXC: see M2Scene.h
+
     this->m_elements.m_count = 0;
 
     uint32_t elementIndex = 0;
@@ -2137,8 +2139,15 @@ int32_t CM2Scene::Animate(const C3Vector& cameraPos) {
 
             element->m_sortDepth = sortDepth;
 
+            // SXC: solid and depth-writing, transparent only by its alpha, wholly above water (M2Scene.h).
+            const bool sxcFaded = this->m_sxcSplitFaded && transparent == 1 && !projected && above && !below &&
+                baseMaterial->m_blendMode <= M2BLEND_ALPHA_KEY && material->m_blendMode <= M2BLEND_ALPHA_KEY &&
+                !(material->m_flags & 0x10);
+
             if (element->m_type == 2) {
                 this->m_doodadElements.New(elementIndex);
+            } else if (sxcFaded) {
+                this->m_sxcFadedElements.New(elementIndex);
             } else if (transparent == 1) {
                 if (projected) {
                     if (!below) {
@@ -2394,6 +2403,7 @@ int32_t CM2Scene::Animate(const C3Vector& cameraPos) {
     stages.Go(s_rowSortTransparent);
     M2HeapSort(&CM2Scene::SortTransparent, this->m_passElements[1].m_data, this->m_passElements[1].m_count, this);
     M2HeapSort(&CM2Scene::SortTransparent, this->m_passElements[2].m_data, this->m_passElements[2].m_count, this);
+    M2HeapSort(&CM2Scene::SortTransparent, this->m_sxcFadedElements.m_data, this->m_sxcFadedElements.m_count, this);  // SXC
 
     stages.Go(s_rowSortAdditive);
 
@@ -2438,5 +2448,17 @@ void CM2Scene::Draw(M2PASS pass) {
         render.Draw(M2PASS_0, this->m_elements.m_data, this->m_doodadElements.m_data, this->m_doodadElements.m_count);
     }
 
+    SXC::Lights::SceneDrawEnd(this);
+}
+
+// SXC: the faded elements (M2Scene.h), with M2PASS_1's blending, sorted back to front as it sorts its own.
+void CM2Scene::DrawFaded() {
+    if (!((1 << M2PASS_1) & this->m_passMask) || !this->m_sxcFadedElements.m_count) {
+        return;
+    }
+
+    SXC::Lights::SceneDrawBegin(this);
+    CM2SceneRender render(this);
+    render.Draw(M2PASS_1, this->m_elements.m_data, this->m_sxcFadedElements.m_data, this->m_sxcFadedElements.m_count);
     SXC::Lights::SceneDrawEnd(this);
 }

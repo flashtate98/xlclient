@@ -85,6 +85,12 @@ class CM2Scene {
     /* 013C */ void* m_lastHitOwner;
     /* 0140 */ uint32_t m_liquidTypeId;
     /* 0144 */ uint32_t m_passMask;
+    // SXC: elements transparent only by their alpha (a doodad or unit fading at its draw distance, a model faded by
+    // the game) on a material that is solid and writes depth, above any water: drawn by DrawFaded, before the volumetric
+    // fog, so the fog covers them as it does the solid world (in the transparent pass, after it, they showed clear
+    // through it). Only for a scene that asks (m_sxcSplitFaded: the world's); others keep them in M2PASS_1.
+    TSGrowableArray<uint32_t> m_sxcFadedElements;
+    bool m_sxcSplitFaded = false;
 
     static uint32_t s_optFlags;
 
@@ -110,6 +116,7 @@ class CM2Scene {
     int32_t ComputeRayDirAndLen(const C3Vector& start, const C3Vector& end, float t, float* length, C3Vector* dir);
     CM2Model* CreateModel(const char* fileName, uint32_t flags);
     void Draw(M2PASS pass);
+    void DrawFaded();   // SXC: m_sxcFadedElements, as M2PASS_1 draws its own
     CM2Model* DuplicateModel(CM2Model* model, uint32_t flags);
     void* EndHitTest(const C3Vector& start, const C3Vector& end, float& t, int32_t twoPass);
     void* EndHitTestCollisionWorld(const C3Vector& start, const C3Vector& end, float& t);
