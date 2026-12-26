@@ -1,4 +1,5 @@
 #include "WorldFrame.h"
+#include "SXC/Models/LoadTest.h"  // FlashWOW: the model load test
 #include "SXC/Wmo/Wmo.h"  // SXC: the liquid windows' pass
 #include "SXC/Fog/Fog.h"  // SXC:
 #include "SXC/Water/Medium.h"  // SXC: the underwater medium
@@ -1787,6 +1788,7 @@ void CGWorldFrame::OnWorldRender() {
 
     scene->SetFloat18(-CWorld::s_unk_CD7758);
     scene->m_passMask = CWorld::m_M2PassMask;
+    SXC::Models::LoadTestPump(scene);  // FlashWOW: the model load test (m2LoadTest) loads through the world's cache
     scene->m_sxcSplitFaded = true;  // SXC: models fading at their draw distance go before the fog (M2Scene.h)
     namespace prof = SXC::Profiler;  // SXC: the frame profiler's scopes below
     prof::Enter(prof::kModels);

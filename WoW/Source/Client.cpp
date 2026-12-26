@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include "SXC/Models/LoadTest.h"  // FlashWOW: the model load test
 #include "Client.h"
 #include "WarcraftXL/Seams.h"
 #if defined(WOWDECOMP_RETAIL_MODELS)
@@ -1770,6 +1771,7 @@ bool InitializeGlobal() {
     ConsoleCommandRegister("retailTables", Retail::Db2::tables::CCommand_RetailTables, CATEGORY_DEBUG, "Load the Retail customization tables and list them");
     ConsoleCommandRegister("retailCustomize", CCommand_RetailCustomize, CATEGORY_DEBUG, "List the Retail customization rows, or step one: retailCustomize <row> <delta>");
     ConsoleCommandRegister("retailBotLooks", CCommand_RetailBotLooks, CATEGORY_DEBUG, "Write the Retail choices each race, sex and class may take, for playerbots (Logs\\retail_customization_bot_pool.sql)");
+    ConsoleCommandRegister("m2LoadTest", SXC::Models::CCommand_M2LoadTest, CATEGORY_DEBUG, "Load models and report what became of each: m2LoadTest <list.txt | folder | model.m2> (Logs\\M2LoadTest.log)");  // FlashWOW: native M2 reading
 #endif
 
     s_timeTestError = OsTimeGetTestError();

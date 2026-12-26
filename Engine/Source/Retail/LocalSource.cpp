@@ -2,6 +2,8 @@
 #include "Engine/Source/Retail/RetailModel.h"
 #include "Engine/Source/Retail/RetailWmo.h"
 #include <cctype>
+#include <cstdarg>
+#include "Engine/Source/Model2/M2Log.h"
 #include "Engine/Source/BlizzardCore/SFile2-Core.h"
 #include "Engine/Source/BlizzardCore/Source/System/Log/Log.h"
 #include <algorithm>
@@ -25,6 +27,21 @@ namespace {
 
 constexpr uint32_t kMaxFileSize = 128 * 1024 * 1024;
 constexpr const char* kLog = "Logs/RetailModels.log";
+
+// A line of RetailModels.log, also handed to the model load listener (M2LogSink: FlashWOW's load test).
+void LogLine(const char* format, ...) {
+    char buffer[1024];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    Blizzard::Log::Printf(1, kLog, "%s", buffer);
+    if (M2LogSinkFn sink = M2LogSink()) {
+        size_t length = strlen(buffer);
+        while (length && (buffer[length - 1] == '\n' || buffer[length - 1] == '\r')) buffer[--length] = '\0';
+        sink(buffer);
+    }
+}
 
 // Set while this source reads the archives itself, so the SFile hooks treat those reads as
 // ordinary files instead of calling back in here.
@@ -273,17 +290,17 @@ struct LocalSource::Impl {
                 std::string error;
                 if (!RawRead(name, table->bytes, error)) continue;
                 if (!table->Parse(error)) {
-                    Blizzard::Log::Printf(1, kLog, "%s: %s; ignored\n", name, error.c_str());
+                    LogLine("%s: %s; ignored\n", name, error.c_str());
                     table->bytes.clear();
                     table->count = 0;
                     continue;
                 }
-                Blizzard::Log::Printf(1, kLog, "%s: %u paths\n", name, table->count);
+                LogLine("%s: %u paths\n", name, table->count);
                 rows += table->count;
             }
             LoadCustomListfile();
             if (listfile.empty() && !rows)
-                Blizzard::Log::Printf(1, kLog, "No listfile.csv and no TextureFilePath/ModelFilePath.db2: textures and parent skeletons cannot be resolved\n");
+                LogLine("No listfile.csv and no TextureFilePath/ModelFilePath.db2: textures and parent skeletons cannot be resolved\n");
         });
     }
 
@@ -308,7 +325,7 @@ struct LocalSource::Impl {
         const auto path = ListfilePath();
         size_t rows = 0;
         if (!ReadListfile(path, [&](uint32_t id, std::string name) { listfile[id] = std::move(name); ++rows; })) return;
-        Blizzard::Log::Printf(1, kLog, "Listfile %s: %u entries\n", path.string().c_str(), static_cast<unsigned>(rows));
+        LogLine("Listfile %s: %u entries\n", path.string().c_str(), static_cast<unsigned>(rows));
     }
 
     // listfile-custom.csv beside listfile.csv: ours, kept apart so a new community listfile can be dropped in
@@ -328,7 +345,7 @@ struct LocalSource::Impl {
                 ++added;
             }
         });
-        if (found) Blizzard::Log::Printf(1, kLog, "Listfile %s: %u names, %u aliases\n", path.string().c_str(),
+        if (found) LogLine("Listfile %s: %u names, %u aliases\n", path.string().c_str(),
             static_cast<unsigned>(names), static_cast<unsigned>(added));
     }
 
@@ -363,7 +380,7 @@ struct LocalSource::Impl {
             from = "its name";
         }
         if (reportedAliases.insert(key).second)
-            Blizzard::Log::Printf(1, kLog, "%s: another name for FileDataID %u (%s), from %s\n", key.c_str(), id, name.c_str(), from);
+            LogLine("%s: another name for FileDataID %u (%s), from %s\n", key.c_str(), id, name.c_str(), from);
         return true;
     }
 
@@ -450,8 +467,8 @@ struct LocalSource::Impl {
         parentRef.path = modelPath;
         const bool ok = !modelPath.empty() && LoadSkeleton(up, parentSkeleton, error, chain) &&
             Fetch(parentRef, parentModel, error) && InheritEvents(prepared, parentModel, parentSkeleton, filled, error);
-        if (ok) Blizzard::Log::Printf(1, kLog, "%s: %u inherited event timelines from %s\n", key.c_str(), filled, modelPath.c_str());
-        else Blizzard::Log::Printf(1, kLog, "%s: inherited events not added (%s): %s\n", key.c_str(),
+        if (ok) LogLine("%s: %u inherited event timelines from %s\n", key.c_str(), filled, modelPath.c_str());
+        else LogLine("%s: inherited events not added (%s): %s\n", key.c_str(),
             modelPath.empty() ? "parent skeleton has no path" : modelPath.c_str(), error.c_str());
     }
 
@@ -584,7 +601,7 @@ bool LocalSource::Exists(const char* name, std::string& error) {
 
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     if (m_impl->reportedMissing.insert(key).second) {
-        Blizzard::Log::Printf(1, kLog, "%s: %s\n", key.c_str(), error.c_str());
+        LogLine("%s: %s\n", key.c_str(), error.c_str());
     }
     return false;
 }
@@ -628,7 +645,7 @@ bool LocalSource::Read(const char* name, std::vector<uint8_t>& bytes, std::strin
     const auto ext = Extension(key);
     if (!s.Fetch(ref, bytes, error)) {
         if (ext != ".wmo" || !IsWmoGroupName(key) || IsWmoLodGroupName(key)) return false;
-        Blizzard::Log::Printf(1, kLog, "%s: a group its root lists is missing (%s); drawn empty\n", key.c_str(), error.c_str());
+        LogLine("%s: a group its root lists is missing (%s); drawn empty\n", key.c_str(), error.c_str());
         EmptyWmoGroup(bytes);
         std::lock_guard<std::mutex> lock(s.mutex);
         s.preparedSizes[key] = static_cast<uint32_t>(bytes.size());
@@ -709,10 +726,10 @@ bool LocalSource::Read(const char* name, std::vector<uint8_t>& bytes, std::strin
         // for a WMO (CMap::SafeOpen), and the stock reader got through many damaged retroports.
         WmoGroup group;
         if (PrepareWmoGroup(bytes, group, error)) {
-            for (const auto& note : group.notes) Blizzard::Log::Printf(1, kLog, "%s: %s\n", key.c_str(), note.c_str());
+            for (const auto& note : group.notes) LogLine("%s: %s\n", key.c_str(), note.c_str());
             bytes.swap(group.bytes);
         } else {
-            Blizzard::Log::Printf(1, kLog, "%s: not prepared, served as it is: %s\n", key.c_str(), error.c_str());
+            LogLine("%s: not prepared, served as it is: %s\n", key.c_str(), error.c_str());
         }
     } else if (ext == ".wmo") {
         // A retail root: rebuilt in 3.3.5's order, and its groups published under their conventional names
@@ -720,10 +737,10 @@ bool LocalSource::Read(const char* name, std::vector<uint8_t>& bytes, std::strin
         WmoRoot root;
         success = PrepareWmoRoot(bytes, [this](uint32_t id, std::string& path) { return PathOf(id, path); }, root, error);
         if (!success) {
-            Blizzard::Log::Printf(1, kLog, "%s: not prepared, served as it is: %s\n", key.c_str(), error.c_str());
+            LogLine("%s: not prepared, served as it is: %s\n", key.c_str(), error.c_str());
             success = true;
         } else {
-            for (const auto& note : root.notes) Blizzard::Log::Printf(1, kLog, "%s: %s\n", key.c_str(), note.c_str());
+            for (const auto& note : root.notes) LogLine("%s: %s\n", key.c_str(), note.c_str());
             const auto base = Stem(key);
             std::lock_guard<std::mutex> lock(s.mutex);
             for (size_t i = 0; i < root.groupFiles.size(); ++i) {
@@ -757,7 +774,7 @@ bool LocalSource::Read(const char* name, std::vector<uint8_t>& bytes, std::strin
 
     if (!success) {
         bytes.clear();
-        Blizzard::Log::Printf(1, kLog, "%s: %s\n", key.c_str(), error.c_str());
+        LogLine("%s: %s\n", key.c_str(), error.c_str());
         return false;
     }
     std::lock_guard<std::mutex> lock(s.mutex);
