@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 #include "Engine/Source/Model2/M2Data.h"
 #include "Engine/Source/Tempest/CAaBox.h"
@@ -117,6 +118,15 @@ class CM2Shared {
     std::shared_ptr<const M2Physics::Data> m_sxcPhysics;
     void SxcLoadPhysics();
     int32_t SxcUpgradeLegacyRecords();  // FlashWOW (native M2 reading): a v264 model's emitters and cameras to retail's records
+    // FlashWOW (native M2 reading, phase 2): a retail model the engine read itself (MD21, Retail::ReadNativeModel, with
+    // [Models] NativeM2): its files by FileDataID, its chunks' data, its MD20 payload as it was before relocation (for
+    // preparing its skins and checking its animations), and the transitional fixes it needed. Null for any other model.
+    struct SxcNativeModel;
+    std::shared_ptr<SxcNativeModel> m_sxcNative;
+    int32_t SxcReadNative();                    // in FinishLoading, before anything else reads m_data
+    bool SxcReadNatively() const { return m_sxcNative != nullptr; }
+    uint32_t SxcTransitionalFixes() const;      // the model's and its skins' (Retail::TransitionalFix); 0 when not native
+    std::string SxcTextureName(uint32_t texture) const;   // native: TXID's retail/<id>.blp, or the embedded name
     // Not in the original: SXC. A retail (MD21) model, served by Retail::LocalSource; set in Initialize, read where
     // asking the source each frame would cost (its batches' shaders and texture matrices follow retail).
     bool m_sxcRetail = false;

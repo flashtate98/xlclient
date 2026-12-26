@@ -22,6 +22,7 @@
 #include "Engine/Source/Model2/M2Shared.h"
 #if defined(WOWDECOMP_RETAIL_MODELS)
 #include "Engine/Source/Retail/LocalSource.h"
+#include "Engine/Source/Retail/RetailModel.h"
 #endif
 
 namespace SXC::Models {
@@ -49,6 +50,8 @@ namespace {
         std::string name;                       // the client's name, as asked for
         std::string key;                        // lower case, '\' separators, extension dropped: matches messages
         bool retail = false;
+        bool native = false;                    // FlashWOW: read by the engine itself ([Models] NativeM2)
+        uint32_t fixes = 0;                     // the transitional fixes it still needed (Retail::TransitionalFix)
         CM2Shared* shared = nullptr;
         Clock::time_point started;
         Result result = Result::Loaded;
@@ -160,6 +163,8 @@ namespace {
         entry.result = result;
         entry.seconds = std::chrono::duration<double>(Clock::now() - entry.started).count();
         if (CM2Shared* shared = entry.shared) {
+            entry.native = shared->SxcReadNatively();
+            entry.fixes = shared->SxcTransitionalFixes();
             if (result == Result::Loaded && shared->m_data) {
                 const M2Data& data = *shared->m_data;
                 entry.version = data.m_version;
@@ -178,6 +183,20 @@ namespace {
         }
     }
 
+    // How a model was read: "native", "converter" (a retail model the file layer converted), or "" (3.3.5's own).
+    const char* PathName(const Entry& entry) {
+        return entry.native ? "native" : entry.retail ? "converter" : "";
+    }
+
+    std::string FixNames(uint32_t fixes) {
+#if defined(WOWDECOMP_RETAIL_MODELS)
+        return Retail::TransitionalFixNames(fixes);
+#else
+        (void)fixes;
+        return std::string();
+#endif
+    }
+
     std::string Csv(const std::string& text) {
         std::string out = "\"";
         for (char c : text) out += c == '"' ? std::string("\"\"") : std::string(1, c);
@@ -189,12 +208,19 @@ namespace {
         std::filesystem::create_directories("Logs", ignored);
         std::map<std::string, size_t> counts;
         std::map<std::string, size_t> reasons;     // the first message of each failure, by count
-        size_t retail = 0, retailLoaded = 0;
+        size_t retail = 0, retailLoaded = 0, native = 0, nativeLoaded = 0;
+        std::map<uint32_t, size_t> fixCounts;      // by fix, the natively read models that still needed it
         for (const Entry& entry : s_run.done) {
             ++counts[ResultName(entry.result)];
             if (entry.retail) {
                 ++retail;
                 if (entry.result == Result::Loaded) ++retailLoaded;
+            }
+            if (entry.native) {
+                ++native;
+                if (entry.result == Result::Loaded) ++nativeLoaded;
+                for (uint32_t bit = 1; bit; bit <<= 1)
+                    if (entry.fixes & bit) ++fixCounts[bit];
             }
             if (entry.result != Result::Loaded)
                 ++reasons[entry.messages.empty() ? std::string("(no message)") : entry.messages.front()];
@@ -205,7 +231,17 @@ namespace {
         log << "Model load test: " << s_run.source << "\n";
         log << s_run.done.size() << " model(s) in " << seconds << " s";
         for (const auto& [name, count] : counts) log << "; " << count << " " << name;
-        log << "\n" << retail << " read by the Retail loader, " << retailLoaded << " of them loaded\n\n";
+        log << "\n" << retail << " read by the Retail loader, " << retailLoaded << " of them loaded\n";
+        // FlashWOW (native M2 reading): which path read them, and the transitional fixes still in use. Each phase
+        // should shorten this list; a fix at 0 can be retired.
+        log << native << " read natively (" << nativeLoaded << " loaded), " << (retail - native) << " by the converter\n";
+        if (native) {
+            log << "Transitional fixes the native models still needed:";
+            if (fixCounts.empty()) log << " none";
+            for (const auto& [bit, count] : fixCounts) log << "\n  " << count << " x " << FixNames(bit);
+            log << "\n";
+        }
+        log << "\n";
         if (!reasons.empty()) {
             std::vector<std::pair<size_t, std::string>> sorted;
             for (const auto& [reason, count] : reasons) sorted.emplace_back(count, reason);
@@ -217,7 +253,8 @@ namespace {
         log << "Failures:\n";
         for (const Entry& entry : s_run.done) {
             if (entry.result == Result::Loaded) continue;
-            log << "  " << entry.name << " [" << ResultName(entry.result) << (entry.retail ? ", Retail" : "") << "]\n";
+            log << "  " << entry.name << " [" << ResultName(entry.result) << (entry.retail ? ", Retail" : "")
+                << (*PathName(entry) ? ", " : "") << PathName(entry) << "]\n";
             for (const std::string& message : entry.messages) log << "      " << message << "\n";
         }
         log << "\nLoaded:\n";
@@ -225,12 +262,14 @@ namespace {
             if (entry.result != Result::Loaded) continue;
             char line[512];
             snprintf(line, sizeof(line),
-                     "  %s [v%u%s] bones %u, sequences %u (%u external), vertices %u, textures %u, particles %u, "
+                     "  %s [v%u%s%s%s] bones %u, sequences %u (%u external), vertices %u, textures %u, particles %u, "
                      "ribbons %u, skins %u, %.2f s\n",
-                     entry.name.c_str(), entry.version, entry.retail ? ", Retail" : "", entry.bones, entry.sequences,
+                     entry.name.c_str(), entry.version, entry.retail ? ", Retail" : "", *PathName(entry) ? ", " : "",
+                     PathName(entry), entry.bones, entry.sequences,
                      entry.external, entry.vertices, entry.textures, entry.particles, entry.ribbons, entry.skins,
                      entry.seconds);
             log << line;
+            if (entry.native) log << "      transitional: " << (entry.fixes ? FixNames(entry.fixes) : std::string("none")) << "\n";
             for (const std::string& message : entry.messages) log << "      " << message << "\n";
         }
         if (!s_run.unmatched.empty()) {
@@ -239,18 +278,19 @@ namespace {
         }
 
         std::ofstream csv("Logs/M2LoadTest.csv", std::ios::trunc);
-        csv << "model,result,retail,version,bones,sequences,external,vertices,textures,particles,ribbons,skins,"
-               "seconds,first_message\n";
+        csv << "model,result,retail,path,version,bones,sequences,external,vertices,textures,particles,ribbons,skins,"
+               "seconds,transitional,first_message\n";
         for (const Entry& entry : s_run.done) {
             csv << Csv(entry.name) << "," << ResultName(entry.result) << "," << (entry.retail ? 1 : 0) << ","
-                << entry.version << "," << entry.bones << "," << entry.sequences << "," << entry.external << ","
+                << PathName(entry) << "," << entry.version << "," << entry.bones << "," << entry.sequences << "," << entry.external << ","
                 << entry.vertices << "," << entry.textures << "," << entry.particles << "," << entry.ribbons << ","
-                << entry.skins << "," << entry.seconds << ","
+                << entry.skins << "," << entry.seconds << "," << Csv(FixNames(entry.fixes)) << ","
                 << Csv(entry.messages.empty() ? std::string() : entry.messages.front()) << "\n";
         }
 
         std::string summary = std::to_string(s_run.done.size()) + " model(s)";
         for (const auto& [name, count] : counts) summary += ", " + std::to_string(count) + " " + name;
+        if (native) summary += "; " + std::to_string(native) + " native";
         ConsolePrintf("m2LoadTest: %s (Logs\\M2LoadTest.log, Logs\\M2LoadTest.csv)", summary.c_str());
     }
 

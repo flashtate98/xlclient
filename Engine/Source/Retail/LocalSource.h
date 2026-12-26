@@ -59,6 +59,8 @@ private:
 };
 
 LocalSource& Source();
+// FlashWOW: [Models] NativeM2 (read once): retail models without a .skel served as they are, for the engine to read.
+bool NativeModels();
 
 // Reads a whole file through the client's normal lookup order (loose files, then patch MPQs),
 // bypassing the Retail model hooks. Used for the Retail DB2 tables.

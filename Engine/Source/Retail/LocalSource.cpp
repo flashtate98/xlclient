@@ -21,6 +21,7 @@
 #include <windows.h>
 #endif
 #include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's loading rows
+#include "SXC/Settings/Settings.h"  // FlashWOW: [Models] NativeM2
 
 namespace Retail {
 namespace {
@@ -629,6 +630,17 @@ bool LocalSource::Size(const char* name, uint32_t& size) {
     return false;
 }
 
+// FlashWOW (native M2 reading, phase 2): with it on, a retail model without a .skel is served as the file is (MD21) and
+// the engine reads it (Retail::ReadNativeModel, CM2Shared::SxcReadNative): its skins and animations it asks for by
+// FileDataID (retail/<id>.skin, .anim), which are served as they are too. Models with a .skel (characters) still go
+// through the converter (phase 3). Read once, at the first model: a restart applies a change.
+bool NativeModels() {
+    static SXC::Settings::Bool s_setting("Models", "NativeM2", false, "Native M2 reading (retail models, test)",
+        "Retail models without a skeleton file are read by the engine itself instead of converted at load. Needs a restart.");
+    static const bool s_native = s_setting.Get();
+    return s_native;
+}
+
 bool LocalSource::Read(const char* name, std::vector<uint8_t>& bytes, std::string& error) {
     // SXC: a profiler row (main thread only; nothing while the profiler is off)
     static const int s_row = SXC::Profiler::Register("loading: retail files read, converted", SXC::Profiler::kCpuOnly);
@@ -653,13 +665,16 @@ bool LocalSource::Read(const char* name, std::vector<uint8_t>& bytes, std::strin
     }
 
     bool success = true;
-    if (ext == ".m2" || ext == ".mdx") {
+    ModelFiles inspected;
+    const bool inspectedOk = (ext == ".m2" || ext == ".mdx") && InspectModel(bytes, inspected, error);
+    if (inspectedOk && !inspected.skeleton && NativeModels()) {
+        // Native: as it is (above). Nothing published: the engine names the model's files by their FileDataIDs.
+    } else if (ext == ".m2" || ext == ".mdx") {
         auto model = std::make_shared<Model>();
         const auto base = Stem(key);
         // A shared skeleton lives in its own file; fetch it (and its parents) before preparing.
-        ModelFiles inspected;
         std::vector<uint8_t> skeleton;
-        if (InspectModel(bytes, inspected, error) && inspected.skeleton) {
+        if (inspectedOk && inspected.skeleton) {
             Reference skel;
             skel.id = inspected.skeleton;
             if (!IsVirtualPath(key.c_str())) skel.path = base + ".skel";
@@ -714,13 +729,18 @@ bool LocalSource::Read(const char* name, std::vector<uint8_t>& bytes, std::strin
             bytes = owner.first->bytes;
         }
     } else if (ext == ".skin") {
-        success = ref.owner != nullptr;
-        if (!success) error = "open the Retail model before its skin";
-        success = success && PrepareSkin(bytes, ref.owner->bytes, error, true);
+        // Without an owner: asked for by its FileDataID by a natively read model, which prepares it itself
+        // (CM2Shared::FinishLoadingSkinProfile).
+        if (ref.owner) success = PrepareSkin(bytes, ref.owner->bytes, error, true);
+        else if (!ref.id || !NativeModels()) success = Fail(error, "open the Retail model before its skin");
     } else if (ext == ".anim") {
-        success = ref.owner ? (StripAnimationChunk(bytes, error) &&
-            ValidateAnimation(bytes, ref.owner->bytes, ref.animation, ref.variation, error)) :
-            Fail(error, "open the Retail model before its animation");
+        // Likewise (CM2Shared::FinishLoadingLowPrioritySequence validates it, and reads AFM2 / AFSB / AFSA in place).
+        if (ref.owner) {
+            success = StripAnimationChunk(bytes, error) &&
+                ValidateAnimation(bytes, ref.owner->bytes, ref.animation, ref.variation, error);
+        } else if (!ref.id || !NativeModels()) {
+            success = Fail(error, "open the Retail model before its animation");
+        }
     } else if (ext == ".wmo" && IsWmoGroupName(key)) {
         // A WMO that can't be prepared is served as it is, as 3.3.5 would have read it: a failed open is fatal
         // for a WMO (CMap::SafeOpen), and the stock reader got through many damaged retroports.

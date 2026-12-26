@@ -1030,6 +1030,31 @@ bool InspectModel(const std::vector<uint8_t>& bytes, ModelFiles& files, std::str
     return true;
 }
 
+std::string TransitionalFixNames(uint32_t fixes) {
+    static const std::pair<uint32_t, const char*> kNames[] = {
+        {kFixEmitters, "emitters"}, {kFixEmittersDropped, "emitters dropped"}, {kFixBlendModes, "blend modes 8-14"},
+        {kFixRibbonTextures, "ribbon textures"}, {kFixTransformLookup, "texture transform lookup"},
+        {kFixEventOrder, "event order"}, {kFixBlendTime, "split blend time"}, {kFixSwimFly, "swim/fly swap"},
+        {kFixBounds, "bounds"}, {kFixOpacity, "opacity 0xFFFF"}, {kFixSkinInfluences, "skin influences"},
+        {kFixSkinPackedShaders, "skin packed shaders"}, {kFixSkinTextureCounts, "skin texture counts"},
+    };
+    std::string names;
+    for (const auto& name : kNames) {
+        if (!(fixes & name.first)) continue;
+        if (!names.empty()) names += ", ";
+        names += name.second;
+    }
+    return names;
+}
+
+const uint32_t* TransitionalFixList(size_t& count) {
+    static const uint32_t kList[] = {kFixEmitters, kFixEmittersDropped, kFixBlendModes, kFixRibbonTextures,
+        kFixTransformLookup, kFixEventOrder, kFixBlendTime, kFixSwimFly, kFixBounds, kFixOpacity, kFixSkinInfluences,
+        kFixSkinPackedShaders, kFixSkinTextureCounts};
+    count = sizeof(kList) / sizeof(kList[0]);
+    return kList;
+}
+
 bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepared, ModelFiles& files, std::string& error,
     const std::vector<uint8_t>* skeleton) {
     error.clear();
@@ -1043,13 +1068,87 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
         if (!skeleton) return Fail(error, "Model needs its SKEL skeleton file");
         if (!SpliceSkeleton(b, files, *skeleton, error)) return false;
     }
+    uint32_t applied = 0;
+    if (!ApplyTransitionalFixes(b, files, applied, error)) return false;
+    // TXID replaces embedded filenames in modern models. Append stable virtual names;
+    // every other array retains its original payload-relative offset. (Native reading: the engine names them itself,
+    // CM2Shared::SxcTextureName.)
+    for (uint32_t i = 0; i < U32(b, 0x50); ++i) {
+        const size_t p = U32(b, 0x54) + size_t(i) * 16;
+        if (U32(b, p)) continue; // Replaceable textures are supplied by display info.
+        std::string name;
+        if (!files.textures.empty() && files.textures[i]) {
+            name = FileName(files.textures[i], ".blp");
+        } else {
+            if (!String(b, p + 8) || !U32(b, p + 8)) return Fail(error, "Texture has neither TXID nor filename");
+            name = std::string(SourcePrefix()) + std::string(reinterpret_cast<const char*>(b.data() + U32(b, p + 12)));
+        }
+        if (b.size() + name.size() + 1 > 128 * 1024 * 1024) return Fail(error, "Prepared model exceeds 128 MiB");
+        Put(b, p + 8, uint32_t(name.size() + 1));
+        Put(b, p + 12, uint32_t(b.size()));
+        b.insert(b.end(), name.begin(), name.end());
+        b.push_back(0);
+    }
+    // These versions share the validated fields above with the engine's M2Data. FlashWOW (native M2 reading): the version
+    // stays the file's (272-274): the engine reads retail's emitter and camera records as they are, and upgrades only
+    // v264 models' (CM2Shared::SxcUpgradeLegacyRecords).
+    if (b.size() < 312) b.resize(312); // M2Data includes the optional combiner descriptor.
+    prepared = std::move(b);
+    return true;
+}
+
+bool ReadNativeModel(const uint8_t* bytes, size_t size, std::vector<uint8_t>& body, ModelFiles& files, uint32_t& applied,
+    std::string& error) {
+    error.clear();
+    body.clear();
+    applied = 0;
+    Chunks chunks;
+    if (!Parse(std::vector<uint8_t>(bytes, bytes + size), chunks, error)) return false;
+    files = std::move(chunks.files);
+    if (files.version < 272 || files.version > 274) return Fail(error, "Supported Retail M2 versions are 272-274");
+    if (files.skeleton) return Fail(error, "a model with a .skel skeleton isn't read natively yet (phase 3)");
+    auto& b = chunks.body;
+    if (!ApplyTransitionalFixes(b, files, applied, error)) return false;
+    // Each texture either has a FileDataID (TXID) or, in older models, an embedded name; the engine opens it by that
+    // (CM2Shared::SxcTextureName), so only its presence is checked here.
+    for (uint32_t i = 0; i < U32(b, 0x50); ++i) {
+        const size_t p = U32(b, 0x54) + size_t(i) * 16;
+        if (U32(b, p)) continue;
+        if ((files.textures.size() <= i || !files.textures[i]) && (!String(b, p + 8) || !U32(b, p + 8)))
+            return Fail(error, "Texture has neither TXID nor filename");
+    }
+    if (b.size() < 312) b.resize(312);
+    body = std::move(b);
+    return true;
+}
+
+bool ApplyTransitionalFixes(std::vector<uint8_t>& b, ModelFiles& files, uint32_t& applied, std::string& error) {
+    applied = 0;
+    if (!Range(b, 0, 0x130)) return Fail(error, "Invalid MD20 payload");
     if (!Array(b, 0x1c, 64)) return Fail(error, "Invalid sequence array");
+    // Whether an array's records changed: a copy before, compared after.
+    auto snapshot = [&](size_t array, size_t stride) {
+        return Array(b, array, stride) ? std::vector<uint8_t>(b.begin() + U32(b, array + 4),
+            b.begin() + U32(b, array + 4) + size_t(U32(b, array)) * stride) : std::vector<uint8_t>();
+    };
+    auto changed = [&](const std::vector<uint8_t>& before, size_t array) {
+        return !before.empty() && std::memcmp(before.data(), b.data() + U32(b, array + 4), before.size()) != 0;
+    };
     // 0x200000 only marks chunked .anim files (AFM2 wraps the legacy payload); see StripAnimationChunk.
     // FlashWOW: Retail particle emitters were all left out. A model without a .skel (spell effects, doodads,
     // totems) now has them rewritten into the legacy layout (LegacyParticles); a model with one (characters)
     // still loses them until they have been looked at on their own.
     // SXC: the emitters' extras go out with `files` (LocalSource keeps them; CM2Shared::Initialize reads them).
-    if (files.skeleton || !LegacyParticles(b, files.particles)) Put(b, 0x128, 0);
+    {
+        const uint32_t emitters = U32(b, 0x128);
+        const auto before = snapshot(0x128, 492);
+        if (files.skeleton || !LegacyParticles(b, files.particles)) {
+            Put(b, 0x128, 0);
+            if (emitters) applied |= kFixEmittersDropped;
+        } else if (changed(before, 0x128)) {
+            applied |= kFixEmitters;
+        }
+    }
     if (!Cameras(b, error)) return false;
     if ((U32(b, 0x10) & 8) && !Array(b, 0x130, 2)) return Fail(error, "Invalid texture combiner array");
     // Retail added blend modes 7-14 beyond the legacy 7-entry table. Map each onto the closest legacy mode
@@ -1057,6 +1156,7 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
     // SXC and FlashWOW, found separately: 7 ("blend add", ONE / INVSRCALPHA, wowdev's M2/Rendering) stays 7,
     // since the engine has it (M2BLEND_BLEND_ADD, GxBlend_BlendAdd). As Add (4) the infernal's fel glow
     // washed out, and a Retail effect's glow was dimmed by its own alpha (Thunder Clap's lightning).
+    const auto materials = snapshot(0x70, 4);
     if (Array(b, 0x70, 4)) {
         static const uint8_t kBlend[] = {0, 1, 2, 3, 4, 5, 6, 7, 4, 2, 2, 3, 2, 4, 4};
         for (uint32_t i = 0; i < U32(b, 0x70); ++i) {
@@ -1067,9 +1167,11 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
             // kept, so glow cards, beams and dust don't darken in the stock shadow.
             b[m] &= 0x1f; b[m + 1] &= 0x01;
         }
+        if (changed(materials, 0x70)) applied |= kFixBlendModes;
     }
     // Retail ribbons may layer several textures and scroll them with a texture transform (byte 175; the
     // Earthen totems' swirls). The legacy ribbon draws one texture without a transform: keep the first.
+    const auto ribbons = snapshot(0x120, 176);
     if (Array(b, 0x120, 176)) {
         for (uint32_t i = 0; i < U32(b, 0x120); ++i) {
             const size_t p = U32(b, 0x124) + size_t(i) * 176;
@@ -1077,6 +1179,7 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
             if (U32(b, p + 28) > 1) Put(b, p + 28, uint32_t(1));
             b[p + 175] = 0;
         }
+        if (changed(ribbons, 0x120)) applied |= kFixRibbonTextures;
     }
     // Some Retail models point their texture-transform lookup at transforms they do not have (the BfA druid
     // forms: an entry of 0 with no transforms at all). Retail draws those batches unanimated; the legacy
@@ -1084,7 +1187,7 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
     if (Array(b, 0x98, 2)) {
         for (uint32_t i = 0; i < U32(b, 0x98); ++i) {
             const size_t p = U32(b, 0x9c) + size_t(i) * 2;
-            if (U16(b, p) != 0xffff && U16(b, p) >= U32(b, 0x60)) { b[p] = 0xff; b[p + 1] = 0xff; }
+            if (U16(b, p) != 0xffff && U16(b, p) >= U32(b, 0x60)) { b[p] = 0xff; b[p + 1] = 0xff; applied |= kFixTransformLookup; }
         }
     }
     // SXC: Retail stores some events' times out of order (Lorthemar's $CST in animation 508: 267, then 0), which
@@ -1106,6 +1209,7 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
                 if (std::is_sorted(times.begin(), times.end())) continue;
                 std::sort(times.begin(), times.end());
                 for (size_t j = 0; j < times.size(); ++j) Put(b, start + j * 4, times[j]);
+                applied |= kFixEventOrder;
             }
         }
     }
@@ -1116,6 +1220,7 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
     for (uint32_t i = 0; i < U32(b, 0x1c); ++i) {
         const size_t p = U32(b, 0x20) + size_t(i) * 64;
         if (U16(b, p + 16) > 0x7fff) return Fail(error, "Negative Retail animation frequency is unsupported");
+        if ((U32(b, p + 16) >> 16) || (U32(b, p + 28) >> 16)) applied |= kFixBlendTime;
         Put(b, p + 16, U16(b, p + 16));
         Put(b, p + 28, U16(b, p + 28));
     }
@@ -1145,6 +1250,7 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
         if (first(135) >= 0 && first(229) >= 0 && first(364) >= 0 && first(41) >= 0 && first(42) >= 0) {
             swapIds(41, 229);
             swapIds(42, 364);
+            applied |= kFixSwimFly;
         }
     }
     // SXC: the header's bounds cover every animation, and retail's newest reach far (the bodies' 1056-1062
@@ -1169,28 +1275,12 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
             any = true;
         }
         if (any && box[0] <= box[3] && box[1] <= box[4] && box[2] <= box[5]) {
+            const std::vector<uint8_t> before(b.begin() + 0xa0, b.begin() + 0xbc);
             for (int k = 0; k < 6; ++k) putF(0xa0 + k * 4, box[k]);
             const float dx = box[3] - box[0], dy = box[4] - box[1], dz = box[5] - box[2];
             putF(0xb8, 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz));
+            if (std::memcmp(before.data(), b.data() + 0xa0, before.size()) != 0) applied |= kFixBounds;
         }
-    }
-    // TXID replaces embedded filenames in modern models. Append stable virtual names;
-    // every other array retains its original payload-relative offset.
-    for (uint32_t i = 0; i < U32(b, 0x50); ++i) {
-        const size_t p = U32(b, 0x54) + size_t(i) * 16;
-        if (U32(b, p)) continue; // Replaceable textures are supplied by display info.
-        std::string name;
-        if (!files.textures.empty() && files.textures[i]) {
-            name = FileName(files.textures[i], ".blp");
-        } else {
-            if (!String(b, p + 8) || !U32(b, p + 8)) return Fail(error, "Texture has neither TXID nor filename");
-            name = std::string(SourcePrefix()) + std::string(reinterpret_cast<const char*>(b.data() + U32(b, p + 12)));
-        }
-        if (b.size() + name.size() + 1 > 128 * 1024 * 1024) return Fail(error, "Prepared model exceeds 128 MiB");
-        Put(b, p + 8, uint32_t(name.size() + 1));
-        Put(b, p + 12, uint32_t(b.size()));
-        b.insert(b.end(), name.begin(), name.end());
-        b.push_back(0);
     }
     // Retail's 0xFFFF opacity lookup denotes constant one. The legacy renderer
     // indexes every referenced opacity channel directly, so give it a real default track.
@@ -1198,6 +1288,7 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
     for (uint32_t i = 0; i < U32(b, 0x90); ++i)
         defaultWeight |= U16(b, U32(b, 0x94) + size_t(i) * 2) == 0xffff;
     if (defaultWeight) {
+        applied |= kFixOpacity;
         const uint32_t count = U32(b, 0x58), old = U32(b, 0x5c);
         if (count >= 0xffff) return Fail(error, "Too many opacity tracks");
         std::vector<uint8_t> weights(b.begin() + old, b.begin() + old + size_t(count) * 20);
@@ -1216,11 +1307,6 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
             }
         }
     }
-    // These versions share the validated fields above with the engine's M2Data. FlashWOW (native M2 reading): the version
-    // stays the file's (272-274): the engine reads retail's emitter and camera records as they are, and upgrades only
-    // v264 models' (CM2Shared::SxcUpgradeLegacyRecords).
-    if (b.size() < 312) b.resize(312); // M2Data includes the optional combiner descriptor.
-    prepared = std::move(b);
     return true;
 }
 
@@ -1540,7 +1626,13 @@ const RetailShader& RetailFirstTextureStandIn() {
     return kRetailUnknown;
 }
 
-bool PrepareSkin(std::vector<uint8_t>& b, const std::vector<uint8_t>& m, std::string& error, bool degradeShaders) {
+bool PrepareSkin(std::vector<uint8_t>& b, const std::vector<uint8_t>& m, std::string& error, bool degradeShaders,
+    uint32_t* applied) {
+    uint32_t fixes = 0;
+    struct Report {
+        uint32_t* to; const uint32_t& fixes;
+        ~Report() { if (to) *to = fixes; }
+    } report{applied, fixes};
     if (!Range(b, 0, 48) || !Range(m, 0, 0x130) || !Array(b, 4, 2) || !Array(b, 28, 48) || !Array(m, 0x3c, 48))
         return Fail(error, "Invalid SKIN arrays");
     // Retail leaves the old per-section influence count unused (zero). The legacy
@@ -1558,6 +1650,7 @@ bool PrepareSkin(std::vector<uint8_t>& b, const std::vector<uint8_t>& m, std::st
         }
         b[p + 16] = uint8_t(influences);
         b[p + 17] = 0;
+        if (influences) fixes |= kFixSkinInfluences;
     }
     if (!Array(b, 36, 24)) return Fail(error, "Invalid SKIN batches");
     // Retail's packed shader ids keep their index, tagged (RetailModel.h, kRetailPackedTag); the batch's
@@ -1572,7 +1665,10 @@ bool PrepareSkin(std::vector<uint8_t>& b, const std::vector<uint8_t>& m, std::st
             // WebWowViewerCpp's getPixelShaderId), so a third texture goes unused: the count is cut to two, where the
             // validation refused the model (the fire grasslines, 0x4011 with three; Seyri 2026-11-30).
             // A projected batch (flag 0x04) keeps three: retail draws it with proj_three_texture (SXC::ProjectedShader).
-            if (U16(b, p + 12) > ((b[p - 2] & 0x04) ? 3 : 2)) Put16(b, p + 12, (b[p - 2] & 0x04) ? 3 : 2);
+            if (U16(b, p + 12) > ((b[p - 2] & 0x04) ? 3 : 2)) {
+                Put16(b, p + 12, (b[p - 2] & 0x04) ? 3 : 2);
+                fixes |= kFixSkinTextureCounts;
+            }
             continue;
         }
         const uint16_t index = shader & 0x7FFF;
@@ -1580,11 +1676,13 @@ bool PrepareSkin(std::vector<uint8_t>& b, const std::vector<uint8_t>& m, std::st
         if (index > kRetailIndexMask || (!degradeShaders && !IsKnownRetailPacked(index)))
             return Fail(error, ("Retail packed shader is unknown: 0x" + HexWord(shader) + " in batch " + std::to_string(i) + " (textures " + std::to_string(U16(b, U32(b, 40) + size_t(i) * 24 + 14)) + ")").c_str());
         Put16(b, p, uint16_t(kRetailPackedTag | index));
+        fixes |= kFixSkinPackedShaders;
         // The engine's model shaders sample at most four textures; character layers carry up to six (0x801C
         // on the bodies). Those keep what draws them (retail's shaders, or the stand-in).
         if (U16(b, p + 12) > 4) {
             const RetailShader& entry = RetailPackedShader(index);
             Put16(b, p + 12, std::max<uint16_t>(1, entry.vertex && !entry.unavailable ? entry.textures : entry.standInTextures));
+            fixes |= kFixSkinTextureCounts;
         }
     }
     // Diagnostic: WOW_RETAIL_HIDE_BATCHES=1,5 drops those batch indices (of the original skin) from every Retail model.

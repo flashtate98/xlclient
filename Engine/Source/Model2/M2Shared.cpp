@@ -78,6 +78,13 @@ static bool IsRetailModel(const char* fileName) {
     return Retail::Source().Handles(fileName);
 }
 
+struct CM2Shared::SxcNativeModel {
+    std::vector<uint8_t> body;      // the MD20 payload, fixed, unrelocated
+    Retail::ModelFiles files;
+    uint32_t modelFixes = 0;
+    uint32_t skinFixes = 0;
+};
+
 // Whether the client has the shader file `Shaders\<kind>\<profile>\<name>.bls` in a profile the engine
 // loads (3_0, or 2_0 it falls back to): retail's shaders past 3.3.5's come from Cataclysm's files, deployed
 // loose by Tools/VulkanShaders --cata, and may be absent. Asked once per name.
@@ -1594,6 +1601,25 @@ int32_t CM2Shared::FinishLoadingSkinProfile(uint32_t size) {
     M2SkinProfile* skinData = this->m_skinData;
     uint8_t* base = reinterpret_cast<uint8_t*>(skinData);
 
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    // FlashWOW (native M2 reading): a natively read model's skin, as it is in the file, gets the transitional fixes the
+    // converter gives (Retail::PrepareSkin: influence counts, tagged packed shaders, texture counts) and its checks, in
+    // place, against the model's unrelocated payload.
+    if (this->m_sxcNative) {
+        std::vector<uint8_t> skin(base, base + size);
+        std::string error;
+        uint32_t fixes = 0;
+
+        if (!Retail::PrepareSkin(skin, this->m_sxcNative->body, error, true, &fixes) || skin.size() != size) {
+            M2Log("Retail skin profile can't be read natively: %s: %s", this->m_fileName, error.c_str());
+            return 0;
+        }
+
+        memcpy(base, skin.data(), size);
+        this->m_sxcNative->skinFixes |= fixes;
+    }
+#endif
+
     if (!M2Init(base, size, *data, skinData->m_vertices) || !M2Init(base, size, *data, skinData->m_indices) || !M2Init(base, size, *data, skinData->m_bones) || !M2Init(base, size, *data, skinData->m_skinSections) || !M2Init(base, size, *data, skinData->m_batches)) {
         M2Log("Corrupt skin profile data: %s", this->m_fileName);
         return 0;
@@ -1853,6 +1879,16 @@ int32_t CM2Shared::FinishLoadingLowPrioritySequence(uint32_t sequenceIndex, uint
             M2Log("Invalid Retail sequence chunks: %s (%d): %s", this->m_fileName, sequenceIndex, error.c_str());
             return 0;
         }
+
+        // FlashWOW (native M2 reading): a natively read model's .anim, as it is in the file, gets the converter's checks
+        // (Retail::ValidateAnimation); its chunks are read in place below.
+        const M2Sequence& sequence = this->m_data->m_sequences[sequenceIndex];
+
+        if (this->m_sxcNative && !(sequence.m_flags & 0x40) && !Retail::ValidateAnimation(std::vector<uint8_t>(buffer, buffer + size),
+                this->m_sxcNative->body, sequence.m_id, sequence.m_variationIndex, error)) {
+            M2Log("Invalid Retail sequence: %s (%d): %s", this->m_fileName, sequenceIndex, error.c_str());
+            return 0;
+        }
     }
 #endif
     if (wxl::seam::Listening(WXL_EV_ModelSequenceLoad)) {
@@ -1928,6 +1964,12 @@ void CM2Shared::SkinProfileLoadedCallback(void* param) {
 int32_t CM2Shared::LoadSkinProfile(uint32_t profile) {
     char fileName[260];
     MakeSkinFileName(this->m_fileName, profile, fileName);
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    // FlashWOW (native M2 reading): a natively read model's skins by their FileDataIDs (SFID).
+    if (this->m_sxcNative && profile < this->m_sxcNative->files.skins.size() && this->m_sxcNative->files.skins[profile]) {
+        snprintf(fileName, sizeof(fileName), "%s", Retail::FileName(this->m_sxcNative->files.skins[profile], ".skin").c_str());
+    }
+#endif
 
     SFileImpl* file;
 
@@ -2051,8 +2093,10 @@ int32_t CM2Shared::Initialize() {
 
     for (uint32_t i = 0; i < this->m_data->m_textures.m_count; i++) {
         M2Texture* texture = &this->m_data->m_textures[i];
+        // FlashWOW (native M2 reading): a natively read model's textures by their FileDataIDs (TXID).
+        const std::string sxcName = this->m_sxcNative && !texture->m_type ? this->SxcTextureName(i) : std::string();
 
-        if (texture->m_filename.m_count > 1) {
+        if (!sxcName.empty() || (!this->m_sxcNative && texture->m_filename.m_count > 1)) {
             CGxTexFlags texFlags;
             texFlags.m_filter = GxTex_LinearMipLinear;
             texFlags.m_wrapU = 1;
@@ -2064,7 +2108,8 @@ int32_t CM2Shared::Initialize() {
                 flags |= 0x30;
             }
 
-            this->m_textures[i] = TextureCreate(texture->m_filename.Data(), texFlags, &GetGlobalStatusObj(), flags);
+            this->m_textures[i] = TextureCreate(sxcName.empty() ? texture->m_filename.Data() : sxcName.c_str(), texFlags,
+                &GetGlobalStatusObj(), flags);
         } else {
             static const uint32_t white = 0xFFFFFFFF;
             this->m_textures[i] = TextureCreateSolid(*reinterpret_cast<const CImVector*>(&white));
@@ -2079,11 +2124,17 @@ int32_t CM2Shared::Initialize() {
 
 #if defined(WOWDECOMP_RETAIL_MODELS)
     // Not in the original: SXC, a retail model's emitters' own data (see m_sxcParticles).
-    this->m_sxcRetail = IsRetailModel(this->m_fileName);
+    this->m_sxcRetail = IsRetailModel(this->m_fileName) || this->m_sxcNative;
     this->m_sxcParticles.clear();
     std::vector<Retail::ParticleExtra> extras;
+    // FlashWOW (native M2 reading): a natively read model's own chunks; a converted one's, from the source.
+    const Retail::ModelFiles* nativeFiles = this->m_sxcNative ? &this->m_sxcNative->files : nullptr;
 
-    if (this->m_sxcRetail && Retail::Source().ParticleExtras(this->m_fileName, extras)) {
+    if (nativeFiles) {
+        extras = nativeFiles->particles;
+    }
+
+    if (this->m_sxcRetail && (nativeFiles ? !extras.empty() : Retail::Source().ParticleExtras(this->m_fileName, extras))) {
         this->m_sxcParticles.resize(extras.size());
 
         for (size_t i = 0; i < extras.size(); i++) {
@@ -2123,7 +2174,11 @@ int32_t CM2Shared::Initialize() {
     this->m_sxcEdgeFades.clear();
     std::vector<Retail::EdgeFade> fades;
 
-    if (this->m_sxcRetail && Retail::Source().EdgeFades(this->m_fileName, fades)) {
+    if (nativeFiles) {
+        fades = nativeFiles->edgeFades;
+    }
+
+    if (this->m_sxcRetail && (nativeFiles ? !fades.empty() : Retail::Source().EdgeFades(this->m_fileName, fades))) {
         this->m_sxcEdgeFades.resize(this->m_data->m_materials.m_count);
 
         for (const Retail::EdgeFade& fade : fades) {
@@ -2137,7 +2192,11 @@ int32_t CM2Shared::Initialize() {
     this->m_sxcDepthOpacities.clear();
     std::vector<Retail::DepthOpacity> opacities;
 
-    if (this->m_sxcRetail && Retail::Source().DepthOpacities(this->m_fileName, opacities)) {
+    if (nativeFiles) {
+        opacities = nativeFiles->depthOpacities;
+    }
+
+    if (this->m_sxcRetail && (nativeFiles ? !opacities.empty() : Retail::Source().DepthOpacities(this->m_fileName, opacities))) {
         this->m_sxcDepthOpacities.resize(this->m_data->m_materials.m_count);
 
         for (const Retail::DepthOpacity& entry : opacities) {
@@ -2163,7 +2222,22 @@ void CM2Shared::SxcLoadPhysics() {
     std::vector<uint8_t> bytes;
     std::string from, error;
 
-    if (this->m_sxcRetail && !Retail::Source().Physics(this->m_fileName, bytes, from, error) && !error.empty()) {
+    if (this->m_sxcNative) {
+        // FlashWOW (native M2 reading): its own PFDC or PFID, as Retail::LocalSource::Physics reads a converted model's.
+        const Retail::ModelFiles& files = this->m_sxcNative->files;
+
+        if (!files.physics.empty()) {
+            bytes = files.physics;
+            from = "PFDC";
+        } else if (files.physicsFile) {
+            from = "PFID " + std::to_string(files.physicsFile);
+
+            if (!Retail::Source().ReadFileDataId(files.physicsFile, bytes, error)) {
+                SXC::Log("physics: %s: %s can't be read: %s", this->m_fileName, from.c_str(), error.c_str());
+                bytes.clear();
+            }
+        }
+    } else if (this->m_sxcRetail && !Retail::Source().Physics(this->m_fileName, bytes, from, error) && !error.empty()) {
         SXC::Log("physics: %s: %s can't be read: %s", this->m_fileName, from.c_str(), error.c_str());
     }
 
@@ -2210,6 +2284,76 @@ void CM2Shared::SxcLoadPhysics() {
         notes.empty() ? "" : "; ", notes.c_str());
     this->m_sxcPhysics = std::move(data);
 #endif
+}
+
+// FlashWOW (native M2 reading, phase 2): a retail model file as it is (MD21; Retail::LocalSource serves it so with [Models]
+// NativeM2). Its chunks are read (Retail::ReadNativeModel: SFID, TXID, AFID, EXP2, EDGF, DBOC, PFDC / PFID), its MD20
+// payload, with the transitional fixes, replaces the file as m_data, and a copy stays as it is for the skins and
+// animations. Nothing happens for any other file; false (logged) when it can't be read.
+int32_t CM2Shared::SxcReadNative() {
+    this->m_sxcNative.reset();
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    if (this->m_fileSize < 8 || this->m_data->m_magic != 0x3132444D) {   // "MD21"
+        return 1;
+    }
+
+    auto native = std::make_shared<SxcNativeModel>();
+    std::string error;
+
+    if (!Retail::ReadNativeModel(reinterpret_cast<const uint8_t*>(this->m_data), this->m_fileSize, native->body, native->files,
+            native->modelFixes, error)) {
+        M2Log("Retail model can't be read natively: %s: %s", this->m_fileName, error.c_str());
+        return 0;
+    }
+
+    if (native->body.size() > 0x7FFFFFFF) {
+        M2Log("Retail model can't be read natively: %s: too large", this->m_fileName);
+        return 0;
+    }
+
+    const uint32_t size = static_cast<uint32_t>(native->body.size());
+    uint8_t* data = static_cast<uint8_t*>(SIMD::AllocA16(size, __FILE__, __LINE__));
+
+    if (!data) {
+        return 0;
+    }
+
+    memcpy(data, native->body.data(), size);
+    SIMD::FreeA16(this->m_data);
+    this->m_data = reinterpret_cast<M2Data*>(data);
+    this->m_fileSize = size;
+    this->m_sxcNative = std::move(native);
+#endif
+    return 1;
+}
+
+uint32_t CM2Shared::SxcTransitionalFixes() const {
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    if (this->m_sxcNative) {
+        return this->m_sxcNative->modelFixes | this->m_sxcNative->skinFixes;
+    }
+#endif
+    return 0;
+}
+
+std::string CM2Shared::SxcTextureName(uint32_t texture) const {
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    if (this->m_sxcNative && this->m_data && texture < this->m_data->m_textures.m_count) {
+        const std::vector<uint32_t>& ids = this->m_sxcNative->files.textures;
+
+        if (texture < ids.size() && ids[texture]) {
+            return Retail::FileName(ids[texture], ".blp");
+        }
+
+        const M2Array<char>& name = this->m_data->m_textures[texture].m_filename;
+
+        if (name.m_count > 1) {
+            return std::string(Retail::SourcePrefix()) + std::string(name.Data(), name.m_count - 1);
+        }
+    }
+#endif
+    (void)texture;
+    return std::string();
 }
 
 // FlashWOW (native M2 reading): the engine's emitter and camera records are retail's (M2Data.h). A 3.3.5 (v264) model's,
@@ -2335,6 +2479,10 @@ int32_t CM2Shared::FinishLoading() {
     SXC::Profiler::Scope sxcRow(s_row);
     if (this->m_flags & 1) {
         return 1;
+    }
+
+    if (!this->SxcReadNative()) {
+        return 0;
     }
 
     if (!this->SxcUpgradeLegacyRecords()) {
@@ -2634,6 +2782,17 @@ CM2SequenceLoad* CM2Shared::LoadLowPrioritySequence(uint16_t sequenceIndex) {
 
     char fileName[260];
     MakeAnimFileName(this->m_fileName, source->m_id, source->m_variationIndex, fileName);
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    // FlashWOW (native M2 reading): a natively read model's animations by their FileDataIDs (AFID).
+    if (this->m_sxcNative) {
+        for (const Retail::AnimationFile& anim : this->m_sxcNative->files.animations) {
+            if (anim.fileId && anim.id == source->m_id && anim.variation == source->m_variationIndex) {
+                snprintf(fileName, sizeof(fileName), "%s", Retail::FileName(anim.fileId, ".anim").c_str());
+                break;
+            }
+        }
+    }
+#endif
 
     SFileImpl* file;
 

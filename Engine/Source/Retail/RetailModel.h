@@ -108,6 +108,35 @@ bool MergeSkeleton(const std::vector<uint8_t>& child, const std::vector<uint8_t>
     std::vector<uint8_t>& merged, std::string& error);
 bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepared,
     ModelFiles& files, std::string& error, const std::vector<uint8_t>* skeleton = nullptr);
+
+// FlashWOW (native M2 reading, phase 2). Retail values the engine doesn't read as retail stores them yet are rewritten
+// in memory, once, while the model loads: the transitional fixes. Each one is retired in its own phase, as the engine
+// learns to read that value itself; m2LoadTest lists the ones each model still needed. The converter (PrepareModel,
+// PrepareSkin) runs the same fixes, so both paths draw alike.
+enum TransitionalFix : uint32_t {
+    kFixEmitters = 1u << 0,             // emitters: packed textures, compressed gravity, flags past 3.3.5's (LegacyParticles)
+    kFixEmittersDropped = 1u << 1,      // emitters left out (a model with a .skel; or unreadable)
+    kFixBlendModes = 1u << 2,           // material blend modes 8-14 to the closest legacy one, render flags past 3.3.5's
+    kFixRibbonTextures = 1u << 3,       // ribbons: the first texture only, no texture transform
+    kFixTransformLookup = 1u << 4,      // texture transform lookups past the model's transforms: none
+    kFixEventOrder = 1u << 5,           // event times out of order: sorted
+    kFixBlendTime = 1u << 6,            // sequences' blend time split in two (in / out): the incoming one
+    kFixSwimFly = 1u << 7,              // flight under 229 / 364 swapped onto 41 / 42
+    kFixBounds = 1u << 8,               // bounds: of the animations 3.3.5 plays (ids below 506)
+    kFixOpacity = 1u << 9,              // opacity lookup 0xFFFF (constant one): a real track added
+    kFixSkinInfluences = 1u << 16,      // skin: sections' influence counts, from the vertices
+    kFixSkinPackedShaders = 1u << 17,   // skin: packed shader ids tagged (kRetailPackedTag)
+    kFixSkinTextureCounts = 1u << 18,   // skin: batches' texture counts cut to what the shader samples
+};
+std::string TransitionalFixNames(uint32_t fixes);   // "emitters, bounds", empty for none
+const uint32_t* TransitionalFixList(size_t& count);  // every fix, in order
+// The model-level fixes, on an MD20 payload (offsets payload-relative). Also validates it as PrepareModel does.
+bool ApplyTransitionalFixes(std::vector<uint8_t>& body, ModelFiles& files, uint32_t& applied, std::string& error);
+// The engine's own read of a retail model file (MD21, as LocalSource serves it with [Models] NativeM2): the chunks
+// (SFID, TXID, AFID, EXP2, EDGF, DBOC, PFDC / PFID) into `files`, the MD20 payload into `body` with the transitional
+// fixes applied. Texture names are left to the engine (TXID). A model with a .skel fails: phase 3.
+bool ReadNativeModel(const uint8_t* bytes, size_t size, std::vector<uint8_t>& body, ModelFiles& files, uint32_t& applied,
+    std::string& error);
 // A skeleton that inherits sequences from a parent (Void Elf from Blood Elf) gets them appended after
 // its own, but the model's event tracks (sheathe, footsteps, spell casts) list only the child's own
 // sequences. Extend each event track to every sequence, taking the parent model's times for the
@@ -167,8 +196,9 @@ bool IsCataclysmModelShader(const char* name);
 // are in the file; a retail model's are decoded as retail does (CM2Shared::GetEffect), 3.3.5 models' by the
 // stock decoder. The vertex and pixel shader retail draws such a batch with.
 void RetailUnpackedShaders(uint32_t textureCount, uint16_t shader, const char** vertex, const char** pixel);
+// `applied`, where given, gets the transitional fixes the skin needed (kFixSkin*).
 bool PrepareSkin(std::vector<uint8_t>& bytes, const std::vector<uint8_t>& model,
-    std::string& error, bool degradeShaders = false);
+    std::string& error, bool degradeShaders = false, uint32_t* applied = nullptr);
 // Unwrap model-only AFM2 files. Preserve split skeleton chunks for category-specific relocation.
 bool StripAnimationChunk(std::vector<uint8_t>& bytes, std::string& error);
 bool ValidateAnimation(const std::vector<uint8_t>& bytes, const std::vector<uint8_t>& model,

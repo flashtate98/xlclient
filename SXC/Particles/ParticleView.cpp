@@ -119,12 +119,21 @@ namespace {
             index &= 0x1F;   // a retail emitter packs three 5-bit indices
         }
 
-        if (index >= data->m_textures.m_count || !data->m_textures[index].m_filename.m_count) {
+        if (index >= data->m_textures.m_count) {
             return std::string();
         }
 
-        const M2Array<char>& name = data->m_textures[index].m_filename;
-        std::string out(&name[0], name.m_count);
+        // FlashWOW (native M2 reading): a natively read model keeps its TXID out of the record; the engine's name for it.
+        std::string out = model->m_shared->SxcTextureName(index);
+
+        if (out.empty() && data->m_textures[index].m_filename.m_count) {
+            const M2Array<char>& name = data->m_textures[index].m_filename;
+            out.assign(&name[0], name.m_count);
+        }
+
+        if (out.empty()) {
+            return std::string();
+        }
 
         while (!out.empty() && out.back() == '\0') {
             out.pop_back();
