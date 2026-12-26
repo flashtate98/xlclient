@@ -208,38 +208,14 @@ bool Tracks(const std::vector<uint8_t>& b, const std::vector<uint8_t>* anim = nu
     return true;
 }
 
-// Retail cameras carry a spline FOV track. Constant tracks have an exact
-// representation in the engine camera. No source file is rewritten.
+// Retail cameras carry a spline FOV track. FlashWOW (native M2 reading): the engine's camera is retail's own record
+// (M2Data.h), field of view track and all, so the cameras are only checked here, not rewritten.
 bool Cameras(std::vector<uint8_t>& b, std::string& error) {
     if (!Array(b, 0x110, 116)) return Fail(error, "Invalid Retail camera array");
-    std::vector<uint8_t> cameras;
     for (uint32_t i = 0; i < U32(b, 0x110); ++i) {
-        const size_t p = U32(b, 0x114) + size_t(i) * 116, f = p + 96;
-        if (!Track(b, p + 12, 36) || !Track(b, p + 44, 36) || !Track(b, p + 76, 12) || !Track(b, f, 12))
+        const size_t p = U32(b, 0x114) + size_t(i) * 116;
+        if (!Track(b, p + 12, 36) || !Track(b, p + 44, 36) || !Track(b, p + 76, 12) || !Track(b, p + 96, 12))
             return Fail(error, "Invalid Retail camera track");
-        bool found = false; uint32_t fov = 0;
-        for (uint32_t j = 0; j < U32(b, f + 12); ++j) {
-            const size_t pair = U32(b, f + 16) + size_t(j) * 8;
-            if (!Array(b, pair, 12)) return Fail(error, "External camera FOV is unsupported");
-            for (uint32_t k = 0; k < U32(b, pair); ++k) {
-                const size_t key = U32(b, pair + 4) + size_t(k) * 12;
-                float value; const auto bits = U32(b, key); std::memcpy(&value, &bits, 4);
-                if (!std::isfinite(value) || value <= 0 || value >= 3.142f ||
-                    (found && fov != bits) || U32(b, key + 4) || U32(b, key + 8))
-                    return Fail(error, "Animated Retail camera FOV is not implemented yet");
-                fov = bits; found = true;
-            }
-        }
-        if (!found) return Fail(error, "Retail camera has no FOV value");
-        const size_t out = cameras.size(); cameras.resize(out + 100);
-        std::copy_n(b.begin() + p, 4, cameras.begin() + out);
-        Put(cameras, out + 4, fov);
-        std::copy_n(b.begin() + p + 4, 92, cameras.begin() + out + 8);
-    }
-    if (!cameras.empty()) {
-        while (b.size() % 4) b.push_back(0);
-        Put(b, 0x114, uint32_t(b.size()));
-        b.insert(b.end(), cameras.begin(), cameras.end());
     }
     return true;
 }
@@ -353,13 +329,13 @@ bool Validate(const std::vector<uint8_t>& b, const ModelFiles& files, std::strin
         {0x48, 40}, {0x50, 16}, {0x58, 20}, {0x60, 60}, {0x68, 2}, {0x70, 4},
         {0x78, 2}, {0x80, 2}, {0x88, 2}, {0x90, 2}, {0x98, 2}, {0xd8, 2},
         {0xe0, 12}, {0xe8, 12}, {0xf0, 40}, {0xf8, 2}, {0x100, 36}, {0x108, 156},
-        {0x110, 100}, {0x118, 2}, {0x120, 176}
+        {0x110, 116}, {0x118, 2}, {0x120, 176}   // FlashWOW: retail's 116-byte camera (the engine's own, M2Data.h)
     };
     for (const auto& f : fields)
         if (!Array(b, f.offset, f.stride)) return Fail(error, "M2 array exceeds payload size");
     for (uint32_t i = 0; i < U32(b, 0x110); ++i) {
-        const size_t p = U32(b, 0x114) + size_t(i) * 100;
-        if (!Track(b, p + 16, 36) || !Track(b, p + 48, 36) || !Track(b, p + 80, 12))
+        const size_t p = U32(b, 0x114) + size_t(i) * 116;
+        if (!Track(b, p + 12, 36) || !Track(b, p + 44, 36) || !Track(b, p + 76, 12) || !Track(b, p + 96, 12))
             return Fail(error, "Invalid camera track");
     }
     for (uint32_t i = 0; i < U32(b, 0x118); ++i) {
@@ -511,8 +487,10 @@ bool LegacyParticles(std::vector<uint8_t>& b, std::vector<ParticleExtra>& extras
     if (extras.size() < count) extras.resize(count);
 
     for (uint32_t i = 0; i < count; ++i) {
-        const size_t p = first + size_t(i) * 476;
-        const size_t retail = first + size_t(i) * 492;
+        // FlashWOW (native M2 reading): the engine's emitter is retail's own 492-byte record (M2Data.h), so the emitters
+        // stay where they are; only the fields below are still read for the extras or made readable in place.
+        const size_t p = first + size_t(i) * 492;
+        const size_t retail = p;
         ParticleExtra& extra = extras[i];
 
         // The 16 bytes past the legacy record (the scroll speeds), read before the move overwrites them.
@@ -523,7 +501,6 @@ bool LegacyParticles(std::vector<uint8_t>& b, std::vector<ParticleExtra>& extras
             extra.scrollRange[layer][1] = Fp69(U16(b, retail + 484 + layer * 4 + 2));
         }
 
-        if (i) std::memmove(&b[p], &b[retail], 476);
         uint32_t flags = U32(b, p + 4);
         extra.flags = flags;
 
@@ -542,7 +519,6 @@ bool LegacyParticles(std::vector<uint8_t>& b, std::vector<ParticleExtra>& extras
         if (textures && U16(b, p + 0x16) >= textures) Put16(b, p + 0x16, 0);
         extra.texScale[0] = TexScale(b[p + 0x2c]);
         extra.texScale[1] = TexScale(b[p + 0x2d]);
-        Put16(b, p + 0x2c, 0);                                // 3.3.5's particleType / headOrTail (unused by its emitter)
         if (b[p + 0x28] > 7) b[p + 0x28] = 4;                 // 7, blend add, is drawn as such
         if (b[p + 0x29] > 3) b[p + 0x29] = 2;
 
@@ -1240,9 +1216,9 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
             }
         }
     }
-    // These versions share the validated fields above with the engine's M2Data. This
-    // change is made only after unsupported layouts and dependencies have been rejected.
-    Put(b, 4, 264);
+    // These versions share the validated fields above with the engine's M2Data. FlashWOW (native M2 reading): the version
+    // stays the file's (272-274): the engine reads retail's emitter and camera records as they are, and upgrades only
+    // v264 models' (CM2Shared::SxcUpgradeLegacyRecords).
     if (b.size() < 312) b.resize(312); // M2Data includes the optional combiner descriptor.
     prepared = std::move(b);
     return true;

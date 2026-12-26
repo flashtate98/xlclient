@@ -1726,7 +1726,8 @@ int32_t M2Init<M2Camera>(uint8_t* base, uint32_t size, const M2Data& data, M2Arr
     for (uint32_t i = 0; i < array.m_count; i++) {
         M2Camera* camera = &array[i];
 
-        if (!M2Init(base, size, data, camera->m_positions) || !M2Init(base, size, data, camera->m_targetPositions) || !M2Init(base, size, data, camera->m_roll)) {
+        if (!M2Init(base, size, data, camera->m_positions) || !M2Init(base, size, data, camera->m_targetPositions) || !M2Init(base, size, data, camera->m_roll)
+            || !M2Init(base, size, data, camera->m_fieldOfView)) {  // FlashWOW: retail's camera (M2Data.h)
             return 0;
         }
     }
@@ -1829,7 +1830,9 @@ int32_t M2Init(uint8_t* base, uint32_t size, M2Data& data) {
         return 0;
     }
 
-    if (data.m_version < 0x108 || data.m_version > 0x108) {
+    // FlashWOW (native M2 reading): 264 (3.3.5) through 274 (retail). The records are retail's (M2Data.h); a v264 model's
+    // emitters and cameras were upgraded to them before this (CM2Shared::SxcUpgradeLegacyRecords).
+    if (data.m_version < 0x108 || data.m_version > 0x112) {
         return 0;
     }
 
@@ -2209,6 +2212,121 @@ void CM2Shared::SxcLoadPhysics() {
 #endif
 }
 
+// FlashWOW (native M2 reading): the engine's emitter and camera records are retail's (M2Data.h). A 3.3.5 (v264) model's,
+// still unrelocated (its offsets from the file's start), get moved into new arrays past the file's end in retail's
+// layout:
+//   - each 476-byte emitter becomes 492: the same fields, then retail's 16 bytes of multi-texture scroll, zeroed; 0x2C /
+//     0x2D, 3.3.5's particleType / headOrTail (its emitter never read them), are zeroed too, being retail's UV scales.
+//   - each 100-byte camera becomes 116: the constant field of view at 0x04 drops out (everything after moves down
+//     four) and becomes the track at 0x60, one key at time 0 for each sequence kept in the file (an empty list for one
+//     kept in an .anim file, which the camera never had keys in).
+// False when either array doesn't fit the file. Nothing happens for other versions, or without emitters and cameras.
+int32_t CM2Shared::SxcUpgradeLegacyRecords() {
+    if (this->m_fileSize < sizeof(M2Data) || this->m_data->m_magic != 0x3032444D || this->m_data->m_version != 0x108) {
+        return 1;
+    }
+
+    const uint8_t* old = reinterpret_cast<const uint8_t*>(this->m_data);
+    const uint32_t size = this->m_fileSize;
+    const uint32_t particles = this->m_data->m_particles.m_count, particleAt = this->m_data->m_particles.m_offset;
+    const uint32_t cameras = this->m_data->m_cameras.m_count, cameraAt = this->m_data->m_cameras.m_offset;
+    const uint32_t sequences = this->m_data->m_sequences.m_count, sequenceAt = this->m_data->m_sequences.m_offset;
+    constexpr uint32_t kOldParticle = 476, kOldCamera = 100;
+
+    if (!particles && !cameras) {
+        return 1;
+    }
+
+    auto fits = [size](uint64_t at, uint64_t count, uint64_t stride) { return at <= size && count * stride <= size - at; };
+
+    if ((particles && !fits(particleAt, particles, kOldParticle)) || (cameras && !fits(cameraAt, cameras, kOldCamera))
+        || (cameras && !fits(sequenceAt, sequences, sizeof(M2Sequence)))) {
+        return 0;
+    }
+
+    auto inFile = [&](uint32_t s) { return (reinterpret_cast<const M2Sequence*>(old + sequenceAt)[s].m_flags & 0x20) != 0; };
+    uint32_t kept = 0;
+
+    for (uint32_t s = 0; cameras && s < sequences; s++) {
+        kept += inFile(s) ? 1 : 0;
+    }
+
+    // Past the file: the emitters, the cameras, then per camera its lists (times, keys) and the keys of the kept sequences.
+    const uint32_t start = (size + 15) & ~15u;
+    const uint32_t perCamera = sequences * 16 + kept * (4 + sizeof(M2SplineKey<float>));
+    const uint64_t total = uint64_t(start) + uint64_t(particles) * sizeof(M2Particle) + uint64_t(cameras) * (sizeof(M2Camera) + perCamera);
+
+    if (total > 0x7FFFFFFF) {
+        return 0;
+    }
+
+    uint8_t* data = static_cast<uint8_t*>(SIMD::AllocA16(static_cast<uint32_t>(total), __FILE__, __LINE__));
+
+    if (!data) {
+        return 0;
+    }
+
+    memcpy(data, old, size);
+    memset(data + size, 0, static_cast<size_t>(total) - size);
+    uint32_t at = start;
+    M2Data* header = reinterpret_cast<M2Data*>(data);
+
+    if (particles) {
+        header->m_particles.m_offset = at;
+
+        for (uint32_t i = 0; i < particles; i++, at += sizeof(M2Particle)) {
+            memcpy(data + at, old + particleAt + size_t(i) * kOldParticle, kOldParticle);
+            data[at + 0x2C] = data[at + 0x2D] = 0;
+        }
+    }
+
+    if (cameras) {
+        header->m_cameras.m_offset = at;
+        uint32_t lists = at + cameras * sizeof(M2Camera);
+
+        for (uint32_t i = 0; i < cameras; i++, at += sizeof(M2Camera)) {
+            const uint8_t* from = old + cameraAt + size_t(i) * kOldCamera;
+            float fov;
+            memcpy(data + at, from, 4);                     // type
+            memcpy(&fov, from + 4, 4);
+            memcpy(data + at + 4, from + 8, kOldCamera - 8);  // far, near, the tracks and bases: each four lower
+
+            M2Camera* camera = reinterpret_cast<M2Camera*>(data + at);
+            M2Track<M2SplineKey<float> >& track = camera->m_fieldOfView;
+            track.m_trackType = static_cast<M2TRACKTYPE>(0);
+            track.m_loopIndex = 0xFFFF;
+            track.m_sequenceTimes.m_count = sequences;
+            track.m_sequenceTimes.m_offset = lists;
+            track.m_sequenceKeys.m_count = sequences;
+            track.m_sequenceKeys.m_offset = lists + sequences * 8;
+            uint32_t keys = lists + sequences * 16;
+
+            for (uint32_t s = 0; s < sequences; s++) {
+                if (!inFile(s)) {
+                    continue;                               // an empty list: zeroed above
+                }
+
+                uint32_t* times = reinterpret_cast<uint32_t*>(data + lists + size_t(s) * 8);
+                uint32_t* values = reinterpret_cast<uint32_t*>(data + lists + sequences * 8 + size_t(s) * 8);
+                times[0] = 1;
+                times[1] = keys;                            // one time, 0 (zeroed above)
+                values[0] = 1;
+                values[1] = keys + 4;
+                M2SplineKey<float>* key = reinterpret_cast<M2SplineKey<float>*>(data + keys + 4);
+                key->m_value = fov;
+                keys += 4 + sizeof(M2SplineKey<float>);
+            }
+
+            lists = keys;
+        }
+    }
+
+    SIMD::FreeA16(this->m_data);
+    this->m_data = header;
+    this->m_fileSize = static_cast<uint32_t>(total);
+    return 1;
+}
+
 // INLINED
 int32_t CM2Shared::FinishLoading() {
     WXL_POINT_5(this); // wxl.point
@@ -2217,6 +2335,11 @@ int32_t CM2Shared::FinishLoading() {
     SXC::Profiler::Scope sxcRow(s_row);
     if (this->m_flags & 1) {
         return 1;
+    }
+
+    if (!this->SxcUpgradeLegacyRecords()) {
+        M2Log("Corrupt model data: %s (its particle emitter or camera arrays don't fit the file)", this->m_fileName);
+        return 0;
     }
 
     if (!M2Init(reinterpret_cast<uint8_t*>(this->m_data), this->m_fileSize, *this->m_data)) {

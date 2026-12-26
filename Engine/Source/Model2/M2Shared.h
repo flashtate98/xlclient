@@ -116,6 +116,7 @@ class CM2Shared {
     // instances, which keep their own simulation state.
     std::shared_ptr<const M2Physics::Data> m_sxcPhysics;
     void SxcLoadPhysics();
+    int32_t SxcUpgradeLegacyRecords();  // FlashWOW (native M2 reading): a v264 model's emitters and cameras to retail's records
     // Not in the original: SXC. A retail (MD21) model, served by Retail::LocalSource; set in Initialize, read where
     // asking the source each frame would cost (its batches' shaders and texture matrices follow retail).
     bool m_sxcRetail = false;

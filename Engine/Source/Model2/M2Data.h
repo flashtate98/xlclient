@@ -190,18 +190,23 @@ class M2Light {
     /* 0088 */ M2Track<uint8_t> m_visibility;
 };
 
+// FlashWOW (native M2 reading): retail's camera, the engine's own record since 2026-12-26. 3.3.5's (v264) had the field of
+// view as a constant float at 0x04; retail animates it as a spline track after the roll, and every offset from 0x04 on
+// moved down by four. A v264 model's cameras are upgraded to this layout at load (CM2Shared::SxcUpgradeLegacyRecords),
+// its field of view becoming a one-key list per sequence.
 class M2Camera {
     public:
     /* 0000 */ uint32_t m_type;
-    /* 0004 */ float m_fieldOfView;
-    /* 0008 */ float m_farClip;
-    /* 000C */ float m_nearClip;
-    /* 0010 */ M2Track<M2SplineKey<C3Vector> > m_positions;
-    /* 0024 */ C3Vector m_positionBase;
-    /* 0030 */ M2Track<M2SplineKey<C3Vector> > m_targetPositions;
-    /* 0044 */ C3Vector m_targetPositionBase;
-    /* 0050 */ M2Track<M2SplineKey<float> > m_roll;
+    /* 0004 */ float m_farClip;
+    /* 0008 */ float m_nearClip;
+    /* 000C */ M2Track<M2SplineKey<C3Vector> > m_positions;
+    /* 0020 */ C3Vector m_positionBase;
+    /* 002C */ M2Track<M2SplineKey<C3Vector> > m_targetPositions;
+    /* 0040 */ C3Vector m_targetPositionBase;
+    /* 004C */ M2Track<M2SplineKey<float> > m_roll;
+    /* 0060 */ M2Track<M2SplineKey<float> > m_fieldOfView;   // radians, as 3.3.5's float was
 };
+static_assert(sizeof(M2Camera) == 0x74, "retail's camera record");
 
 class M2Ribbon {
     public:
@@ -238,7 +243,9 @@ class M2Particle {
     /* 0028 */ M2PARTICLEBLENDMODE m_blendMode;
     /* 0029 */ uint8_t m_emitterType;
     /* 002A */ uint16_t m_colorIndex;
-    /* 002C */ uint16_t unused_002C;
+    // FlashWOW (native M2 reading): retail's multi-texture UV scale of the second and third textures (5.5 fixed point:
+    // low five bits / 32 + the rest). 3.3.5 stored particleType / headOrTail here, which its emitter never read.
+    /* 002C */ uint8_t m_multiTexScale[2];
     /* 002E */ int16_t m_priorityPlane;
     /* 0030 */ uint16_t m_rows;
     /* 0032 */ uint16_t m_cols;
@@ -279,7 +286,14 @@ class M2Particle {
     /* 01BC */ float m_followScale2;
     /* 01C0 */ M2Array<C3Vector> m_spline;
     /* 01C8 */ M2Track<uint8_t> m_visibilityTrack;
+    // FlashWOW (native M2 reading): retail's emitter is 3.3.5's with these 16 bytes after it, the engine's own record since
+    // 2026-12-26: the second and third textures' UV speed per particle, mid + range x random -1..1, each an (x, y) pair of
+    // fp 6.9 values (a sign bit, six integer bits, nine fraction bits). A v264 model's emitters are upgraded to this
+    // stride at load with these zeroed (CM2Shared::SxcUpgradeLegacyRecords).
+    /* 01DC */ uint16_t m_multiTexScrollMid[2][2];
+    /* 01E4 */ uint16_t m_multiTexScrollRange[2][2];
 };
+static_assert(sizeof(M2Particle) == 0x1EC, "retail's particle emitter record");
 
 class M2Batch {
     public:

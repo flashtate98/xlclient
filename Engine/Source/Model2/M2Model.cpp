@@ -181,6 +181,23 @@ static const C44Matrix& BoneForCombo(const CM2Model* model, const M2Data* data, 
     return s_fallback;
 }
 
+// FlashWOW (native M2 reading): a camera's field of view at rest: the first key of its track in the file (a sequence kept in
+// an .anim file has its keys there, and may not be loaded), else 0 (CM2Model's camera setup then skips the camera, as
+// 3.3.5 did for a field of view out of range).
+static float M2CameraRestFieldOfView(const M2Data& data, const M2Camera& camera) {
+    const M2Track<M2SplineKey<float> >& track = camera.m_fieldOfView;
+
+    for (uint32_t s = 0; s < track.m_sequenceTimes.m_count; s++) {
+        const bool inFile = track.m_loopIndex != 0xFFFF || (s < data.m_sequences.m_count && (data.m_sequences[s].m_flags & 0x20));
+
+        if (inFile && track.m_sequenceKeys[s].m_count) {
+            return track.m_sequenceKeys[s][0].m_value;
+        }
+    }
+
+    return 0.0f;
+}
+
 // VERIFY: 35d86a94 auto
 // OFFSET: 0x00823D50
 void CModelBatchList::Add(CM2Model* model, uint32_t batchIndex) {
@@ -2684,6 +2701,7 @@ void CM2Model::AnimateST() {
         CameraSetCoord(camera->m_camera, 8, target * this->m_matrixF4 * this->m_scene->m_viewInv);
 
         CameraSetFloat(camera->m_camera, 5, camera->m_rollTrack.m_currentValue);
+        CameraSetFloat(camera->m_camera, 4, camera->m_fovTrack.m_currentValue);  // FlashWOW: retail's animated field of view
     }
 
     uint32_t time = this->m_scene->m_time;
@@ -5864,6 +5882,14 @@ void CM2Model::AnimateMT(const C44Matrix* view, const C3Vector& diffuse, const C
             float zero = 0.0f;
             M2AnimateSplineTrack<M2SplineKey<float>, float>(this, this->m_bones, cameraData->m_roll, camera->m_rollTrack, zero);
         }
+
+        // FlashWOW (native M2 reading): retail's field of view, animated as the roll is; held at rest otherwise.
+        count = cameraData->m_fieldOfView.m_sequenceTimes.m_count;
+
+        if (count > 1 || (count == 1 && cameraData->m_fieldOfView.m_sequenceTimes[0].m_count > this->m_uint90)) {
+            float rest = M2CameraRestFieldOfView(*data, *cameraData);
+            M2AnimateSplineTrack<M2SplineKey<float>, float>(this, this->m_bones, cameraData->m_fieldOfView, camera->m_fovTrack, rest);
+        }
     }
 
     for (uint32_t i = 0; i < data->m_ribbons.m_count; i++) {
@@ -7470,9 +7496,13 @@ int32_t CM2Model::InitializeLoaded() {
         for (uint32_t i = 0; i < data->m_cameras.m_count; i++) {
             M2Camera* cameraData = &data->m_cameras[i];
             CCamera* camera = CameraCreate();
+            // FlashWOW (native M2 reading): retail's field of view is a track (M2Data.h); at rest it is its first key in
+            // the file, and M2ModelCamera::m_fovTrack follows the animation from there.
+            const float fieldOfView = M2CameraRestFieldOfView(*data, *cameraData);
+            this->m_cameras[i].m_fovTrack.m_currentValue = fieldOfView;
 
-            if (!(cameraData->m_fieldOfView > 0.0f) || cameraData->m_fieldOfView >= 3.1415927f) {
-                DebugLog("\"%s\", %s = %g", "shared->fieldOfView > 0.0f && shared->fieldOfView < PI", "shared->fieldOfView", static_cast<double>(cameraData->m_fieldOfView));
+            if (!(fieldOfView > 0.0f) || fieldOfView >= 3.1415927f) {
+                DebugLog("\"%s\", %s = %g", "shared->fieldOfView > 0.0f && shared->fieldOfView < PI", "shared->fieldOfView", static_cast<double>(fieldOfView));
                 break;
             }
 
@@ -7481,7 +7511,7 @@ int32_t CM2Model::InitializeLoaded() {
                 break;
             }
 
-            CameraSetFloat(camera, 4, cameraData->m_fieldOfView);
+            CameraSetFloat(camera, 4, fieldOfView);
             CameraSetFloat(camera, 3, cameraData->m_nearClip);
             CameraSetFloat(camera, 2, cameraData->m_farClip);
             this->m_cameras[i].m_camera = camera;

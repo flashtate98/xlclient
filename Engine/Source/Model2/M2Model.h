@@ -465,6 +465,7 @@ class M2ModelCamera {
     /* 0014 */ M2ModelTrack<C3Vector> m_targetTrack;
     /* 0028 */ M2ModelTrack<float> m_rollTrack;
     /* 0034 */ CCamera* m_camera;
+    M2ModelTrack<float> m_fovTrack;     // FlashWOW (native M2 reading): retail's animated field of view (M2Camera)
 };
 
 class M2ModelColor {
