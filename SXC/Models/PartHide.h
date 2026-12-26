@@ -5,7 +5,7 @@
 
 class CM2Model;
 class CParticleEmitter2;
-struct M2Batch;
+class M2Batch;
 
 // FlashWOW: finding which part of a model draws something (spell models first). Two console commands:
 //   m2Hide <part of a model's name> <batch | emitter | ribbon> <index[,index...] | all>
