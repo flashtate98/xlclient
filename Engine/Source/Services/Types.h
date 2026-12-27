@@ -27,6 +27,13 @@ class CAsyncObject {
     /* 0025 */ int8_t m_char25;
     /* 0026 */ uint16_t m_padding;
     /* 0028 */ TSLink<CAsyncObject> m_link;
+    // Not in the original (FlashWOW): work done on the reader thread right after a successful read, before the main
+    // thread sees the object (CM2Shared: a retail model read natively, SxcNativeThreadWork), with its state, freed with the
+    // object by m_sxcWorkFree (AsyncFileReadDestroyObject, AsyncFile::Cancel). The work reads m_buffer and m_sxcWork only:
+    // a cancelled object's m_userArg no longer names its owner.
+    void (*m_sxcThreadWork)(CAsyncObject*);
+    void* m_sxcWork;
+    void (*m_sxcWorkFree)(void*);
 
     int32_t IsPending();
 };

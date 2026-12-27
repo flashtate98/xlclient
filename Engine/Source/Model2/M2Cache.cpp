@@ -422,13 +422,16 @@ CM2Shared* CM2Cache::CreateShared(const char* name, uint32_t flags) {
         return nullptr;
     }
 
+    // Not in the original: named before it loads (FlashWOW: a natively read model's work on the reader thread takes its
+    // name then, CM2Shared::Load), not after.
+    strcpy(shared->m_fileName, path);
+
     if (!shared->Load(file, flags & 4, &boundingBox)) {
         SFileCloseFile(file);
         delete shared;
         return nullptr;
     }
 
-    strcpy(shared->m_fileName, path);
     shared->m_fileNameHash = hash;
     shared->m_fileNameWithoutPath = strrchr(shared->m_fileName, '.');
 

@@ -126,6 +126,14 @@ class CM2Shared {
     struct SxcNativeModel;
     std::shared_ptr<SxcNativeModel> m_sxcNative;
     int32_t SxcReadNative();                    // in FinishLoading, before anything else reads m_data
+    // FlashWOW (native M2 reading): the native read's work (SxcPrepareNative: the model's chunks, its skeletons combined, the
+    // inherited events, the payload), done on the reader thread right after the file is read (SxcNativeThreadWork, from
+    // Load: CAsyncObject::m_sxcThreadWork) and handed over when it has loaded (LoadSucceededCallback); SxcReadNative adopts
+    // it, or does it there when it wasn't done.
+    struct SxcNativeWork;
+    std::shared_ptr<SxcNativeWork> m_sxcPrepared;
+    static void SxcPrepareNative(const char* fileName, const uint8_t* raw, uint32_t size, SxcNativeWork& work);
+    static void SxcNativeThreadWork(CAsyncObject* object);
     bool SxcReadNatively() const { return m_sxcNative != nullptr; }
     // FlashWOW (native M2 reading): the bounds the engine sizes, culls and places by. The header's cover every animation,
     // and a retail model's newest ones reach far (the bodies' 1056-1062 sweep 9 yd out: a radius of 15.5 against 1-2 for

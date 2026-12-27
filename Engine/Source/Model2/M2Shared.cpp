@@ -1,6 +1,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <malloc.h>
@@ -40,6 +41,7 @@
 #include "Engine/Source/Retail/RetailModel.h"
 #endif
 #include "WarcraftXL/Seams.h"
+#include "SXC/Settings/Settings.h"  // FlashWOW: [Models] BackgroundNativeRead
 #include "WarcraftXL/Points.h"
 #include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's loading rows
 
@@ -85,6 +87,45 @@ struct CM2Shared::SxcNativeModel {
     Retail::ModelFiles files;
     uint32_t modelFixes = 0;
     uint32_t skinFixes = 0;
+};
+
+#if defined(WOWDECOMP_RETAIL_MODELS)
+// FlashWOW: [Models] BackgroundNativeRead (read once): a retail model's native read done on the reader thread (on), or on the
+// main thread when it has loaded (off, as before).
+static bool SxcBackgroundNative() {
+    static SXC::Settings::Bool s_setting("Models", "BackgroundNativeRead", true, "Background native reading (retail models)",
+        "A retail model's native read (its skeletons combined, its inherited events, its payload) is done by the background "
+        "loader right after the file is read, not on the main thread. Needs a restart.");
+    static const bool s_on = s_setting.Get();
+    return s_on;
+}
+#endif
+
+// FlashWOW (native M2 reading): the native read's result, worked out on the reader thread (or the main thread) by
+// SxcPrepareNative, adopted by SxcReadNative.
+struct CM2Shared::SxcNativeWork {
+    std::string fileName;
+    bool done = false;      // SxcPrepareNative ran
+    bool native = false;    // an MD21 file, read natively
+    bool ok = false;        // and read
+    uint8_t* data = nullptr;    // the payload, 16-aligned (SIMD::AllocA16), for m_data
+    uint32_t size = 0;
+    std::shared_ptr<SxcNativeModel> model;
+    std::vector<std::string> log;   // M2Log lines, written on the main thread
+
+    SxcNativeWork() = default;
+    SxcNativeWork(const SxcNativeWork&) = delete;
+    SxcNativeWork& operator=(const SxcNativeWork&) = delete;
+    ~SxcNativeWork() { SIMD::FreeA16(data); }
+
+    void Log(const char* format, ...) {
+        char line[1024];
+        va_list args;
+        va_start(args, format);
+        vsnprintf(line, sizeof(line), format, args);
+        va_end(args);
+        log.emplace_back(line);
+    }
 };
 
 // Whether the client has the shader file `Shaders\<kind>\<profile>\<name>.bls` in a profile the engine
@@ -2306,9 +2347,79 @@ void CM2Shared::SxcLoadPhysics() {
 int32_t CM2Shared::SxcReadNative() {
     this->m_sxcNative.reset();
 #if defined(WOWDECOMP_RETAIL_MODELS)
-    if (this->m_fileSize < 8 || this->m_data->m_magic != 0x3132444D) {   // "MD21"
+    // Done on the reader thread when it read the file (SxcNativeThreadWork), else here.
+    std::shared_ptr<SxcNativeWork> prepared = std::move(this->m_sxcPrepared);
+    SxcNativeWork here;
+    SxcNativeWork* work = prepared && prepared->done ? prepared.get() : &here;
+
+    if (work == &here) {
+        SxcPrepareNative(this->m_fileName, reinterpret_cast<const uint8_t*>(this->m_data), this->m_fileSize, here);
+    }
+
+    for (const auto& line : work->log) {
+        M2Log("%s", line.c_str());
+    }
+
+    if (!work->native) {
         return 1;
     }
+
+    if (!work->ok) {
+        return 0;
+    }
+
+    SIMD::FreeA16(this->m_data);
+    this->m_data = reinterpret_cast<M2Data*>(work->data);
+    this->m_fileSize = work->size;
+    work->data = nullptr;
+    this->m_sxcNative = std::move(work->model);
+#endif
+    return 1;
+}
+
+// FlashWOW (native M2 reading): the reader thread, right after it read the file (CAsyncObject::m_sxcThreadWork, set by
+// Load). Only the read bytes and the work's own state are used: a cancelled load's model may be gone already.
+void CM2Shared::SxcNativeThreadWork(CAsyncObject* object) {
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    auto* work = static_cast<SxcNativeWork*>(object->m_sxcWork);
+
+    if (!work || work->done) {
+        return;
+    }
+
+    SxcPrepareNative(work->fileName.c_str(), static_cast<const uint8_t*>(object->m_buffer), object->m_size, *work);
+#else
+    (void)object;
+#endif
+}
+
+// FlashWOW (native M2 reading, phase 2): a retail model file as it is (MD21; Retail::LocalSource serves it so with [Models]
+// NativeM2). Its chunks are read (Retail::ReadNativeModel: SFID, TXID, AFID, EXP2, EDGF, DBOC, PFDC / PFID), its MD20
+// payload, with the transitional fixes, becomes `work.data` (16-aligned, for m_data), and a copy stays as it is for the
+// skins and animations (`work.model`). Nothing for any other file (`work.native` false); `work.ok` false when it can't be
+// read. Runs on the reader thread or the main thread: what it has to say goes to `work.log`, written by SxcReadNative.
+void CM2Shared::SxcPrepareNative(const char* fileName, const uint8_t* raw, uint32_t fileSize, SxcNativeWork& work) {
+    work.done = true;
+    work.native = false;
+    work.ok = false;
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    uint32_t magic = 0;
+
+    if (fileSize >= 8) {
+        memcpy(&magic, raw, 4);
+    }
+
+    if (magic != 0x3132444D) {   // "MD21"
+        return;
+    }
+
+    work.native = true;
+    // SXC: profiler rows (main thread only: nothing on the reader thread, or while the profiler is off)
+    static const int s_rowRead = SXC::Profiler::Register("loading: native M2s read", SXC::Profiler::kCpuOnly);
+    static const int s_rowFetch = SXC::Profiler::Register("loading: native skeletons fetched", SXC::Profiler::kCpuOnly);
+    static const int s_rowMerge = SXC::Profiler::Register("loading: native skeletons combined", SXC::Profiler::kCpuOnly);
+    static const int s_rowEvents = SXC::Profiler::Register("loading: native inherited events", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcRead(s_rowRead);
 
     auto native = std::make_shared<SxcNativeModel>();
     std::string error;
@@ -2316,31 +2427,23 @@ int32_t CM2Shared::SxcReadNative() {
     // FlashWOW (native M2 reading, characters): a model with a .skel reads it too, and its parents' (SKPD): the files as they
     // are (LocalSource::SkeletonChain), combined here into the one skeleton the model animates with, from the top down: each
     // child keeps its own bones and sequences and takes the rest from its parent (Retail::MergeSkeleton).
-    const uint8_t* raw = reinterpret_cast<const uint8_t*>(this->m_data);
     Retail::ModelFiles inspected;
     std::vector<Retail::LocalSource::SkeletonFile> chain;
     std::vector<uint8_t> skeleton, parentSkeleton;
 
-    // SXC: profiler rows (main thread only; nothing while the profiler is off)
-    static const int s_rowRead = SXC::Profiler::Register("loading: native M2s read", SXC::Profiler::kCpuOnly);
-    static const int s_rowFetch = SXC::Profiler::Register("loading: native skeletons fetched", SXC::Profiler::kCpuOnly);
-    static const int s_rowMerge = SXC::Profiler::Register("loading: native skeletons combined", SXC::Profiler::kCpuOnly);
-    static const int s_rowEvents = SXC::Profiler::Register("loading: native inherited events", SXC::Profiler::kCpuOnly);
-    SXC::Profiler::Scope sxcRead(s_rowRead);
-
     // In place: its small chunks alone, not a copy of the whole file.
-    if (!Retail::InspectModel(raw, this->m_fileSize, inspected, error)) {
-        M2Log("Retail model can't be read natively: %s: %s", this->m_fileName, error.c_str());
-        return 0;
+    if (!Retail::InspectModel(raw, fileSize, inspected, error)) {
+        work.Log("Retail model can't be read natively: %s: %s", fileName, error.c_str());
+        return;
     }
 
     if (inspected.skeleton) {
         {
             SXC::Profiler::Scope sxcFetch(s_rowFetch);
 
-            if (!Retail::Source().SkeletonChain(this->m_fileName, inspected.skeleton, chain, error)) {
-                M2Log("Retail model can't be read natively: %s: its skeleton: %s", this->m_fileName, error.c_str());
-                return 0;
+            if (!Retail::Source().SkeletonChain(fileName, inspected.skeleton, chain, error)) {
+                work.Log("Retail model can't be read natively: %s: its skeleton: %s", fileName, error.c_str());
+                return;
             }
         }
 
@@ -2351,9 +2454,9 @@ int32_t CM2Shared::SxcReadNative() {
             std::vector<uint8_t> combined;
 
             if (!Retail::MergeSkeleton(chain[i].bytes, skeleton, combined, error)) {
-                M2Log("Retail model can't be read natively: %s: skeleton %u on its parent %u: %s", this->m_fileName,
-                    chain[i].id, chain[i + 1].id, error.c_str());
-                return 0;
+                work.Log("Retail model can't be read natively: %s: skeleton %u on its parent %u: %s", fileName, chain[i].id,
+                    chain[i + 1].id, error.c_str());
+                return;
             }
 
             if (i == 0) {
@@ -2364,10 +2467,10 @@ int32_t CM2Shared::SxcReadNative() {
         }
     }
 
-    if (!Retail::ReadNativeModel(raw, this->m_fileSize, native->body, native->files, native->modelFixes, error,
+    if (!Retail::ReadNativeModel(raw, fileSize, native->body, native->files, native->modelFixes, error,
             inspected.skeleton ? &skeleton : nullptr)) {
-        M2Log("Retail model can't be read natively: %s: %s", this->m_fileName, error.c_str());
-        return 0;
+        work.Log("Retail model can't be read natively: %s: %s", fileName, error.c_str());
+        return;
     }
 
     // A skeleton with a parent (Void Elf on Blood Elf) inherits sequences whose events (sheathe, footsteps) only the parent
@@ -2381,31 +2484,35 @@ int32_t CM2Shared::SxcReadNative() {
 
         if (Retail::Source().SkeletonModel(chain[1].id, parentModel, path, error) &&
             Retail::InheritEvents(native->body, parentModel, parentSkeleton, filled, error)) {
-            M2Log("%s: %u inherited event timelines from %s", this->m_fileName, filled, path.c_str());
+            work.Log("%s: %u inherited event timelines from %s", fileName, filled, path.c_str());
         } else {
-            M2Log("%s: inherited events not added (%s): %s", this->m_fileName, path.empty() ? "parent skeleton has no path" : path.c_str(), error.c_str());
+            work.Log("%s: inherited events not added (%s): %s", fileName, path.empty() ? "parent skeleton has no path" : path.c_str(),
+                error.c_str());
         }
     }
 
     if (native->body.size() > 0x7FFFFFFF) {
-        M2Log("Retail model can't be read natively: %s: too large", this->m_fileName);
-        return 0;
+        work.Log("Retail model can't be read natively: %s: too large", fileName);
+        return;
     }
 
     const uint32_t size = static_cast<uint32_t>(native->body.size());
     uint8_t* data = static_cast<uint8_t*>(SIMD::AllocA16(size, __FILE__, __LINE__));
 
     if (!data) {
-        return 0;
+        return;
     }
 
     memcpy(data, native->body.data(), size);
-    SIMD::FreeA16(this->m_data);
-    this->m_data = reinterpret_cast<M2Data*>(data);
-    this->m_fileSize = size;
-    this->m_sxcNative = std::move(native);
+    work.data = data;
+    work.size = size;
+    work.model = std::move(native);
+    work.ok = true;
+#else
+    (void)fileName;
+    (void)raw;
+    (void)fileSize;
 #endif
-    return 1;
 }
 
 void CM2Shared::SxcClampTextureCounts() {
@@ -2785,6 +2892,14 @@ void CM2Shared::LoadSucceededCallback(void* param) {
     }
 
     CM2Shared* shared = static_cast<CM2Shared*>(param);
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    // FlashWOW: the native read done on the reader thread (SxcNativeThreadWork) goes with the model. Not when a mod listens
+    // above: it may change the file's bytes first, and then the read is done again, here (SxcReadNative).
+    if (shared->m_asyncObject->m_sxcWork && !wxl::seam::Listening(WXL_EV_ModelLoad)) {
+        shared->m_sxcPrepared.reset(static_cast<SxcNativeWork*>(shared->m_asyncObject->m_sxcWork));
+        shared->m_asyncObject->m_sxcWork = nullptr;
+    }
+#endif
     AsyncFileReadDestroyObject(shared->m_asyncObject);
     shared->m_asyncObject = nullptr;
     shared->FinishLoading();
@@ -2837,6 +2952,17 @@ int32_t CM2Shared::Load(SFileImpl* file, int32_t flags, CAaBox* boundingBox) {
     this->m_asyncObject->m_userPostUnloadCallback = reinterpret_cast<void*>(&CM2Shared::LoadFailedCallback);
     this->m_asyncObject->m_isRead = 0;
     this->m_asyncObject->m_isProcessed = 0;
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    // FlashWOW (native M2 reading): a retail model's native read is done on the reader thread, right after the file is read
+    // (SxcNativeThreadWork). By its name, taken now (the cache names a model before it loads): the model may be gone by then.
+    if (Retail::NativeModels() && SxcBackgroundNative()) {
+        auto* work = new SxcNativeWork();
+        work->fileName = this->m_fileName;
+        this->m_asyncObject->m_sxcWork = work;
+        this->m_asyncObject->m_sxcWorkFree = [](void* state) { delete static_cast<SxcNativeWork*>(state); };
+        this->m_asyncObject->m_sxcThreadWork = &CM2Shared::SxcNativeThreadWork;
+    }
+#endif
     AsyncFileReadObject(this->m_asyncObject, 0);
 
     return 1;

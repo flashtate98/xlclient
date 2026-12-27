@@ -188,6 +188,17 @@ void AsyncFileReadAddStatusHandler(int32_t (*handler)()) {
 
 // VERIFY: 75b60811 manual
 // OFFSET: 0x004B9DE0
+// FlashWOW: the reader-thread work's state goes with its object (CAsyncObject::m_sxcWork).
+static void SxcFreeWork(CAsyncObject* object) {
+    if (object->m_sxcWork && object->m_sxcWorkFree) {
+        object->m_sxcWorkFree(object->m_sxcWork);
+    }
+
+    object->m_sxcThreadWork = nullptr;
+    object->m_sxcWork = nullptr;
+    object->m_sxcWorkFree = nullptr;
+}
+
 void AsyncFileReadDestroyObject(CAsyncObject* object) {
     g_queueLock.Enter();
 
@@ -208,6 +219,7 @@ void AsyncFileReadDestroyObject(CAsyncObject* object) {
         SFileCloseFile(object->m_file);
     }
 
+    SxcFreeWork(object);
     AsyncFileRead::s_asyncFileReadFreeList.LinkToHead(object);
     g_queueLock.Leave();
 }
@@ -234,6 +246,7 @@ int32_t AsyncFile::Cancel(CAsyncObject* object, void (*callback)(CAsyncObject*))
 
     SFileCloseFile(object->m_file);
     object->m_link.Unlink();
+    SxcFreeWork(object);
     AsyncFileRead::s_asyncFileReadFreeList.LinkToHead(object);
     g_queueLock.Leave();
 
@@ -357,6 +370,9 @@ CAsyncObject* AsyncFileReadAllocObject() {
     object->m_char25 = 0;
     object->m_queuedFrame = 0;
     object->m_priority = 126;
+    object->m_sxcThreadWork = nullptr;
+    object->m_sxcWork = nullptr;
+    object->m_sxcWorkFree = nullptr;
 
     return object;
 }
@@ -439,7 +455,9 @@ uint32_t STORMAPI AsyncFileReadThread(void* param) {
             thread->m_currentObject = object;
             g_queueLock.Leave();
 
-            for (int32_t retries = 10; retries; ) {
+            int32_t retries = 10;
+
+            for (; retries; ) {
                 if (SFile::IsStreamingMode() && object->m_file->m_type) {
                     SFile::MakeFileLocal(object->m_file, (object->m_priority > 127) + 1, true);
                 }
@@ -455,6 +473,11 @@ uint32_t STORMAPI AsyncFileReadThread(void* param) {
                     SErrGetErrorStr(SErrGetLastError(), error, sizeof(error));
                     DebugLog("AsyncFileReadThread() failed reading %s: %s", name, error);
                 }
+            }
+
+            // FlashWOW: the object's reader-thread work, once it's read (still current: nothing frees its buffer meanwhile).
+            if (retries && object->m_sxcThreadWork) {
+                object->m_sxcThreadWork(object);
             }
 
             g_queueLock.Enter();
