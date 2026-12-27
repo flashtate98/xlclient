@@ -1415,6 +1415,121 @@ uint32_t System_SFile::SearchHashTable(ARCHIVEREC* archive, const char* name, bo
 
 // VERIFY: a62931d4 manual
 // OFFSET: 0x00454120
+// FlashWOW: an open checks the game's folders for a loose copy of the file before the archives: once, and again for each
+// archive view (profiler, 2026-12-27, flying into Orgrimmar: 307 checks for 87 opens, 21 ms in one frame). For the files
+// models and maps are made of, each folder is listed once, at its first check, and later checks answer from that list (a
+// folder that doesn't exist: nothing in it). Anything else (interface, sounds, settings, caches) is checked on disk as
+// before, since some of those change while the game runs. Restart after adding a loose model, texture or map file.
+namespace {
+    std::string LooseKey(const char* path) {
+        std::string key(path);
+        for (char& c : key) {
+            c = c == '/' ? '\\' : static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        }
+        return key;
+    }
+
+    bool ListedKind(const std::string& key) {
+        static const char* const kKinds[] = {".m2", ".mdx", ".skin", ".anim", ".skel", ".phys", ".bone", ".blp", ".wmo", ".adt",
+            ".wdt", ".wdl", ".tex"};
+        const size_t dot = key.rfind('.'), slash = key.rfind('\\');
+
+        if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) {
+            return false;
+        }
+
+        for (const char* kind : kKinds) {
+            if (key.compare(dot, std::string::npos, kind) == 0) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    struct LooseFolder {
+        std::once_flag built;
+        std::unordered_set<std::string> files;   // names, lowercase
+        bool usable = false;
+    };
+
+    // 1: the folder lists the file, 0: it doesn't, -1: not known (check the disk).
+    int ListedLooseFile(const std::string& key) {
+        static std::mutex lock;
+        static std::unordered_map<std::string, std::unique_ptr<LooseFolder>> folders;
+        const size_t slash = key.rfind('\\');
+
+        if (slash == std::string::npos || slash == 0) {
+            return -1;
+        }
+
+        // A drive's root keeps its separator ("c:" alone is the drive's current folder).
+        const std::string directory = key.substr(0, slash) + (key[slash - 1] == ':' ? "\\" : "");
+        LooseFolder* folder;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            std::unique_ptr<LooseFolder>& slot = folders[directory];
+
+            if (!slot) {
+                slot.reset(new LooseFolder());
+            }
+
+            folder = slot.get();
+        }
+
+        std::call_once(folder->built, [&]() {
+            std::error_code error;
+            const std::filesystem::path base(directory);
+            const std::filesystem::file_status status = std::filesystem::status(base, error);
+
+            if (status.type() == std::filesystem::file_type::not_found) {
+                folder->usable = true;   // no such folder: nothing in it
+                return;
+            }
+
+            if (error || status.type() != std::filesystem::file_type::directory) {
+                return;
+            }
+
+            try {   // a name the code page can't hold throws from string(): then the folder isn't listed
+                std::filesystem::directory_iterator it(base, std::filesystem::directory_options::skip_permission_denied, error);
+
+                for (; !error && it != std::filesystem::directory_iterator(); it.increment(error)) {
+                    std::error_code kind;
+
+                    if (!it->is_directory(kind)) {
+                        folder->files.insert(LooseKey(it->path().filename().string().c_str()));
+                    }
+                }
+
+                folder->usable = !error;
+            } catch (...) {
+                folder->files.clear();
+            }
+        });
+
+        if (!folder->usable) {
+            return -1;
+        }
+
+        return folder->files.count(key.substr(slash + 1)) ? 1 : 0;
+    }
+
+    bool LooseFileExists(const char* path) {
+        const std::string key = LooseKey(path);
+
+        if (ListedKind(key)) {
+            const int listed = ListedLooseFile(key);
+
+            if (listed >= 0) {
+                return listed == 1;
+            }
+        }
+
+        return Blizzard::File::Exists(path) == 1;
+    }
+}
+
 bool System_SFile::CheckFileExistsOnDisk(const char* name, uint32_t flags, char* result) {
     char buffer[260];
 
@@ -1435,7 +1550,7 @@ bool System_SFile::CheckFileExistsOnDisk(const char* name, uint32_t flags, char*
     if (flags & 2) {
         ConvertRelativePathName(Blizzard::String::FindFilename(name), result);
 
-        if (Blizzard::File::Exists(result) == 1) {
+        if (LooseFileExists(result)) {
             return true;
         }
     }
@@ -1450,7 +1565,7 @@ bool System_SFile::CheckFileExistsOnDisk(const char* name, uint32_t flags, char*
         ConvertRelativePathName(name, result);
     }
 
-    return Blizzard::File::Exists(result) == 1;
+    return LooseFileExists(result);
 }
 
 // VERIFY: 138e567c manual
