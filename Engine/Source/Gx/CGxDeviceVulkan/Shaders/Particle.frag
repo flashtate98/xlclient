@@ -9,8 +9,11 @@
 // Both cut the pixel where the textures' alpha is below the particle's alpha cutoff (EXP2, per particle), then the
 // render state's alpha test (misc.x), then the stock fog toward the fog colour (p2). EXP2's alphaMult is in the vertex
 // alpha already (CParticleEmitter2::InterpolateAllTracks); colorMult past 1 here (the push block's first column, x).
+// FlashWOW: retail's soft particles (the DEPTH build, FragmentProgram::ParticleDepth): the particle fades out as the scene
+// behind it comes within the fade distance, read from the scene's depth (Vulkan/SceneDepth), so it meets the ground or a
+// wall without a hard line.
 // TODO(modern-model-shaders): the _UV program (TXAC: the layers' texture transforms), refraction (flag 0x100000),
-// retail's lighting model and depth fade for particles.
+// retail's lighting model.
 
 layout(constant_id = 0) const int  kProgram = 0;
 layout(constant_id = 1) const int  kBits    = 0;
@@ -39,6 +42,29 @@ layout(std140, set = 1, binding = 0) uniform Regs {
 
 #include "Lights.glsl"
 #include "Push.glsl"
+
+#if DEPTH
+// The scene's depth as it stood before the particles (Vulkan/SceneDepth), by pixel; set 2 as the depth-faded models'.
+layout(set = 2, binding = 0) uniform sampler2D sceneDepth;
+
+// The view distance (yd) of a window depth: the native projection (the push block's third column: P22, P32, P23, P33) solved
+// for the view's z, with the viewport's depth range (the fourth column's x, y); as Model.frag's DEPTH build.
+float ViewDistance(float d)
+{
+    float ndc = (d - pc.xform[3].x) / max(pc.xform[3].y - pc.xform[3].x, 1e-6);
+    vec4 p = pc.xform[2];
+    float denominator = ndc * p.z - p.x;
+    return abs(denominator) > 1e-8 ? abs((p.y - ndc * p.w) / denominator) : 1e9;
+}
+
+// 0 where the scene touches the particle .. 1 a fade distance or more behind it (smoothed).
+float DepthFade()
+{
+    float gap = ViewDistance(texelFetch(sceneDepth, ivec2(gl_FragCoord.xy), 0).r) - ViewDistance(gl_FragCoord.z);
+    float t = clamp(gap / max(pc.xform[3].z, 0.01), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+#endif
 
 void main()
 {
@@ -86,5 +112,27 @@ void main()
     }
 
     colour = mix(regs.p[2].rgb, colour, inFog);
+
+#if DEPTH
+    // The soft edge, by the blend mode (the fourth column's w): the alpha; the colour and alpha where the colour is added
+    // without it; towards white for a multiply (Mod), towards grey for Mod2x.
+    float fade = DepthFade();
+    float mode = pc.xform[3].w;
+    if (mode < 0.5)
+    {
+        alpha *= fade;
+    }
+    else if (mode < 1.5)
+    {
+        colour *= fade;
+        alpha *= fade;
+    }
+    else
+    {
+        colour = mix(vec3(mode < 2.5 ? 1.0 : 0.5), colour, fade);
+        alpha *= fade;
+    }
+#endif
+
     oC0 = vec4(colour, alpha);
 }

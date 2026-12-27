@@ -21,6 +21,14 @@ namespace SXC::ParticleShader {
     // wind's velocity; CParticleEmitter2::m_sxcOverride.airWind).
     float ParticleAirWind();
 
+    // FlashWOW: retail's soft particles. [Model] ParticleDepthFade: a retail emitter's particle fades out where the scene
+    // behind it comes within [Model] ParticleDepthFadeDistance yards (ground, walls, water beds), as retail draws them,
+    // instead of cutting a hard line where it meets them (the Worgen transformation's smoke, spell effects on slopes). The
+    // device reads the scene's depth for it (Vulkan/SceneDepth, the copy the models' depth-based opacity already makes;
+    // Particle.frag's DEPTH build).
+    bool DepthFade();
+    float DepthFadeDistance();
+
     // Retail's particle program: 0 Particle_Mod (one texture), 1 the multi-texture one (flag 0x10000000: colour t0 x t1, or
     // x t2 too with kThreeColours; alpha t0 x t1 x t2; x2 each, x4 under kColourX4 / kAlphaX4).
     enum Program : uint32_t { kMod = 0, kMultiTexture = 1 };

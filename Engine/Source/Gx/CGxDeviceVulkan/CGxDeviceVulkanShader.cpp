@@ -488,10 +488,37 @@ uint32_t CGxDeviceVulkan::IShaderPrograms(pipelines::Draw& draw) {
         uint32_t used = s_vertexRowsWritten < 256 ? s_vertexRowsWritten : 256;
         draw.vertexRowsUsed = used < draw.vertexRows ? used : draw.vertexRows;
 
+        // FlashWOW: retail's soft particles (SXC::ParticleShader::DepthFade): the scene's depth copied (once a frame, at the
+        // first such draw; Vulkan/SceneDepth), the native projection's third column and the viewport's depth range to turn
+        // window depths into yards, the fade distance, and how this blend mode fades (Particle.frag's DEPTH build). Without
+        // the copy (a portrait, the minimap; a refused copy) the particle draws hard as before.
+        if (SXC::ParticleShader::DepthFade() && gxvk::vk::scenedepth::Copy()) {
+            VkViewport viewport = {};
+            VkRect2D scissor = {};
+            const bool placed = this->IPlaceD3d(viewport, scissor);
+            const float* proj = reinterpret_cast<const float*>(&this->m_projNative);
+            const int32_t blend = this->m_appRenderStates[GxRs_BlendingMode].m_value.m_data.i[0];
+            // Where the colour is added without the alpha (NoAlphaAdd, BlendAdd's premultiplied colour, ModAdd) the colour fades
+            // too; a multiply fades towards white (Mod), Mod2x towards grey; every other mode by its alpha.
+            const float mode = (blend == GxBlend_NoAlphaAdd || blend == GxBlend_BlendAdd || blend == GxBlend_ModAdd) ? 1.0f
+                             : blend == GxBlend_Mod ? 2.0f : blend == GxBlend_Mod2x ? 3.0f : 0.0f;
+            draw.fragment = pipelines::FragmentProgram::ParticleDepth;
+            draw.xform[8] = proj[2 * 4 + 2];
+            draw.xform[9] = proj[3 * 4 + 2];
+            draw.xform[10] = proj[2 * 4 + 3];
+            draw.xform[11] = proj[3 * 4 + 3];
+            draw.xform[12] = placed ? viewport.minDepth : 0.0f;
+            draw.xform[13] = placed ? viewport.maxDepth : 1.0f;
+            draw.xform[14] = SXC::ParticleShader::DepthFadeDistance();
+            draw.xform[15] = mode;
+        }
+
         char key[48];
-        SStrPrintf(key, sizeof(key), "gxvk-particle %u", draw.modelOptions);
-        SXC::LogOnce(key, "vulkan: our particle shader: program %u, bits %u, %s (options 0x%x)", particleBatch.program, particleBatch.bits,
-                     particleBatch.lit ? "lit" : "unlit", draw.modelOptions);
+        SStrPrintf(key, sizeof(key), "gxvk-particle %u%s", draw.modelOptions,
+                   draw.fragment == pipelines::FragmentProgram::ParticleDepth ? " soft" : "");
+        SXC::LogOnce(key, "vulkan: our particle shader: program %u, bits %u, %s (options 0x%x)%s", particleBatch.program, particleBatch.bits,
+                     particleBatch.lit ? "lit" : "unlit", draw.modelOptions,
+                     draw.fragment == pipelines::FragmentProgram::ParticleDepth ? ", soft (depth fade)" : "");
         return 0x7u;
     }
 

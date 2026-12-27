@@ -279,7 +279,7 @@ namespace gxvk::vk::pipelines
             samplerMask = wmo::SamplerMask(draw.wmoOptions);  // SXC: what our WMO pixel module declares
         else if (draw.fragment == FragmentProgram::Model || draw.fragment == FragmentProgram::ModelDepth)
             samplerMask = model::SamplerMask(draw.modelOptions);  // SXC: what our model pixel module declares
-        else if (draw.fragment == FragmentProgram::Particle || draw.fragment == FragmentProgram::Projected)
+        else if (draw.fragment == FragmentProgram::Particle || draw.fragment == FragmentProgram::ParticleDepth || draw.fragment == FragmentProgram::Projected)
             samplerMask = 0x7u;   // SXC: our particle and projected-texture pixel modules: three textures
         else if (draw.fragment == FragmentProgram::FixedFunction || draw.fragment == FragmentProgram::FixedFunctionTranslated)
             samplerMask = 3u;
@@ -295,7 +295,8 @@ namespace gxvk::vk::pipelines
                          || draw.fragment == FragmentProgram::Wmo    // SXC: our WMO shader takes our lights
                          || draw.fragment == FragmentProgram::Model  // SXC: and our model shader
                          || draw.fragment == FragmentProgram::ModelDepth
-                         || draw.fragment == FragmentProgram::Particle;   // SXC: and our particle shader (lit ones take our lamps)
+                         || draw.fragment == FragmentProgram::Particle    // SXC: and our particle shader (lit ones take our lamps)
+                         || draw.fragment == FragmentProgram::ParticleDepth;
         // Our water (SXC/Water): the scene behind it in set 2, the lights' set 3.
         // SXC: the liquid windows read it too (Vulkan/WmoWindows).
         const bool water = draw.fragment == FragmentProgram::Water || draw.fragment == FragmentProgram::WmoWindow || draw.fragment == FragmentProgram::WmoGlass
@@ -303,7 +304,7 @@ namespace gxvk::vk::pipelines
         // SXC: our WMO shader: its extra vertex data in set 2 (Vulkan/WmoExtra), the lights' set 3.
         const bool wmo = draw.fragment == FragmentProgram::Wmo;
         // SXC: our model shader's depth-faded batches: the scene's depth in set 2 (Vulkan/SceneDepth), the lights' set 3.
-        const bool sceneDepth = draw.fragment == FragmentProgram::ModelDepth;
+        const bool sceneDepth = draw.fragment == FragmentProgram::ModelDepth || draw.fragment == FragmentProgram::ParticleDepth;   // FlashWOW: and the soft particles
         if (!LayoutFor(samplerMask, cover ? kExtraCover : (water ? kExtraWater : (wmo ? kExtraWmo : (sceneDepth ? kExtraSceneDepth : (lit ? kExtraLights : kExtraNone)))),
                        layoutIndex))
         {

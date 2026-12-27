@@ -27,6 +27,20 @@ namespace SXC::ParticleShader {
         return s_setting.Get();
     }
 
+    bool DepthFade() {
+        static SXC::Settings::Bool s_setting("Model", "ParticleDepthFade", true, "Particles: soft edges (depth fade)",
+            "Retail particles fade out where they meet the ground or a wall behind them, as retail draws them, instead of "
+            "cutting a hard line through it. Reads the scene's depth once a frame.");
+        return s_setting.Get();
+    }
+
+    float DepthFadeDistance() {
+        static SXC::Settings::Float s_setting("Model", "ParticleDepthFadeDistance", 1.0f, 0.05f, 10.0f,
+            "Particles: soft edge distance (yd)",
+            "How close (in yards) a particle may come to the surface behind it before it is fully faded out. Larger is softer.");
+        return s_setting.Get();
+    }
+
     float ParticleWind() {
         static SXC::Settings::Float s_setting("Model", "ParticleWind", 3.0f, 0.0f, 10.0f, "Particles: dynamic wind strength",
             "How strongly our wind drifts retail particles that ask for dynamic wind (smoke, embers, leaves): the wind's strength "

@@ -127,7 +127,7 @@ namespace gxvk::vk::pipelines::detail
 
     /// Whether a program is of the translated family (reads set 1, the semantic interface).
     inline bool TranslatedFamily(VertexProgram v) { return v == VertexProgram::Translated || v == VertexProgram::FixedFunctionSemantic || v == VertexProgram::Terrain || v == VertexProgram::Decal || v == VertexProgram::Water || v == VertexProgram::Wmo || v == VertexProgram::WmoWindow || v == VertexProgram::Model || v == VertexProgram::Particle || v == VertexProgram::Projected; }
-    inline bool TranslatedFamily(FragmentProgram f) { return f == FragmentProgram::Translated || f == FragmentProgram::FixedFunctionTranslated || f == FragmentProgram::Terrain || f == FragmentProgram::Decal || f == FragmentProgram::Water || f == FragmentProgram::Wmo || f == FragmentProgram::WmoWindow || f == FragmentProgram::WmoGlass || f == FragmentProgram::WmoGlassFar || f == FragmentProgram::Model || f == FragmentProgram::ModelDepth || f == FragmentProgram::Particle || f == FragmentProgram::Projected; }
+    inline bool TranslatedFamily(FragmentProgram f) { return f == FragmentProgram::Translated || f == FragmentProgram::FixedFunctionTranslated || f == FragmentProgram::Terrain || f == FragmentProgram::Decal || f == FragmentProgram::Water || f == FragmentProgram::Wmo || f == FragmentProgram::WmoWindow || f == FragmentProgram::WmoGlass || f == FragmentProgram::WmoGlassFar || f == FragmentProgram::Model || f == FragmentProgram::ModelDepth || f == FragmentProgram::Particle || f == FragmentProgram::Projected || f == FragmentProgram::ParticleDepth; }
 
     /// What a pipeline is built from. Compared bytewise, so every byte is set (zeroed first).
     struct Key

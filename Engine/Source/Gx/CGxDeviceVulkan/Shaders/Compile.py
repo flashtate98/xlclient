@@ -109,6 +109,7 @@ OUTPUTS = [
         ("SceneDepth.comp", "kSceneDepthComp"),           # the scene's depth copied for it
         ("Particle.vert", "kParticleVert"),               # our particle shader for retail emitters (Model/OurParticleShader)
         ("Particle.frag", "kParticleFrag"),
+        ("Particle.frag", "kParticleFragDepth", ["DEPTH=1"]),   # FlashWOW: a soft particle: reads the scene's depth (Vulkan/SceneDepth)
         ("Projected.vert", "kProjectedVert"),             # our projected-texture shader (Model/OurProjectedShader)
         ("Projected.frag", "kProjectedFrag"),
     ]),

@@ -441,7 +441,7 @@ namespace
         }
         if (v == VertexProgram::Model) return true;
         // SXC: and our particle shader's.
-        if ((v == VertexProgram::Particle) != (f == FragmentProgram::Particle))
+        if ((v == VertexProgram::Particle) != (f == FragmentProgram::Particle || f == FragmentProgram::ParticleDepth))
         {
             why = "our particle shader is paired with another program";
             return false;
@@ -502,7 +502,7 @@ namespace
         // a crash in the pipeline log, Seyri 2026-11-30).
         static const char* kVertex[]   = { "FixedFunction", "Ui", "FixedFunctionSemantic", "Translated", "Terrain", "Decal", "Water", "Wmo", "WmoWindow", "Model", "Particle", "Projected" };
         static const char* kFragment[] = { "FixedFunction", "Ui", "Desaturate", "FixedFunctionTranslated", "Translated", "Terrain", "Decal", "Water",
-                                           "Wmo", "WmoWindow", "WmoGlass", "WmoGlassFar", "Model", "ModelDepth", "Particle", "Projected" };
+                                           "Wmo", "WmoWindow", "WmoGlass", "WmoGlassFar", "Model", "ModelDepth", "Particle", "Projected", "ParticleDepth" };
         static_assert(sizeof kVertex / sizeof *kVertex == static_cast<size_t>(VertexProgram::Count), "a vertex program without a name");
         static_assert(sizeof kFragment / sizeof *kFragment == static_cast<size_t>(FragmentProgram::Count), "a fragment program without a name");
         if (vertex) return program < kVertexPrograms ? kVertex[program] : "?";

@@ -149,7 +149,9 @@ namespace gxvk::vk::pipelines::detail
             return false;
         // Our particle shader for retail emitters (kb: modern-model-shaders, Particles).
         if (!CreateModule(kParticleVert, sizeof kParticleVert, s.vert[static_cast<uint32_t>(VertexProgram::Particle)], "Particle.vert")
-            || !CreateModule(kParticleFrag, sizeof kParticleFrag, s.frag[static_cast<uint32_t>(FragmentProgram::Particle)], "Particle.frag"))
+            || !CreateModule(kParticleFrag, sizeof kParticleFrag, s.frag[static_cast<uint32_t>(FragmentProgram::Particle)], "Particle.frag")
+            || !CreateModule(kParticleFragDepth, sizeof kParticleFragDepth, s.frag[static_cast<uint32_t>(FragmentProgram::ParticleDepth)],
+                             "Particle.frag (depth)"))
             return false;
         // Our projected-texture shader for retail models' projected batches.
         if (!CreateModule(kProjectedVert, sizeof kProjectedVert, s.vert[static_cast<uint32_t>(VertexProgram::Projected)], "Projected.vert")
@@ -268,7 +270,8 @@ namespace gxvk::vk::pipelines::detail
         if (k.fragment == static_cast<uint32_t>(FragmentProgram::Wmo)) return WmoSpecialization(k, storage);
         if (k.fragment == static_cast<uint32_t>(FragmentProgram::Model) || k.fragment == static_cast<uint32_t>(FragmentProgram::ModelDepth))
             return ModelSpecialization(k, storage);
-        if (k.fragment == static_cast<uint32_t>(FragmentProgram::Particle)) return ParticleSpecialization(k, storage);
+        if (k.fragment == static_cast<uint32_t>(FragmentProgram::Particle) || k.fragment == static_cast<uint32_t>(FragmentProgram::ParticleDepth))
+            return ParticleSpecialization(k, storage);
         if (k.fragment == static_cast<uint32_t>(FragmentProgram::Projected)) return ProjectedSpecialization(k, storage);
         if (k.fragment != static_cast<uint32_t>(FragmentProgram::Terrain)) return nullptr;
         // 3: the underlay of a raised chunk (its pixels don't write the covers' surface grid); 4: a second

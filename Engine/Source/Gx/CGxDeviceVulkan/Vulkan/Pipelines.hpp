@@ -97,6 +97,7 @@ namespace gxvk::vk::pipelines
         ModelDepth    = 13,  // SXC: ... a depth-faded batch: Model.frag's DEPTH build, reading the scene's depth (Vulkan/SceneDepth)
         Particle      = 14,  // SXC: our particle shader for retail emitters (kb: modern-model-shaders, Particles)
         Projected     = 15,  // SXC: our projected-texture shader for retail models' projected batches
+        ParticleDepth = 16,  // FlashWOW: ... a soft (depth-faded) retail particle: Particle.frag's DEPTH build (Vulkan/SceneDepth)
         Count
     };
 
@@ -132,7 +133,9 @@ namespace gxvk::vk::pipelines
 
     // SXC: our particle shader's options (Shaders/Particle.vert, Particle.frag; SXC::ParticleShader), in Draw::modelOptions:
     // bit 0 the program (0 Particle_Mod, 1 multi-texture), 1-2 its bits (1 the third texture's colour and colour x4, 2 alpha
-    // x4), 3 lit.
+    // x4), 3 lit. FlashWOW: the soft particles (ParticleDepth) take the push block's third column (the native projection's
+    // P22, P32, P23, P33) and fourth (the viewport's depth range, the fade distance in yd, how the blend fades: 0 the alpha,
+    // 1 the colour and alpha, 2 towards white, 3 towards grey).
     namespace particle
     {
         constexpr uint32_t kProgramMask = 0x1u, kBitsShift = 1, kLit = 1u << 3;
