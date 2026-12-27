@@ -1,3 +1,4 @@
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -2127,6 +2128,7 @@ int32_t CM2Shared::Initialize() {
     // Not in the original: SXC, a retail model's emitters' own data (see m_sxcParticles).
     this->m_sxcRetail = IsRetailModel(this->m_fileName) || this->m_sxcNative;
     this->m_sxcParticles.clear();
+    this->SxcComputeBounds();   // FlashWOW (native M2 reading)
     std::vector<Retail::ParticleExtra> extras;
     // FlashWOW (native M2 reading): a natively read model's own chunks; a converted one's, from the source.
     const Retail::ModelFiles* nativeFiles = this->m_sxcNative ? &this->m_sxcNative->files : nullptr;
@@ -2328,6 +2330,38 @@ int32_t CM2Shared::SxcReadNative() {
     this->m_sxcNative = std::move(native);
 #endif
     return 1;
+}
+
+void CM2Shared::SxcComputeBounds() {
+    this->m_sxcBoundsSet = false;
+
+    if (!this->m_sxcNative || !this->m_data) {
+        return;
+    }
+
+    constexpr uint16_t kLegacyAnimations = 506;
+    CAaBox box(C3Vector(FLT_MAX, FLT_MAX, FLT_MAX), C3Vector(-FLT_MAX, -FLT_MAX, -FLT_MAX));
+    bool any = false;
+
+    for (uint32_t i = 0; i < this->m_data->m_sequences.m_count; i++) {
+        const M2Sequence& sequence = this->m_data->m_sequences[i];
+
+        if (sequence.m_id >= kLegacyAnimations) {
+            continue;
+        }
+
+        box |= sequence.m_bounds.m_extent;
+        any = true;
+    }
+
+    if (!any || box.b.x > box.t.x || box.b.y > box.t.y || box.b.z > box.t.z) {
+        return;
+    }
+
+    const float dx = box.t.x - box.b.x, dy = box.t.y - box.b.y, dz = box.t.z - box.b.z;
+    this->m_sxcBounds.m_extent = box;
+    this->m_sxcBounds.m_radius = 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz);
+    this->m_sxcBoundsSet = true;
 }
 
 bool CM2Shared::SxcBatchFlat(uint32_t batch) {

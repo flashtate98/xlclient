@@ -1002,7 +1002,7 @@ CAaBox CM2Model::GetMaxBoundingBoxPlusAttachments() {
         this->WaitForLoad(nullptr);
     }
 
-    CAaBox box = this->m_shared->m_data->m_bounds.m_extent;
+    CAaBox box = this->m_shared->SxcBounds().m_extent;
 
     for (CM2Model* model = this->m_attachList; model; model = model->m_attachNext) {
         CAaBox child = model->GetMaxBoundingBoxPlusAttachments();
@@ -1011,7 +1011,7 @@ CAaBox CM2Model::GetMaxBoundingBoxPlusAttachments() {
             continue;
         }
 
-        const CAaBox& extent = this->m_shared->m_data->m_bounds.m_extent;
+        const CAaBox& extent = this->m_shared->SxcBounds().m_extent;
         float sizeX = child.t.x - child.b.x;
         float sizeY = child.t.y - child.b.y;
         float sizeZ = child.t.z - child.b.z;
@@ -1035,7 +1035,7 @@ CAaSphere CM2Model::GetMaxBoundingSpherePlusAttachments() {
         this->WaitForLoad(nullptr);
     }
 
-    const M2Bounds& bounds = this->m_shared->m_data->m_bounds;
+    const M2Bounds& bounds = this->m_shared->SxcBounds();
     CAaSphere sphere;
     sphere.c.x = (bounds.m_extent.b.x + bounds.m_extent.t.x) * 0.5f;
     sphere.c.y = (bounds.m_extent.t.y + bounds.m_extent.b.y) * 0.5f;
@@ -1082,7 +1082,7 @@ CAaBox CM2Model::GetCurrentBoundingBox() {
             world = &matrix;
         }
 
-        return CAaBox::Transform(this->m_shared->m_data->m_bounds.m_extent, *world);
+        return CAaBox::Transform(this->m_shared->SxcBounds().m_extent, *world);
     }
 
     const CAaBox& extent = data->m_sequences[this->m_bones->m_sequence.m_sequenceIndex].m_bounds.m_extent;
@@ -1141,7 +1141,7 @@ CAaBox CM2Model::GetSplitBodyBoundingBox(uint32_t boneId) {
             world = &matrix;
         }
 
-        return CAaBox::Transform(this->m_shared->m_data->m_bounds.m_extent, *world);
+        return CAaBox::Transform(this->m_shared->SxcBounds().m_extent, *world);
     }
 
     uint32_t count = data->m_sequences.m_count;
@@ -4234,9 +4234,9 @@ CAaSphere CM2Model::GetCurrentBoundingSphere() {
 
     if (data->m_particles.m_count) {
         C44Matrix matrix = this->m_attachParent ? this->m_matrixF4 * this->m_scene->m_viewInv : this->m_worldTransform;
-        CAaBox& extent = this->m_shared->m_data->m_bounds.m_extent;
+        const CAaBox& extent = this->m_shared->SxcBounds().m_extent;
         C3Vector center((extent.b.x + extent.t.x) * 0.5f, (extent.t.y + extent.b.y) * 0.5f, 0.5f * (extent.t.z + extent.b.z));
-        float radius = sqrtf(matrix.a2 * matrix.a2 + matrix.a1 * matrix.a1 + matrix.a0 * matrix.a0) * this->m_shared->m_data->m_bounds.m_radius;
+        float radius = sqrtf(matrix.a2 * matrix.a2 + matrix.a1 * matrix.a1 + matrix.a0 * matrix.a0) * this->m_shared->SxcBounds().m_radius;
         result.c = center * matrix;
         result.r = radius;
         return result;
@@ -8300,7 +8300,7 @@ CAaBox CM2Model::GetBoundingBox() {
         this->WaitForLoad(nullptr);
     }
 
-    return this->m_shared->m_data->m_bounds.m_extent;
+    return this->m_shared->SxcBounds().m_extent;
 }
 
 // VERIFY: 542067ba manual
@@ -8310,7 +8310,7 @@ CAaSphere CM2Model::GetBoundingSphere() {
         this->WaitForLoad(nullptr);
     }
 
-    const M2Bounds& bounds = this->m_shared->m_data->m_bounds;
+    const M2Bounds& bounds = this->m_shared->SxcBounds();
     CAaSphere sphere;
     sphere.c = C3Vector((bounds.m_extent.b.x + bounds.m_extent.t.x) * 0.5f, (bounds.m_extent.b.y + bounds.m_extent.t.y) * 0.5f, (bounds.m_extent.b.z + bounds.m_extent.t.z) * 0.5f);
     sphere.r = bounds.m_radius;

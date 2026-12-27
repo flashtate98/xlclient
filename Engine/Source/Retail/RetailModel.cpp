@@ -1268,7 +1268,9 @@ bool ApplyTransitionalFixes(std::vector<uint8_t>& b, ModelFiles& files, uint32_t
     // (CEffect::ComputeModelScaleFromTarget: a footstep's splash came out five times too large) and culls
     // by it, yet plays only the animations AnimationData.dbc knows (ids below 506 in 3.3.5). So the bounds
     // become those of the animations it can play, where it can play any.
-    {
+    // FlashWOW (native M2 reading): natively the header stays as it is; the engine works the same bounds out itself
+    // (CM2Shared::SxcComputeBounds).
+    if (!native) {
         constexpr uint16_t kLegacyAnimations = 506;
         auto getF = [&](size_t at) { float v; std::memcpy(&v, b.data() + at, 4); return v; };
         auto putF = [&](size_t at, float v) { std::memcpy(b.data() + at, &v, 4); };

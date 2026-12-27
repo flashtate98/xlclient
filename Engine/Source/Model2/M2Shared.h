@@ -127,6 +127,15 @@ class CM2Shared {
     std::shared_ptr<SxcNativeModel> m_sxcNative;
     int32_t SxcReadNative();                    // in FinishLoading, before anything else reads m_data
     bool SxcReadNatively() const { return m_sxcNative != nullptr; }
+    // FlashWOW (native M2 reading): the bounds the engine sizes, culls and places by. The header's cover every animation,
+    // and a retail model's newest ones reach far (the bodies' 1056-1062 sweep 9 yd out: a radius of 15.5 against 1-2 for
+    // the rest), yet 3.3.5 plays only those AnimationData.dbc knows (ids below 506). A natively read model's are those of
+    // the animations it can play, where it has any (SxcComputeBounds, at load); any other model's are the header's (the
+    // converter rewrote a converted one's the same way).
+    const M2Bounds& SxcBounds() const { return m_sxcBoundsSet ? m_sxcBounds : m_data->m_bounds; }
+    void SxcComputeBounds();
+    M2Bounds m_sxcBounds;
+    bool m_sxcBoundsSet = false;
     uint32_t SxcTransitionalFixes() const;      // the model's and its skins' (Retail::TransitionalFix); 0 when not native
     std::string SxcTextureName(uint32_t texture) const;   // native: TXID's retail/<id>.blp, or the embedded name
     // FlashWOW: whether a batch of the loaded skin lies flat on the ground: its section's bind-pose vertices within 0.1 yd
