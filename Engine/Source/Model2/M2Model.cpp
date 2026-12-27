@@ -955,9 +955,9 @@ void CM2Model::ReplaceTexture(uint32_t type, CTexture* texture) {
     }
 
     for (uint32_t i = 0; i < data->m_particles.m_count; i++) {
-        const uint16_t texture = M2ParticleTexture(data->m_particles[i], 0);   // FlashWOW (native M2 reading)
+        const uint16_t index = M2ParticleTexture(data->m_particles[i], 0);   // FlashWOW (native M2 reading)
 
-        if (texture < data->m_textures.m_count && data->m_textures[texture].m_type == type) {
+        if (index < data->m_textures.m_count && data->m_textures[index].m_type == type) {
             this->m_particleEmitters[i]->SetTexture(texture);
         }
     }
