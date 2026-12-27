@@ -2986,6 +2986,7 @@ enum class AnimReplaceWhen : uint8_t {
     AuraFlying,     // the unit has the aura `spellId` and is in the air: flying, or falling (a jump into flight is a fall)
     AuraGrounded,   // the unit has the aura `spellId` and isn't in the air
     AuraForward,    // the unit has the aura `spellId` and is moving forward
+    RetailFlying,   // the unit flies (not swims), and the model is a retail one: 3.3.5's own fly with their swim loops
 };
 
 enum class AnimReplaceModel : uint8_t {
@@ -3074,6 +3075,12 @@ static const AnimReplacement kAnimReplacements[] = {
     { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 187, 644, false },    // Jump land run
     { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 40, 648, false },     // Fall
     { AnimReplaceWhen::SelfMount, 0, AnimReplaceModel::Body, 94, 636, false },     // Mount special (space, standing)
+
+    // FlashWOW (native M2 reading): flight on a retail body (the BfA druid flight forms, moonkin). 3.3.5 flies with the
+    // swim loops; retail authors flight under FlyStand / FlyFly and keeps real swims under SwimIdle / Swim. The
+    // converter swapped the ids in the model (swims then unreachable); natively the client asks for flight in the air.
+    { AnimReplaceWhen::RetailFlying, 0, AnimReplaceModel::Body, 41, 229, false },   // SwimIdle: FlyStand
+    { AnimReplaceWhen::RetailFlying, 0, AnimReplaceModel::Body, 42, 364, false },   // Swim: FlyFly
 };
 
 // Flying, or falling: a jump into flight (Take Wing moving forward) is a fall first, without the flying flag.
@@ -3098,6 +3105,8 @@ static bool AnimReplacementApplies(CGUnit_C* unit, const AnimReplacement& entry)
             return !InTheAir(unit) && unit->HasAuraBySpellId(entry.spellId);
         case AnimReplaceWhen::AuraForward:
             return (unit->m_movementData.m_flags & MOVEMENTFLAG_FORWARD) && unit->HasAuraBySpellId(entry.spellId);
+        case AnimReplaceWhen::RetailFlying:   // the model's half: ReplaceAnim
+            return (unit->m_movementData.m_flags & (MOVEMENTFLAG_FLYING | MOVEMENTFLAG_SWIMMING)) == MOVEMENTFLAG_FLYING;
     }
 
     return false;
@@ -3221,6 +3230,7 @@ static uint32_t ReplaceAnim(CGUnit_C* unit, AnimReplaceModel kind, CM2Model* mod
 
     for (const AnimReplacement& entry : kAnimReplacements) {
         if (entry.model == kind && entry.ground == anim && model->HasSequence(entry.replacement) &&
+            (entry.when != AnimReplaceWhen::RetailFlying || model->m_shared->m_sxcRetail) &&
             AnimReplacementApplies(unit, entry)) {
             if (kind == AnimReplaceModel::Body) {
                 s_bodyReplacements[unit->m_obj->m_guid.m_guid] = { entry.replacement, anim };

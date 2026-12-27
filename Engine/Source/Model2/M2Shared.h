@@ -147,6 +147,11 @@ class CM2Shared {
     // it: a packed batch past four to its shader's stages (retail's, or the stand-in's where those aren't available),
     // a non-packed batch to three (the third our model shader's mask). The file keeps retail's counts.
     void SxcClampTextureCounts();
+    // FlashWOW (native M2 reading): retail split 3.3.5's sequence frequency and blend time into 16-bit halves (frequency
+    // and padding; blend in and blend out). The engine has one blend: the incoming. A natively read model's are read so;
+    // any other's whole (the converter cut a converted one's).
+    uint32_t SxcSequenceFrequency(const M2Sequence& sequence) const { return m_sxcNative ? (sequence.m_frequency & 0xFFFF) : sequence.m_frequency; }
+    uint32_t SxcSequenceBlendTime(const M2Sequence& sequence) const { return m_sxcNative ? (sequence.m_blendTime & 0xFFFF) : sequence.m_blendTime; }
     M2Bounds m_sxcBounds;
     bool m_sxcBoundsSet = false;
     uint32_t SxcTransitionalFixes() const;      // the model's and its skins' (Retail::TransitionalFix); 0 when not native

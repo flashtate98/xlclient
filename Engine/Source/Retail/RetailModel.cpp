@@ -1234,6 +1234,9 @@ bool ApplyTransitionalFixes(std::vector<uint8_t>& b, ModelFiles& files, uint32_t
     for (uint32_t i = 0; i < U32(b, 0x1c); ++i) {
         const size_t p = U32(b, 0x20) + size_t(i) * 64;
         if (U16(b, p + 16) > 0x7fff) return Fail(error, "Negative Retail animation frequency is unsupported");
+        // FlashWOW (native M2 reading): natively the halves stay; the engine reads the low ones
+        // (CM2Shared::SxcSequenceFrequency / SxcSequenceBlendTime).
+        if (native) continue;
         if ((U32(b, p + 16) >> 16) || (U32(b, p + 28) >> 16)) applied |= kFixBlendTime;
         Put(b, p + 16, U16(b, p + 16));
         Put(b, p + 28, U16(b, p + 28));
@@ -1261,7 +1264,9 @@ bool ApplyTransitionalFixes(std::vector<uint8_t>& b, ModelFiles& files, uint32_t
                 if (v == ix) put16(hash + size_t(i) * 2, uint16_t(iy)); else if (v == iy) put16(hash + size_t(i) * 2, uint16_t(ix));
             }
         };
-        if (first(135) >= 0 && first(229) >= 0 && first(364) >= 0 && first(41) >= 0 && first(42) >= 0) {
+        // FlashWOW (native M2 reading): natively the ids stay; the client asks a retail body in flight for
+        // FlyStand / FlyFly itself (kAnimReplacements, Unit_C.cpp), and its real swims stay its swims.
+        if (!native && first(135) >= 0 && first(229) >= 0 && first(364) >= 0 && first(41) >= 0 && first(42) >= 0) {
             swapIds(41, 229);
             swapIds(42, 364);
             applied |= kFixSwimFly;

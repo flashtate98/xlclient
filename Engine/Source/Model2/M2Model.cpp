@@ -1801,7 +1801,7 @@ void CM2Model::SetPrimaryBoneSequence(uint16_t sequenceIndex, uint16_t boneIndex
 
             if (bone->m_secondarySequence.m_sequenceIndex == 0xFFFF || weight * bone->m_blendWeightMax <= 0.5f) {
                 bone->m_secondarySequence = bone->m_sequence;
-                uint32_t blendTime = CM2Model::s_nextBlendTime ? CM2Model::s_nextBlendTime : sequence->m_blendTime;   // Not in the original: FlashWOW
+                uint32_t blendTime = CM2Model::s_nextBlendTime ? CM2Model::s_nextBlendTime : this->m_shared->SxcSequenceBlendTime(*sequence);   // Not in the original: FlashWOW
                 bone->m_blendEndTime = blendTime + this->m_scene->m_time;
                 bone->m_invBlendDuration = blendTime ? 1.0f / blendTime : 1.0f;
                 bone->m_blendWeightMax = 1.0f;
@@ -1853,14 +1853,16 @@ void CM2Model::PickRandomSequenceVariation(uint32_t* variation, uint16_t* sequen
     while (index != 0xFFFF) {
         M2Sequence* sequence = &this->m_shared->m_data->m_sequences[index];
 
-        if (static_cast<uint32_t>(random) < sequence->m_frequency) {
+        const uint32_t frequency = this->m_shared->SxcSequenceFrequency(*sequence);   // FlashWOW (native M2 reading)
+
+        if (static_cast<uint32_t>(random) < frequency) {
             *sequenceIndex = index;
             *variation = count;
             return;
         }
 
         index = sequence->m_variationNext;
-        random -= sequence->m_frequency;
+        random -= frequency;
         count++;
     }
 }

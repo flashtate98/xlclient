@@ -123,8 +123,10 @@ enum TransitionalFix : uint32_t {
     kFixTransformLookup = 1u << 4,      // texture transform lookups past the model's transforms: none (the converter only
                                         // since the engine reads those as none itself)
     kFixEventOrder = 1u << 5,           // event times out of order: sorted
-    kFixBlendTime = 1u << 6,            // sequences' blend time split in two (in / out): the incoming one
-    kFixSwimFly = 1u << 7,              // flight under 229 / 364 swapped onto 41 / 42
+    kFixBlendTime = 1u << 6,            // sequences' blend time split in two (in / out): the incoming one (the converter
+                                        // only since the engine reads the halves, CM2Shared::SxcSequenceBlendTime)
+    kFixSwimFly = 1u << 7,              // flight under 229 / 364 swapped onto 41 / 42 (the converter only since the client
+                                        // asks a retail body in flight for 229 / 364, kAnimReplacements)
     kFixBounds = 1u << 8,               // bounds: of the animations 3.3.5 plays (ids below 506; the converter only since
                                         // the engine works them out itself, CM2Shared::SxcComputeBounds)
     kFixOpacity = 1u << 9,              // opacity lookup 0xFFFF (constant one): a real track added (the converter only since
