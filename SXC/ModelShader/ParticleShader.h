@@ -28,6 +28,10 @@ namespace SXC::ParticleShader {
     // Particle.frag's DEPTH build).
     bool DepthFade();
     float DepthFadeDistance();
+    // [Model] ParticleDepthFadeLegacy: 3.3.5-format emitters with one texture (spells\worgen_transform_fx.m2) are drawn by
+    // our particle shader too while DepthFade is on (Particle_Mod: t0 x the vertex colour, as the stock records), so they
+    // get the soft edges. Off: they keep the stock path, hard edges.
+    bool DepthFadeLegacy();
 
     // Retail's particle program: 0 Particle_Mod (one texture), 1 the multi-texture one (flag 0x10000000: colour t0 x t1, or
     // x t2 too with kThreeColours; alpha t0 x t1 x t2; x2 each, x4 under kColourX4 / kAlphaX4).

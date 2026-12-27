@@ -1287,7 +1287,11 @@ uint32_t CM2SceneRender::DrawParticle(uint32_t index, M2Element* elements, uint3
     // Not in the original: SXC, our particle shader for a retail emitter (SXC::ParticleShader; kb: modern-model-shaders,
     // Particles): all three textures (slots 0-2), the particle program and colorMult announced to the device, the
     // vertices in PNCT2 (CParticleEmitter2::RenderParticles). Drawn alone, never batched.
-    emitter->m_sxcRetail.shader = emitter->m_sxcRetail.retail && CShaderEffect::s_enableShaders && SXC::ParticleShader::OurShader();
+    // FlashWOW: and a 3.3.5 emitter of one texture while the soft particles are on (SXC::ParticleShader::DepthFadeLegacy):
+    // Particle_Mod draws it as the stock records do, PNCT2 carrying no layers or cutoff for it, and the device fades it.
+    const bool legacySoft = !emitter->m_sxcRetail.retail && !emitter->m_texture2 && SXC::ParticleShader::DepthFade() &&
+                            SXC::ParticleShader::DepthFadeLegacy();
+    emitter->m_sxcRetail.shader = (emitter->m_sxcRetail.retail || legacySoft) && CShaderEffect::s_enableShaders && SXC::ParticleShader::OurShader();
 
     if (emitter->m_sxcRetail.shader) {
         // TODO(modern-model-shaders): refraction (flag 0x100000 without multi-texture; retail's Particle_Refraction): its

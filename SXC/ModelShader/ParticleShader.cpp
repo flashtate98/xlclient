@@ -41,6 +41,13 @@ namespace SXC::ParticleShader {
         return s_setting.Get();
     }
 
+    bool DepthFadeLegacy() {
+        static SXC::Settings::Bool s_setting("Model", "ParticleDepthFadeLegacy", true, "Particles: soft edges on 3.3.5 effects",
+            "Old-format (3.3.5) particles with one texture are drawn by our particle shader too, so they get the soft edges. "
+            "Off: they keep the stock shaders and their hard edges.");
+        return s_setting.Get();
+    }
+
     float ParticleWind() {
         static SXC::Settings::Float s_setting("Model", "ParticleWind", 3.0f, 0.0f, 10.0f, "Particles: dynamic wind strength",
             "How strongly our wind drifts retail particles that ask for dynamic wind (smoke, embers, leaves): the wind's strength "
