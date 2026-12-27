@@ -2313,10 +2313,32 @@ int32_t CM2Shared::SxcReadNative() {
     auto native = std::make_shared<SxcNativeModel>();
     std::string error;
 
-    if (!Retail::ReadNativeModel(reinterpret_cast<const uint8_t*>(this->m_data), this->m_fileSize, native->body, native->files,
-            native->modelFixes, error)) {
+    // FlashWOW (native M2 reading, characters): a model with a .skel reads it too, merged with its parents (LocalSource).
+    const uint8_t* raw = reinterpret_cast<const uint8_t*>(this->m_data);
+    Retail::ModelFiles inspected;
+    std::vector<uint8_t> skeleton;
+    bool inheritedSkeleton = false;
+
+    if (!Retail::InspectModel(std::vector<uint8_t>(raw, raw + this->m_fileSize), inspected, error)) {
         M2Log("Retail model can't be read natively: %s: %s", this->m_fileName, error.c_str());
         return 0;
+    }
+
+    if (inspected.skeleton && !Retail::Source().Skeleton(this->m_fileName, inspected.skeleton, skeleton, inheritedSkeleton, error)) {
+        M2Log("Retail model can't be read natively: %s: its skeleton: %s", this->m_fileName, error.c_str());
+        return 0;
+    }
+
+    if (!Retail::ReadNativeModel(raw, this->m_fileSize, native->body, native->files, native->modelFixes, error,
+            inspected.skeleton ? &skeleton : nullptr, inheritedSkeleton)) {
+        M2Log("Retail model can't be read natively: %s: %s", this->m_fileName, error.c_str());
+        return 0;
+    }
+
+    // A skeleton with a parent (Void Elf on Blood Elf) inherits sequences whose events (sheathe, footsteps) only the parent
+    // model lists: borrowed, as the converter's models are, or weapons never move to their sheaths.
+    if (inspected.skeleton && inheritedSkeleton && Retail::Source().InheritEvents(this->m_fileName, inspected.skeleton, native->body)) {
+        native->modelFixes |= Retail::kFixInheritedEvents;
     }
 
     if (native->body.size() > 0x7FFFFFFF) {

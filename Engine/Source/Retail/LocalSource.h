@@ -52,6 +52,12 @@ public:
     // FileDataID. `from` says which ("PFDC" or "PFID <id>"). False when the model has neither, or the PFID file can't be read
     // (`error` then says why).
     bool Physics(const char* name, std::vector<uint8_t>& bytes, std::string& from, std::string& error);
+    // FlashWOW (native M2 reading, characters): a model's .skel (by FileDataID, else next to `modelName`), merged with its
+    // parents (SKPD) into one; `inherited` when it had a parent. For the engine's own read (CM2Shared::SxcReadNative).
+    bool Skeleton(const char* modelName, uint32_t skeletonId, std::vector<uint8_t>& bytes, bool& inherited, std::string& error);
+    // FlashWOW: gives a natively read model whose skeleton has a parent the parent model's events for the sequences it
+    // inherits, as the converter's models get (Retail::InheritEvents). The timelines filled, 0 for none.
+    uint32_t InheritEvents(const char* modelName, uint32_t skeletonId, std::vector<uint8_t>& body);
 
 private:
     struct Impl;
@@ -61,6 +67,8 @@ private:
 LocalSource& Source();
 // FlashWOW: [Models] NativeM2 (read once): retail models without a .skel served as they are, for the engine to read.
 bool NativeModels();
+// FlashWOW: [Models] NativeSkeletons (read once; needs NativeM2): retail models with a .skel served as they are too.
+bool NativeSkeletons();
 
 // Reads a whole file through the client's normal lookup order (loose files, then patch MPQs),
 // bypassing the Retail model hooks. Used for the Retail DB2 tables.

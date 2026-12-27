@@ -1060,6 +1060,7 @@ bool InspectModel(const std::vector<uint8_t>& bytes, ModelFiles& files, std::str
 std::string TransitionalFixNames(uint32_t fixes) {
     static const std::pair<uint32_t, const char*> kNames[] = {
         {kFixEmitters, "emitters"}, {kFixEmittersDropped, "emitters dropped"}, {kFixBlendModes, "blend modes 8-14"},
+        {kFixInheritedSkeleton, "inherited skeleton"}, {kFixInheritedEvents, "inherited events"},
         {kFixRibbonTextures, "ribbon textures"}, {kFixTransformLookup, "texture transform lookup"},
         {kFixEventOrder, "event order"}, {kFixBlendTime, "split blend time"}, {kFixSwimFly, "swim/fly swap"},
         {kFixBounds, "bounds"}, {kFixOpacity, "opacity 0xFFFF"}, {kFixSkinInfluences, "skin influences"},
@@ -1075,7 +1076,7 @@ std::string TransitionalFixNames(uint32_t fixes) {
 }
 
 const uint32_t* TransitionalFixList(size_t& count) {
-    static const uint32_t kList[] = {kFixEmitters, kFixEmittersDropped, kFixBlendModes, kFixRibbonTextures,
+    static const uint32_t kList[] = {kFixEmitters, kFixEmittersDropped, kFixBlendModes, kFixInheritedSkeleton, kFixInheritedEvents, kFixRibbonTextures,
         kFixTransformLookup, kFixEventOrder, kFixBlendTime, kFixSwimFly, kFixBounds, kFixOpacity, kFixSkinInfluences,
         kFixSkinPackedShaders, kFixSkinTextureCounts};
     count = sizeof(kList) / sizeof(kList[0]);
@@ -1125,7 +1126,7 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
 }
 
 bool ReadNativeModel(const uint8_t* bytes, size_t size, std::vector<uint8_t>& body, ModelFiles& files, uint32_t& applied,
-    std::string& error) {
+    std::string& error, const std::vector<uint8_t>* skeleton, bool inheritedSkeleton) {
     error.clear();
     body.clear();
     applied = 0;
@@ -1133,9 +1134,15 @@ bool ReadNativeModel(const uint8_t* bytes, size_t size, std::vector<uint8_t>& bo
     if (!Parse(std::vector<uint8_t>(bytes, bytes + size), chunks, error)) return false;
     files = std::move(chunks.files);
     if (files.version < 272 || files.version > 274) return Fail(error, "Supported Retail M2 versions are 272-274");
-    if (files.skeleton) return Fail(error, "a model with a .skel skeleton isn't read natively yet (phase 3)");
     auto& b = chunks.body;
+    // FlashWOW (native M2 reading, characters): the .skel's chunks after the payload (SpliceSkeleton: placed and relocated,
+    // their records as they are), its AFID's animations into `files`.
+    if (files.skeleton) {
+        if (!skeleton) return Fail(error, "Model needs its SKEL skeleton file");
+        if (!SpliceSkeleton(b, files, *skeleton, error)) return false;
+    }
     if (!ApplyTransitionalFixes(b, files, applied, error, true)) return false;
+    if (files.skeleton && inheritedSkeleton) applied |= kFixInheritedSkeleton;
     // Each texture either has a FileDataID (TXID) or, in older models, an embedded name; the engine opens it by that
     // (CM2Shared::SxcTextureName), so only its presence is checked here.
     for (uint32_t i = 0; i < U32(b, 0x50); ++i) {
@@ -1169,7 +1176,9 @@ bool ApplyTransitionalFixes(std::vector<uint8_t>& b, ModelFiles& files, uint32_t
     {
         const uint32_t emitters = U32(b, 0x128);
         const auto before = snapshot(0x128, 492);
-        if (files.skeleton || !LegacyParticles(b, files.particles, !native)) {
+        // FlashWOW (native M2 reading, characters): natively a model with a .skel keeps its emitters too (the engine reads
+        // retail's, their sequences' keys in the .anim files included).
+        if ((files.skeleton && !native) || !LegacyParticles(b, files.particles, !native)) {
             Put(b, 0x128, 0);
             if (emitters) applied |= kFixEmittersDropped;
         } else if (changed(before, 0x128)) {

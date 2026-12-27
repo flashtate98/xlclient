@@ -502,14 +502,15 @@ struct LocalSource::Impl {
     // Called without the mutex. Gives a model whose skeleton has a parent the parent model's event times for
     // the sequences it inherits (Retail::InheritEvents). The parent model is the parent skeleton's file with
     // .m2 for .skel. Logged once per model; nothing changes when anything is missing.
-    void InheritParentEvents(const std::string& key, uint32_t skeletonId, std::vector<uint8_t>& prepared) {
+    // FlashWOW: the timelines filled (0 for none).
+    uint32_t InheritParentEvents(const std::string& key, uint32_t skeletonId, std::vector<uint8_t>& prepared) {
         Reference skel;
         skel.id = skeletonId;
         std::vector<uint8_t> raw, parentSkeleton, parentModel;
         std::string error;
-        if (!Fetch(skel, raw, error)) return;
+        if (!Fetch(skel, raw, error)) return 0;
         const uint32_t parent = SkeletonParent(raw);
-        if (!parent) return;
+        if (!parent) return 0;
         Reference up;
         up.id = parent;
         const auto paths = CandidatesLocked(up);
@@ -520,10 +521,11 @@ struct LocalSource::Impl {
         Reference parentRef;
         parentRef.path = modelPath;
         const bool ok = !modelPath.empty() && LoadSkeleton(up, parentSkeleton, error, chain) &&
-            Fetch(parentRef, parentModel, error) && InheritEvents(prepared, parentModel, parentSkeleton, filled, error);
+            Fetch(parentRef, parentModel, error) && Retail::InheritEvents(prepared, parentModel, parentSkeleton, filled, error);
         if (ok) LogLine("%s: %u inherited event timelines from %s\n", key.c_str(), filled, modelPath.c_str());
         else LogLine("%s: inherited events not added (%s): %s\n", key.c_str(),
             modelPath.empty() ? "parent skeleton has no path" : modelPath.c_str(), error.c_str());
+        return ok ? filled : 0;
     }
 
     // Called without the mutex. Follows SKPD parents (by FileDataID) and merges them in.
@@ -694,6 +696,38 @@ bool NativeModels() {
     return s_native;
 }
 
+// FlashWOW (native M2 reading, characters): with NativeM2 also on, a retail model with a .skel is served as it is too,
+// and the engine reads it with its skeleton (LocalSource::Skeleton, Retail::ReadNativeModel). Off: such models go through
+// the converter, as before. Read once, at the first model: a restart applies a change.
+bool NativeSkeletons() {
+    static SXC::Settings::Bool s_setting("Models", "NativeSkeletons", true, "Native skeleton reading (characters, test)",
+        "With native M2 reading on, retail models with a skeleton file (characters) are read by the engine too instead of "
+        "converted at load. Needs a restart.");
+    static const bool s_native = NativeModels() && s_setting.Get();
+    return s_native;
+}
+
+bool LocalSource::Skeleton(const char* modelName, uint32_t skeletonId, std::vector<uint8_t>& bytes, bool& inherited,
+    std::string& error) {
+    error.clear();
+    bytes.clear();
+    inherited = false;
+    auto& s = *m_impl;
+    const auto key = Normalize(modelName ? modelName : "");
+    Reference skel;
+    skel.id = skeletonId;
+    if (!IsVirtualPath(key.c_str())) skel.path = Stem(key) + ".skel";
+    std::vector<uint8_t> raw;
+    if (!s.Fetch(skel, raw, error)) return false;
+    inherited = s.SkeletonParent(raw) != 0;
+    std::vector<uint32_t> chain;
+    return s.LoadSkeleton(skel, bytes, error, chain);
+}
+
+uint32_t LocalSource::InheritEvents(const char* modelName, uint32_t skeletonId, std::vector<uint8_t>& body) {
+    return m_impl->InheritParentEvents(Normalize(modelName ? modelName : ""), skeletonId, body);
+}
+
 bool LocalSource::Read(const char* name, std::vector<uint8_t>& bytes, std::string& error) {
     // SXC: a profiler row (main thread only; nothing while the profiler is off)
     static const int s_row = SXC::Profiler::Register("loading: retail files read, converted", SXC::Profiler::kCpuOnly);
@@ -721,8 +755,9 @@ bool LocalSource::Read(const char* name, std::vector<uint8_t>& bytes, std::strin
     ModelFiles inspected;
     const bool inspectedOk = (ext == ".m2" || ext == ".mdx") && InspectModel(bytes, inspected, error);
     if (inspectedOk) s.PublishUnnamedTextures(key, inspected);
-    if (inspectedOk && !inspected.skeleton && NativeModels()) {
-        // Native: as it is (above). Nothing published: the engine names the model's files by their FileDataIDs.
+    if (inspectedOk && (!inspected.skeleton ? NativeModels() : NativeSkeletons())) {
+        // Native: as it is (above). Nothing published: the engine names the model's files by their FileDataIDs, and
+        // fetches a skeleton itself (LocalSource::Skeleton).
     } else if (ext == ".m2" || ext == ".mdx") {
         auto model = std::make_shared<Model>();
         const auto base = Stem(key);
