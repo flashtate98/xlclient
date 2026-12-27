@@ -134,6 +134,10 @@ class CM2Shared {
     // converter rewrote a converted one's the same way).
     const M2Bounds& SxcBounds() const { return m_sxcBoundsSet ? m_sxcBounds : m_data->m_bounds; }
     void SxcComputeBounds();
+    // FlashWOW (native M2 reading): a retail skin's sections leave 3.3.5's influence count unused (zero); the engine
+    // needs it to pick each section's vertex shader and bone palette. Worked out from the section's vertices' weights
+    // (the highest weighted of the four), for a natively read model's sections that have none.
+    void SxcSkinInfluences();
     M2Bounds m_sxcBounds;
     bool m_sxcBoundsSet = false;
     uint32_t SxcTransitionalFixes() const;      // the model's and its skins' (Retail::TransitionalFix); 0 when not native

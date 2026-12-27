@@ -1403,7 +1403,9 @@ bool ValidateSkin(const std::vector<uint8_t>& b, const std::vector<uint8_t>& m, 
         for (uint32_t v = U16(b, p + 4); v < uint32_t(U16(b, p + 4)) + U16(b, p + 6); ++v) {
             size_t vertex = U32(m, 0x40) + size_t(U16(b, U32(b, 8) + size_t(v) * 2)) * 48;
             for (uint32_t k = 0; k < 4; ++k) {
-                if (m[vertex + 12 + k] && (k >= influences || b[U32(b, 24) + size_t(v) * 4 + k] >= bones))
+                // FlashWOW (native M2 reading): a count of zero is retail's unused field (the engine works it out from
+                // these weights), so any of the four may be weighted.
+                if (m[vertex + 12 + k] && ((influences && k >= influences) || b[U32(b, 24) + size_t(v) * 4 + k] >= bones))
                     return Fail(error, "SKIN vertex bone index is out of range");
             }
         }
@@ -1638,7 +1640,7 @@ const RetailShader& RetailFirstTextureStandIn() {
 }
 
 bool PrepareSkin(std::vector<uint8_t>& b, const std::vector<uint8_t>& m, std::string& error, bool degradeShaders,
-    uint32_t* applied) {
+    uint32_t* applied, bool native) {
     uint32_t fixes = 0;
     struct Report {
         uint32_t* to; const uint32_t& fixes;
@@ -1647,8 +1649,9 @@ bool PrepareSkin(std::vector<uint8_t>& b, const std::vector<uint8_t>& m, std::st
     if (!Range(b, 0, 48) || !Range(m, 0, 0x130) || !Array(b, 4, 2) || !Array(b, 28, 48) || !Array(m, 0x3c, 48))
         return Fail(error, "Invalid SKIN arrays");
     // Retail leaves the old per-section influence count unused (zero). The legacy
-    // renderer uses it to choose a vertex shader and remap the bone palette.
-    for (uint32_t i = 0; i < U32(b, 28); ++i) {
+    // renderer uses it to choose a vertex shader and remap the bone palette. FlashWOW (native M2 reading): natively it
+    // stays zero; the engine works it out the same way (CM2Shared::SxcSkinInfluences).
+    for (uint32_t i = 0; i < U32(b, 28) && !native; ++i) {
         size_t p = U32(b, 32) + size_t(i) * 48;
         if (U16(b, p + 16)) continue;
         uint16_t influences = 0;

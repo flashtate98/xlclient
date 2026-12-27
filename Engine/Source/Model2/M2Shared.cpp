@@ -1612,7 +1612,7 @@ int32_t CM2Shared::FinishLoadingSkinProfile(uint32_t size) {
         std::string error;
         uint32_t fixes = 0;
 
-        if (!Retail::PrepareSkin(skin, this->m_sxcNative->body, error, true, &fixes) || skin.size() != size) {
+        if (!Retail::PrepareSkin(skin, this->m_sxcNative->body, error, true, &fixes, true) || skin.size() != size) {
             M2Log("Retail skin profile can't be read natively: %s: %s", this->m_fileName, error.c_str());
             return 0;
         }
@@ -1626,6 +1626,12 @@ int32_t CM2Shared::FinishLoadingSkinProfile(uint32_t size) {
         M2Log("Corrupt skin profile data: %s", this->m_fileName);
         return 0;
     }
+
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    if (this->m_sxcNative) {
+        this->SxcSkinInfluences();   // FlashWOW (native M2 reading)
+    }
+#endif
 
     if (!this->InitializeSkinProfile()) {
         M2Log("Failed to initialize model skin profile: %s", this->m_fileName);
@@ -2330,6 +2336,33 @@ int32_t CM2Shared::SxcReadNative() {
     this->m_sxcNative = std::move(native);
 #endif
     return 1;
+}
+
+void CM2Shared::SxcSkinInfluences() {
+    M2SkinProfile* skin = this->m_skinData;
+
+    for (uint32_t i = 0; i < skin->m_skinSections.m_count; i++) {
+        M2SkinSection& section = skin->m_skinSections[i];
+
+        if (section.m_boneInfluences) {
+            continue;
+        }
+
+        uint16_t influences = 0;
+
+        // Retail::ValidateSkin checked the ranges and indices (PrepareSkin, just before).
+        for (uint32_t v = section.m_vertexStart; v < static_cast<uint32_t>(section.m_vertexStart) + section.m_vertexCount; v++) {
+            const ubyte4& weights = this->m_data->m_vertices[skin->m_vertices[v]].m_weights;
+
+            for (uint16_t k = influences; k < 4; k++) {
+                if (weights.b[k]) {
+                    influences = k + 1;
+                }
+            }
+        }
+
+        section.m_boneInfluences = influences;
+    }
 }
 
 void CM2Shared::SxcComputeBounds() {

@@ -201,9 +201,11 @@ bool IsCataclysmModelShader(const char* name);
 // are in the file; a retail model's are decoded as retail does (CM2Shared::GetEffect), 3.3.5 models' by the
 // stock decoder. The vertex and pixel shader retail draws such a batch with.
 void RetailUnpackedShaders(uint32_t textureCount, uint16_t shader, const char** vertex, const char** pixel);
-// `applied`, where given, gets the transitional fixes the skin needed (kFixSkin*).
+// `applied`, where given, gets the transitional fixes the skin needed (kFixSkin*). `native` (CM2Shared, a natively read
+// model): the sections' influence counts stay as they are (retail leaves them zero; the engine works them out,
+// CM2Shared::SxcSkinInfluences).
 bool PrepareSkin(std::vector<uint8_t>& bytes, const std::vector<uint8_t>& model,
-    std::string& error, bool degradeShaders = false, uint32_t* applied = nullptr);
+    std::string& error, bool degradeShaders = false, uint32_t* applied = nullptr, bool native = false);
 // Unwrap model-only AFM2 files. Preserve split skeleton chunks for category-specific relocation.
 bool StripAnimationChunk(std::vector<uint8_t>& bytes, std::string& error);
 bool ValidateAnimation(const std::vector<uint8_t>& bytes, const std::vector<uint8_t>& model,
