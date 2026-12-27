@@ -138,6 +138,10 @@ class CM2Shared {
     // needs it to pick each section's vertex shader and bone palette. Worked out from the section's vertices' weights
     // (the highest weighted of the four), for a natively read model's sections that have none.
     void SxcSkinInfluences();
+    // FlashWOW (native M2 reading): a natively read model's packed shader ids (0x8000 + an index into retail's table) get
+    // the engine's retail tag (Retail::kRetailPackedTag) when its skin loads, so the stock code, which numbers its own
+    // packed effects from 0x8000, can't misread them (the converter's PrepareSkin did it in the file).
+    void SxcTagRetailShaders();
     M2Bounds m_sxcBounds;
     bool m_sxcBoundsSet = false;
     uint32_t SxcTransitionalFixes() const;      // the model's and its skins' (Retail::TransitionalFix); 0 when not native

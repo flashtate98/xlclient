@@ -128,7 +128,8 @@ enum TransitionalFix : uint32_t {
                                         // the engine works them out itself, CM2Shared::SxcComputeBounds)
     kFixOpacity = 1u << 9,              // opacity lookup 0xFFFF (constant one): a real track added
     kFixSkinInfluences = 1u << 16,      // skin: sections' influence counts, from the vertices
-    kFixSkinPackedShaders = 1u << 17,   // skin: packed shader ids tagged (kRetailPackedTag)
+    kFixSkinPackedShaders = 1u << 17,   // skin: packed shader ids tagged (kRetailPackedTag; the converter only since the
+                                        // engine tags a native skin's, CM2Shared::SxcTagRetailShaders)
     kFixSkinTextureCounts = 1u << 18,   // skin: batches' texture counts cut to what the shader samples
 };
 std::string TransitionalFixNames(uint32_t fixes);   // "emitters, bounds", empty for none
@@ -149,12 +150,14 @@ bool ReadNativeModel(const uint8_t* bytes, size_t size, std::vector<uint8_t>& bo
 // added. Call on PrepareModel's output.
 bool InheritEvents(std::vector<uint8_t>& prepared, const std::vector<uint8_t>& parentModel,
     const std::vector<uint8_t>& parentSkeleton, uint32_t& filled, std::string& error);
+// `native`: retail's packed ids untagged (a natively read model's skin, before the engine tags them).
 bool ValidateSkin(const std::vector<uint8_t>& bytes, const std::vector<uint8_t>& model,
-    std::string& error);
+    std::string& error, bool native = false);
 // Retail's packed shader ids (0x8000 + an index into retail's shader table) keep their index in the
 // loaded skin, tagged so the stock code can't misread them: 3.3.5 numbers its own three packed effects
 // from 1 and uses 0x8000 itself as "disabled layer" (CM2Shared::InitializeSkinProfile, the draw paths).
-// PrepareSkin writes kRetailPackedTag | index into the batch (only in memory, never into a file), and
+// PrepareSkin writes kRetailPackedTag | index into the batch (only in memory, never into a file), the engine does it
+// for a natively read model's skin when it loads (CM2Shared::SxcTagRetailShaders), and
 // CM2Shared::InitializeSkinProfile does for the packed ids a 3.3.5-format model stores (retroports);
 // CM2Shared::GetEffect draws it by RetailPackedShader(index), and the Batches panel shows it as retail's id.
 constexpr uint16_t kRetailPackedTag = 0xA000;   // 0x8000 kept (a packed id), 0x2000 marks retail numbering
@@ -202,8 +205,8 @@ bool IsCataclysmModelShader(const char* name);
 // stock decoder. The vertex and pixel shader retail draws such a batch with.
 void RetailUnpackedShaders(uint32_t textureCount, uint16_t shader, const char** vertex, const char** pixel);
 // `applied`, where given, gets the transitional fixes the skin needed (kFixSkin*). `native` (CM2Shared, a natively read
-// model): the sections' influence counts stay as they are (retail leaves them zero; the engine works them out,
-// CM2Shared::SxcSkinInfluences).
+// model): the sections' influence counts and packed shader ids stay as they are (retail leaves the counts zero; the
+// engine works them out and tags the ids, CM2Shared::SxcSkinInfluences / SxcTagRetailShaders).
 bool PrepareSkin(std::vector<uint8_t>& bytes, const std::vector<uint8_t>& model,
     std::string& error, bool degradeShaders = false, uint32_t* applied = nullptr, bool native = false);
 // Unwrap model-only AFM2 files. Preserve split skeleton chunks for category-specific relocation.

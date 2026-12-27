@@ -1424,7 +1424,7 @@ int32_t CM2Shared::InitializeSkinProfile() {
     // Not in the original: the Retail adapter has already resolved shader IDs and texture runs, and
     // the legacy specialisation would misread its batches (and their 0xFFFF coordinate combos).
 #if defined(WOWDECOMP_RETAIL_MODELS)
-    if (!IsRetailModel(this->m_fileName))
+    if (!IsRetailModel(this->m_fileName) && !this->m_sxcNative)   // FlashWOW: a natively read one is retail's too
 #endif
     {
 #if defined(WOWDECOMP_RETAIL_MODELS)
@@ -1630,6 +1630,7 @@ int32_t CM2Shared::FinishLoadingSkinProfile(uint32_t size) {
 #if defined(WOWDECOMP_RETAIL_MODELS)
     if (this->m_sxcNative) {
         this->SxcSkinInfluences();   // FlashWOW (native M2 reading)
+        this->SxcTagRetailShaders();
     }
 #endif
 
@@ -2336,6 +2337,20 @@ int32_t CM2Shared::SxcReadNative() {
     this->m_sxcNative = std::move(native);
 #endif
     return 1;
+}
+
+void CM2Shared::SxcTagRetailShaders() {
+    M2SkinProfile* skin = this->m_skinData;
+
+    for (uint32_t i = 0; i < skin->m_batches.m_count; i++) {
+        M2Batch& batch = skin->m_batches[i];
+        const uint16_t index = batch.m_shader & 0x7FFF;
+
+        // Retail::ValidateSkin (PrepareSkin, just before) refused any packed id past kRetailIndexMask.
+        if ((batch.m_shader & 0x8000) && index <= Retail::kRetailIndexMask) {
+            batch.m_shader = static_cast<uint16_t>(Retail::kRetailPackedTag | index);
+        }
+    }
 }
 
 void CM2Shared::SxcSkinInfluences() {

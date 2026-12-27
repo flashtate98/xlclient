@@ -1383,7 +1383,7 @@ bool InheritEvents(std::vector<uint8_t>& b, const std::vector<uint8_t>& parentMo
     return true;
 }
 
-bool ValidateSkin(const std::vector<uint8_t>& b, const std::vector<uint8_t>& m, std::string& error) {
+bool ValidateSkin(const std::vector<uint8_t>& b, const std::vector<uint8_t>& m, std::string& error, bool native) {
     if (!Range(b, 0, 48) || U32(b, 0) != 0x4e494b53 || !Range(m, 0, 0x130)) return Fail(error, "Invalid SKIN header");
     for (const auto& f : {std::pair<size_t, size_t>{4, 2}, {12, 2}, {20, 4}, {28, 48}, {36, 24}})
         if (!Array(b, f.first, f.second)) return Fail(error, "SKIN array exceeds file size");
@@ -1417,7 +1417,10 @@ bool ValidateSkin(const std::vector<uint8_t>& b, const std::vector<uint8_t>& m, 
         // Packed ids must carry the retail tag (PrepareSkin); three or four textures only with a packed
         // retail shader, since the stock decoder of non-packed ids knows two stages.
         // SXC: a non-packed id may keep three (PrepareSkin: the third a mask for our model shader, or a projected batch's).
-        if (!n || n > 4 || ((shader & 0x8000) && !IsRetailPacked(shader)) || (n >= 4 && !IsRetailPacked(shader)))
+        // FlashWOW (native M2 reading): natively the ids stay retail's own (0x8000 + an index up to kRetailIndexMask);
+        // the engine tags them when the skin loads (CM2Shared::SxcTagRetailShaders).
+        const bool packed = native ? (shader & 0x8000) && (shader & 0x7FFF) <= kRetailIndexMask : IsRetailPacked(shader);
+        if (!n || n > 4 || ((shader & 0x8000) && !packed) || (n >= 4 && !packed))
             return Fail(error, "Retail shader or texture count is not supported yet");
         // The batch geoset index (+6) is unused by the legacy renderer and may exceed the section count in newer models.
         const bool section = U16(b, p + 4) < U32(b, 28);
@@ -1691,8 +1694,11 @@ bool PrepareSkin(std::vector<uint8_t>& b, const std::vector<uint8_t>& m, std::st
         // Without degradeShaders, an id we know nothing about fails the model instead.
         if (index > kRetailIndexMask || (!degradeShaders && !IsKnownRetailPacked(index)))
             return Fail(error, ("Retail packed shader is unknown: 0x" + HexWord(shader) + " in batch " + std::to_string(i) + " (textures " + std::to_string(U16(b, U32(b, 40) + size_t(i) * 24 + 14)) + ")").c_str());
-        Put16(b, p, uint16_t(kRetailPackedTag | index));
-        fixes |= kFixSkinPackedShaders;
+        // FlashWOW (native M2 reading): natively the id stays as it is (the engine tags it, CM2Shared::SxcTagRetailShaders).
+        if (!native) {
+            Put16(b, p, uint16_t(kRetailPackedTag | index));
+            fixes |= kFixSkinPackedShaders;
+        }
         // The engine's model shaders sample at most four textures; character layers carry up to six (0x801C
         // on the bodies). Those keep what draws them (retail's shaders, or the stand-in).
         if (U16(b, p + 12) > 4) {
@@ -1717,6 +1723,6 @@ bool PrepareSkin(std::vector<uint8_t>& b, const std::vector<uint8_t>& m, std::st
         }
         Put(b, 36, kept);
     }
-    return ValidateSkin(b, m, error);
+    return ValidateSkin(b, m, error, native);
 }
 }
