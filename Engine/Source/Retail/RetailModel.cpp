@@ -1173,11 +1173,24 @@ bool ReadNativeModel(const uint8_t* bytes, size_t size, std::vector<uint8_t>& bo
     error.clear();
     body.clear();
     applied = 0;
-    Chunks chunks;
-    if (!Parse(std::vector<uint8_t>(bytes, bytes + size), chunks, error)) return false;
-    files = std::move(chunks.files);
+    std::vector<uint8_t> b;
+    uint32_t magic = 0;
+    if (size >= 8) std::memcpy(&magic, bytes, 4);
+    if (magic == 0x3132444d) {
+        // A chunked file (MD21, the first chunk): its chunks read in place (InspectModel), its payload copied once, with
+        // room for a .skel's chunks after it, so splicing them doesn't copy the body again.
+        if (!InspectModel(bytes, size, files, error)) return false;
+        uint32_t length;
+        std::memcpy(&length, bytes + 4, 4);
+        b.reserve(size_t(length) + (files.skeleton && skeleton ? skeleton->size() + 65536 : 0));
+        b.assign(bytes + 8, bytes + 8 + length);
+    } else {
+        Chunks chunks;
+        if (!Parse(std::vector<uint8_t>(bytes, bytes + size), chunks, error)) return false;
+        files = std::move(chunks.files);
+        b = std::move(chunks.body);
+    }
     if (files.version < 272 || files.version > 274) return Fail(error, "Supported Retail M2 versions are 272-274");
-    auto& b = chunks.body;
     // FlashWOW (native M2 reading, characters): the .skel's chunks after the payload (SpliceSkeleton: placed and relocated,
     // their records as they are), its AFID's animations into `files`.
     if (files.skeleton) {

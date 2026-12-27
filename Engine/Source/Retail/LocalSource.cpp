@@ -754,6 +754,10 @@ bool NativeSkeletons() {
 // FlashWOW: with it on, a retail file served as it is (a natively read model, its skins and animations, a texture) opens
 // as the archives' own handle, and the background readers read it (LocalSource::OpenDirect); off, it's read whole at open,
 // on the main thread, as before. Read once: a restart applies a change.
+bool Bypassing() {
+    return t_bypass > 0;
+}
+
 bool BackgroundReads() {
     static SXC::Settings::Bool s_setting("Models", "BackgroundReads", true, "Background reading (retail files)",
         "Retail files served as they are (natively read models, their skins and animations, textures) are read by the "

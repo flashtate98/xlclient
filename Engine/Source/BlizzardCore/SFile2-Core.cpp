@@ -20,6 +20,8 @@
 #include "Engine/Source/Storm/H/storm.h"
 #include "WarcraftXL/Seams.h"
 #include "Engine/Source/Storm/Source/MD5.h"
+#include <atomic>
+#include <chrono>
 #if defined(WOWDECOMP_RETAIL_MODELS)
 #include <string>
 #include <vector>
@@ -1110,12 +1112,56 @@ int32_t STORMAPI SFile::FileExistsEx(const char* name, uint32_t flags) {
     return System_SFile2::FindFile(name, path, sizeof(path), flags, &type, nullptr);
 }
 
+namespace {
+
+// FlashWOW: an open that takes 2 ms or more, named in Logs\FileOpens.log with what it was, whether it was found, and the
+// thread (numbered as threads first open a file: the main thread is 1). The profiler's "files opened" rows say how long
+// opening takes; this says which files. At most 5000 lines a session.
+struct SxcSlowOpen {
+    const char* name;
+    SFileImpl** result;
+    const char* kind;
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+
+    ~SxcSlowOpen() {
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+
+        if (ms < 2.0) {
+            return;
+        }
+
+        static std::atomic<int> s_lines{0};
+        static std::atomic<int> s_threads{0};
+        thread_local const int t_thread = ++s_threads;
+
+        if (s_lines.fetch_add(1) >= 5000) {
+            return;
+        }
+
+        Blizzard::Log::Printf(1, "Logs/FileOpens.log", "%7.1f ms  %-21s %-9s thread %d  %s\n", ms, kind,
+            result && *result ? "opened" : "not found", t_thread, name ? name : "");
+    }
+};
+
+}
+
 // VERIFY: 8c71c618 manual
 // OFFSET: 0x00424B50
 int32_t STORMAPI SFile::OpenEx(SArchive* archive, const char* name, uint32_t flags, SFileImpl** result) {
-    // SXC: a profiler row (main thread only; nothing while the profiler is off)
+    // SXC: profiler rows (main thread only; nothing while the profiler is off). FlashWOW: split by who opens: the game's own
+    // files, retail files served (their own time: kind checks, direct opens and reads have rows of their own), and the
+    // retail loader's own lookups in the archives (skeletons, parents, first sight).
     static const int s_row = SXC::Profiler::Register("loading: files opened (archives, disk)", SXC::Profiler::kCpuOnly);
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    static const int s_rowRetail = SXC::Profiler::Register("loading: files opened: retail files served", SXC::Profiler::kCpuOnly);
+    static const int s_rowLookup = SXC::Profiler::Register("loading: files opened: the retail loader's lookups", SXC::Profiler::kCpuOnly);
+    const bool sxcLookup = Retail::Bypassing();
+    SXC::Profiler::Scope sxcRow(sxcLookup ? s_rowLookup : s_row);
+    SxcSlowOpen sxcSlow{name, result, sxcLookup ? "retail loader lookup" : "game file"};
+#else
     SXC::Profiler::Scope sxcRow(s_row);
+    SxcSlowOpen sxcSlow{name, result, "game file"};
+#endif
     int32_t gated = 0;
     void* wxlArchive = archive;
     void** wxlResult = reinterpret_cast<void**>(result);
@@ -1129,6 +1175,8 @@ int32_t STORMAPI SFile::OpenEx(SArchive* archive, const char* name, uint32_t fla
     // Not in the original: a Retail model, or a file it references, is read from the archives and
     // prepared for this engine in memory (Engine/Source/Retail). The handle serves those bytes.
     if (!archive && Retail::Source().Handles(name)) {
+        SXC::Profiler::Scope sxcRetail(s_rowRetail);
+        sxcSlow.kind = "retail file";
         *result = nullptr;
         std::vector<uint8_t> bytes;
         std::string error;

@@ -82,6 +82,9 @@ bool NativeModels();
 // FlashWOW: [Models] NativeSkeletons (read once; needs NativeM2): retail models with a .skel served as they are too.
 bool NativeSkeletons();
 
+// FlashWOW: true while the source reads the archives itself on this thread (its own lookups: SFile treats them as ordinary
+// files). For the profiler's rows.
+bool Bypassing();
 // FlashWOW: [Models] BackgroundReads (read once): files served as they are open as the archives' handles (OpenDirect).
 bool BackgroundReads();
 
