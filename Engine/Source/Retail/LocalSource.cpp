@@ -128,6 +128,50 @@ bool RawRead(const std::string& path, std::vector<uint8_t>& bytes, std::string& 
     return true;
 }
 
+// FlashWOW: opens a file through the client's normal lookup order and leaves it open (the archives' own handle), with
+// its size. Null when it can't be opened or is too large.
+SFileImpl* RawOpen(const std::string& path, uint32_t& size) {
+    Bypass bypass;
+    SFileImpl* file = nullptr;
+    if (!SFile::OpenEx(nullptr, ArchivePath(path).c_str(), 0, &file) || !file) return nullptr;
+    uint32_t high = 0;
+    size = SFileGetFileSize(file, &high);
+    if (high || size > kMaxFileSize) {
+        SFileCloseFile(file);
+        return nullptr;
+    }
+    return file;
+}
+
+bool RawReadAt(SFileImpl* file, uint32_t at, void* into, uint32_t count) {
+    if (SFile::SetFilePointer(file, static_cast<int32_t>(at), nullptr, 0) != static_cast<int32_t>(at)) return false;
+    uint32_t read = 0;
+    return !count || (SFileReadFile(file, into, count, &read, nullptr, 0) && read == count);
+}
+
+// A model's chunks as Retail::InspectModel reads them, with a few small reads instead of the whole file: MD21 cut to its
+// MD20 header, the inspected chunks as they are, the rest left out. False for anything but a chunked (MD21) file.
+bool RawModelChunks(SFileImpl* file, uint32_t size, std::vector<uint8_t>& out) {
+    out.clear();
+    for (uint32_t p = 0; p < size;) {
+        uint32_t header[2];
+        if (size - p < 8 || !RawReadAt(file, p, header, 8)) return false;
+        const uint32_t tag = header[0], length = header[1];
+        p += 8;
+        if ((p == 8 && tag != 0x3132444d) || length > size - p) return false;
+        const uint32_t keep = tag == 0x3132444d ? std::min<uint32_t>(length, kInspectedBodyBytes) : InspectedChunk(tag) ? length : 0;
+        if (keep || tag == 0x3132444d) {
+            const size_t at = out.size();
+            out.resize(at + 8 + keep);
+            std::memcpy(out.data() + at, &tag, 4);
+            std::memcpy(out.data() + at + 4, &keep, 4);
+            if (!RawReadAt(file, p, out.data() + at + 8, keep)) return false;
+        }
+        p += length;
+    }
+    return !out.empty();
+}
+
 // Reads only the first four bytes, without pulling the whole file into memory.
 bool RawMagic(const std::string& path, uint32_t& magic, uint32_t& size) {
     Bypass bypass;
@@ -707,6 +751,17 @@ bool NativeSkeletons() {
     return s_native;
 }
 
+// FlashWOW: with it on, a retail file served as it is (a natively read model, its skins and animations, a texture) opens
+// as the archives' own handle, and the background readers read it (LocalSource::OpenDirect); off, it's read whole at open,
+// on the main thread, as before. Read once: a restart applies a change.
+bool BackgroundReads() {
+    static SXC::Settings::Bool s_setting("Models", "BackgroundReads", true, "Background reading (retail files)",
+        "Retail files served as they are (natively read models, their skins and animations, textures) are read by the "
+        "background loaders instead of on the main thread when they open. Needs a restart.");
+    static const bool s_on = s_setting.Get();
+    return s_on;
+}
+
 bool LocalSource::SkeletonChain(const char* modelName, uint32_t skeletonId, std::vector<SkeletonFile>& chain,
     std::string& error) {
     error.clear();
@@ -742,6 +797,63 @@ bool LocalSource::SkeletonModel(uint32_t skeletonId, std::vector<uint8_t>& bytes
     Reference ref;
     ref.path = path;
     return m_impl->Fetch(ref, bytes, error);
+}
+
+LocalSource::Direct LocalSource::OpenDirect(const char* name, SFileImpl** file, std::string& error) {
+    // SXC: a profiler row (main thread only; nothing while the profiler is off)
+    static const int s_row = SXC::Profiler::Register("loading: retail files opened as they are", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcRow(s_row);
+    *file = nullptr;
+    error.clear();
+    if (!BackgroundReads()) return Direct::Prepare;
+    const auto key = Normalize(name);
+    const auto ext = Extension(key);
+    const bool model = ext == ".m2" || ext == ".mdx";
+    if (!model && ext != ".skin" && ext != ".anim" && ext != ".blp") return Direct::Prepare;
+    auto& s = *m_impl;
+    s.EnsureTables();
+    Reference ref;
+    std::vector<std::string> paths;
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (!s.Resolve(key, ref, error)) return Direct::Failed;
+        // A converted model's skins and animations are prepared against it (Read).
+        if (ref.owner) return Direct::Prepare;
+        paths = s.Candidates(ref);
+    }
+    // Asked for by a natively read model, by FileDataID; anything else Read prepares or refuses.
+    if ((ext == ".skin" || ext == ".anim") && !(ref.id && NativeModels())) return Direct::Prepare;
+
+    for (const auto& path : paths) {
+        uint32_t size = 0;
+        SFileImpl* opened = RawOpen(path, size);
+        if (!opened) continue;
+        bool direct = true;
+        if (ext == ".blp") {
+            uint8_t magic[8];
+            direct = size >= 148 && RawReadAt(opened, 0, magic, 8) && std::memcmp(magic, "BLP2\1\0\0\0", 8) == 0;
+        } else if (model) {
+            // Native, as Read decides: the model's small chunks say whether it has a .skel.
+            std::vector<uint8_t> chunks;
+            ModelFiles inspected;
+            std::string why;
+            direct = RawModelChunks(opened, size, chunks) && InspectModel(chunks, inspected, why) &&
+                (!inspected.skeleton ? NativeModels() : NativeSkeletons());
+            if (direct) s.PublishUnnamedTextures(key, inspected);
+        }
+        direct = direct && RawReadAt(opened, 0, nullptr, 0);   // back to the start
+        if (!direct) {
+            SFileCloseFile(opened);
+            return Direct::Prepare;   // Read reads it whole, and prepares or reports it
+        }
+        {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            s.preparedSizes[key] = size;
+        }
+        *file = opened;
+        return Direct::Opened;
+    }
+    return Direct::Prepare;   // not found: Read looks in the same places and reports it
 }
 
 bool LocalSource::Read(const char* name, std::vector<uint8_t>& bytes, std::string& error) {

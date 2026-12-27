@@ -2321,17 +2321,30 @@ int32_t CM2Shared::SxcReadNative() {
     std::vector<Retail::LocalSource::SkeletonFile> chain;
     std::vector<uint8_t> skeleton, parentSkeleton;
 
-    if (!Retail::InspectModel(std::vector<uint8_t>(raw, raw + this->m_fileSize), inspected, error)) {
+    // SXC: profiler rows (main thread only; nothing while the profiler is off)
+    static const int s_rowRead = SXC::Profiler::Register("loading: native M2s read", SXC::Profiler::kCpuOnly);
+    static const int s_rowFetch = SXC::Profiler::Register("loading: native skeletons fetched", SXC::Profiler::kCpuOnly);
+    static const int s_rowMerge = SXC::Profiler::Register("loading: native skeletons combined", SXC::Profiler::kCpuOnly);
+    static const int s_rowEvents = SXC::Profiler::Register("loading: native inherited events", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcRead(s_rowRead);
+
+    // In place: its small chunks alone, not a copy of the whole file.
+    if (!Retail::InspectModel(raw, this->m_fileSize, inspected, error)) {
         M2Log("Retail model can't be read natively: %s: %s", this->m_fileName, error.c_str());
         return 0;
     }
 
     if (inspected.skeleton) {
-        if (!Retail::Source().SkeletonChain(this->m_fileName, inspected.skeleton, chain, error)) {
-            M2Log("Retail model can't be read natively: %s: its skeleton: %s", this->m_fileName, error.c_str());
-            return 0;
+        {
+            SXC::Profiler::Scope sxcFetch(s_rowFetch);
+
+            if (!Retail::Source().SkeletonChain(this->m_fileName, inspected.skeleton, chain, error)) {
+                M2Log("Retail model can't be read natively: %s: its skeleton: %s", this->m_fileName, error.c_str());
+                return 0;
+            }
         }
 
+        SXC::Profiler::Scope sxcMerge(s_rowMerge);
         skeleton = std::move(chain.back().bytes);
 
         for (size_t i = chain.size() - 1; i-- > 0;) {
@@ -2361,6 +2374,7 @@ int32_t CM2Shared::SxcReadNative() {
     // model lists: they come from the model beside the parent skeleton (Retail::InheritEvents), or weapons never move to
     // their sheaths.
     if (chain.size() > 1) {
+        SXC::Profiler::Scope sxcEvents(s_rowEvents);
         std::vector<uint8_t> parentModel;
         std::string path;
         uint32_t filled = 0;

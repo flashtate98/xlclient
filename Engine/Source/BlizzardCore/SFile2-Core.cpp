@@ -1132,6 +1132,20 @@ int32_t STORMAPI SFile::OpenEx(SArchive* archive, const char* name, uint32_t fla
         *result = nullptr;
         std::vector<uint8_t> bytes;
         std::string error;
+        // FlashWOW: a file served as the archives hold it (a natively read model, its skins and animations, a texture)
+        // opens as their own handle: the background readers read it, not the main thread here.
+        SFileImpl* direct = nullptr;
+
+        switch (Retail::Source().OpenDirect(name, &direct, error)) {
+            case Retail::LocalSource::Direct::Opened:
+                *result = direct;
+                return 1;
+            case Retail::LocalSource::Direct::Failed:
+                SErrSetLastError(2);
+                return 0;
+            case Retail::LocalSource::Direct::Prepare:
+                break;
+        }
 
         if (!Retail::Source().Read(name, bytes, error)) {
             SErrSetLastError(2);

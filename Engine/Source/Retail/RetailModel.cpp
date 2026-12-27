@@ -1057,6 +1057,50 @@ bool InspectModel(const std::vector<uint8_t>& bytes, ModelFiles& files, std::str
     return true;
 }
 
+// The chunks Parse reads into ModelFiles (above); MD21 is read for its MD20 header alone.
+bool InspectedChunk(uint32_t tag) {
+    switch (tag) {
+        case 0x44494653: // SFID
+        case 0x44495854: // TXID
+        case 0x44494b53: // SKID
+        case 0x44494641: // AFID
+        case 0x32505845: // EXP2
+        case 0x46474445: // EDGF
+        case 0x434F4244: // DBOC
+        case 0x43444650: // PFDC
+        case 0x44494650: // PFID
+            return true;
+        default:
+            return false;
+    }
+}
+
+// The file's chunks rebuilt without the bulk: MD21 cut to its MD20 header, the inspected chunks as they are, the rest
+// left out. Parse reads that as it reads the whole file.
+bool InspectModel(const uint8_t* bytes, size_t size, ModelFiles& files, std::string& error) {
+    error.clear();
+    std::vector<uint8_t> trimmed;
+    for (size_t p = 0; p < size;) {
+        if (size - p < 8) return Fail(error, "Truncated M2 chunk header");
+        uint32_t tag, length;
+        std::memcpy(&tag, bytes + p, 4);
+        std::memcpy(&length, bytes + p + 4, 4);
+        p += 8;
+        if (p == 8 && tag != 0x3132444d) return Fail(error, "Not a chunked (MD21) model");
+        if (length > size - p) return Fail(error, "M2 chunk exceeds file size");
+        const uint32_t keep = tag == 0x3132444d ? std::min<uint32_t>(length, kInspectedBodyBytes) : InspectedChunk(tag) ? length : 0;
+        if (keep || tag == 0x3132444d) {
+            const size_t at = trimmed.size();
+            trimmed.resize(at + 8 + keep);
+            std::memcpy(trimmed.data() + at, &tag, 4);
+            std::memcpy(trimmed.data() + at + 4, &keep, 4);
+            std::memcpy(trimmed.data() + at + 8, bytes + p, keep);
+        }
+        p += length;
+    }
+    return InspectModel(trimmed, files, error);
+}
+
 std::string TransitionalFixNames(uint32_t fixes) {
     static const std::pair<uint32_t, const char*> kNames[] = {
         {kFixEmitters, "emitters"}, {kFixEmittersDropped, "emitters dropped"}, {kFixBlendModes, "blend modes 8-14"},

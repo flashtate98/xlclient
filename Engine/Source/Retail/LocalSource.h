@@ -8,6 +8,8 @@
 #include "Engine/Source/Retail/RetailModel.h"
 #include "Engine/Source/Retail/SourceContext.h"
 
+class SFileImpl;
+
 namespace Retail {
 
 // Serves Retail (MD21) models from the client's own archives and loose files.
@@ -33,6 +35,11 @@ public:
     bool Exists(const char* name, std::string& error);
     // The prepared (engine-ready) bytes of a handled file.
     bool Read(const char* name, std::vector<uint8_t>& bytes, std::string& error);
+    // FlashWOW: a handled file that is served exactly as the archives hold it (a natively read model, its skins and
+    // animations, a texture) opens as the archives' own handle, so the background readers (AsyncFileRead) read it, not
+    // the main thread at open (SFile::OpenEx). Prepare: the file needs preparing (or reporting): use Read.
+    enum class Direct { Opened, Failed, Prepare };
+    Direct OpenDirect(const char* name, SFileImpl** file, std::string& error);
     // Prepared size once read, otherwise the size on disk.
     bool Size(const char* name, uint32_t& size);
     // The raw bytes of a file by FileDataID (listfile.csv or the FilePath DB2s, then the archives).
@@ -74,6 +81,9 @@ LocalSource& Source();
 bool NativeModels();
 // FlashWOW: [Models] NativeSkeletons (read once; needs NativeM2): retail models with a .skel served as they are too.
 bool NativeSkeletons();
+
+// FlashWOW: [Models] BackgroundReads (read once): files served as they are open as the archives' handles (OpenDirect).
+bool BackgroundReads();
 
 // Reads a whole file through the client's normal lookup order (loose files, then patch MPQs),
 // bypassing the Retail model hooks. Used for the Retail DB2 tables.

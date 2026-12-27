@@ -102,6 +102,11 @@ std::array<float, 3> HelmetTranslation(const HelmetAnchor& donor, const HelmetAn
 // All offsets remain file-relative. Preparation happens before the existing M2 relocation
 // pass; cached CDN bytes are never changed. Unsupported features fail with a reason.
 bool InspectModel(const std::vector<uint8_t>& bytes, ModelFiles& files, std::string& error);
+// FlashWOW: the same from a chunked (MD21) file in place, without copying its body: only the chunks InspectModel reads are
+// looked at, and MD21's MD20 header (kInspectedBodyBytes). False for an unchunked (MD20) file, which the one above reads.
+constexpr uint32_t kInspectedBodyBytes = 0x130;
+bool InspectedChunk(uint32_t tag);
+bool InspectModel(const uint8_t* bytes, size_t size, ModelFiles& files, std::string& error);
 // Flatten one already-resolved parent into a child SKEL. Resident offsets are
 // rebuilt; external tracks keep their owning AFID. Inputs are never modified.
 bool MergeSkeleton(const std::vector<uint8_t>& child, const std::vector<uint8_t>& parent,
