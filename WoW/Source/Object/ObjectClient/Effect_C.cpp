@@ -41,6 +41,7 @@
 #include "WoW/Source/DB/Rec/CreatureDisplayInfoRec.h"
 #include "WoW/Source/DB/Rec/ItemDisplayInfoRec.h"
 #include "WoW/Source/Object/CreatureStats.h"
+#include "SXC/Units/GroundEffects.h"  // FlashWOW: spell effects on the ground
 
 static void EndExtraKitSounds(const CEffect* effect);    // FlashWOW: SpellVisualKitSounds.dbc, below
 static void PlayExtraKitSounds(CEffect* effect);
@@ -272,6 +273,8 @@ void CEffect::AddFishingLine(CGObject_C* object, const WOWGUID& target) {
 // VERIFY: 9ce5579d manual
 // OFFSET: 0x006F9D70
 CEffect::CEffect() {
+    this->m_sxcOnGround = false;   // FlashWOW (SXC::GroundEffects)
+    this->m_sxcGroundNormal = C3Vector(0.0f, 0.0f, 1.0f);
     this->m_attachmentId = -1;
     this->m_model = nullptr;
     this->m_lineModel = nullptr;
@@ -355,6 +358,13 @@ void CEffect::InitFromUnit(C3Vector position, uint32_t time, int32_t spellId, co
     this->m_fadeTime = a9;
     this->m_facing = unit->GetSmoothFacing();
     this->m_attachRec = attach;
+
+    // FlashWOW: an attachment retail lays on the ground (flag 0x20; SXC::GroundEffects): on the floor under the unit, along
+    // its slope, instead of at the unit's exact position. Not on a transport (the position is the transport's then).
+    if (!transport.m_guid && SXC::GroundEffects::OnGround(attach) && SXC::GroundEffects::Place(this->m_position, this->m_sxcGroundNormal)) {
+        this->m_sxcOnGround = true;
+    }
+
     this->m_model = World::s_m2Scene->CreateModel(this->m_effectNameRec->m_fileName, 0);
 
     if (this->m_model) {
@@ -1055,6 +1065,13 @@ C44Matrix* CEffect::TransformPosition(C44Matrix* matrix, CGObject_C* object) {
     matrix->d0 = position.x;
     matrix->d1 = position.y;
     matrix->d2 = position.z;
+
+    // FlashWOW: a ground effect lies along the slope under it (SXC::GroundEffects): its up turned onto the ground's normal,
+    // about cross(up, normal), before the facing (row vectors: the rotation applies after the facing's, before the position).
+    if (this->m_sxcOnGround && this->m_sxcGroundNormal.z < 0.9999f) {
+        const C3Vector& n = this->m_sxcGroundNormal;
+        *matrix = C44Matrix::Rotation(std::acos(n.z), C3Vector(-n.y, n.x, 0.0f), false) * *matrix;
+    }
     float facing = 0.0f;
 
     if (object) {
@@ -1255,6 +1272,11 @@ void CEffect::EffectUpdate() {
                 }
 
                 this->m_transportGuid.m_guid = unit->GetTransportGUID();
+
+                // FlashWOW: a ground effect following its unit stays on the floor under it (SXC::GroundEffects).
+                if (this->m_sxcOnGround && !this->m_transportGuid.m_guid) {
+                    SXC::GroundEffects::Place(this->m_position, this->m_sxcGroundNormal);
+                }
             }
 
             C44Matrix transform;
