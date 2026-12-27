@@ -1296,8 +1296,10 @@ bool ApplyTransitionalFixes(std::vector<uint8_t>& b, ModelFiles& files, uint32_t
     }
     // Retail's 0xFFFF opacity lookup denotes constant one. The legacy renderer
     // indexes every referenced opacity channel directly, so give it a real default track.
-    bool defaultWeight = !U32(b, 0x90);
-    for (uint32_t i = 0; i < U32(b, 0x90); ++i)
+    // FlashWOW (native M2 reading): natively the lookups stay as they are; the engine reads 0xFFFF (or none) as one
+    // (CM2Shared::SxcAlphaTakesWeight).
+    bool defaultWeight = !native && !U32(b, 0x90);
+    for (uint32_t i = 0; i < U32(b, 0x90) && !native; ++i)
         defaultWeight |= U16(b, U32(b, 0x94) + size_t(i) * 2) == 0xffff;
     if (defaultWeight) {
         applied |= kFixOpacity;
@@ -1428,7 +1430,8 @@ bool ValidateSkin(const std::vector<uint8_t>& b, const std::vector<uint8_t>& m, 
         const bool color = U16(b, p + 8) == 0xffff || U16(b, p + 8) < U32(m, 0x48);
         const bool textures = Index(m, 0x80, U16(b, p + 16), n);
         const bool coords = !U32(m, 0x88) || Index(m, 0x88, U16(b, p + 18), n);
-        const bool weights = Index(m, 0x90, U16(b, p + 20), 1);
+        // FlashWOW (native M2 reading): a model without opacity lookups is retail's constant one (the engine reads it so).
+        const bool weights = Index(m, 0x90, U16(b, p + 20), 1) || (native && !U32(m, 0x90));
         const bool transforms = Index(m, 0x98, U16(b, p + 22), n);
         if (!(section && material && color && textures && coords && weights && transforms)) {
             char text[160];

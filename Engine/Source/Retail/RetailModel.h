@@ -126,7 +126,8 @@ enum TransitionalFix : uint32_t {
     kFixSwimFly = 1u << 7,              // flight under 229 / 364 swapped onto 41 / 42
     kFixBounds = 1u << 8,               // bounds: of the animations 3.3.5 plays (ids below 506; the converter only since
                                         // the engine works them out itself, CM2Shared::SxcComputeBounds)
-    kFixOpacity = 1u << 9,              // opacity lookup 0xFFFF (constant one): a real track added
+    kFixOpacity = 1u << 9,              // opacity lookup 0xFFFF (constant one): a real track added (the converter only since
+                                        // the engine reads 0xFFFF as one, CM2Shared::SxcAlphaTakesWeight)
     kFixSkinInfluences = 1u << 16,      // skin: sections' influence counts, from the vertices
     kFixSkinPackedShaders = 1u << 17,   // skin: packed shader ids tagged (kRetailPackedTag; the converter only since the
                                         // engine tags a native skin's, CM2Shared::SxcTagRetailShaders)

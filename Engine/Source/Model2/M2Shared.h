@@ -161,7 +161,18 @@ class CM2Shared {
     // (SetupRetailTextures), as Cataclysm skips it there: the Maelstrom's crossfading water faded to a tenth with its first
     // texture's turn (Seyri 2026-11-30). 3.3.5 models keep the stock's.
     bool SxcAlphaTakesWeight(const M2Batch* batch) const {
-        return batch->m_textureCount && !(m_sxcRetail && (batch->m_flags & 0x40));
+        if (!batch->m_textureCount || (m_sxcRetail && (batch->m_flags & 0x40))) {
+            return false;
+        }
+
+        // FlashWOW (native M2 reading): retail's opacity lookup 0xFFFF stands for a constant one, as does a model with no
+        // lookups at all: nothing to multiply in (the converter added a real track of one for them).
+        if (m_sxcNative) {
+            const uint32_t combo = batch->m_textureWeightComboIndex;
+            return combo < m_data->m_textureWeightCombos.m_count && m_data->m_textureWeightCombos[combo] < m_data->m_textureWeights.m_count;
+        }
+
+        return true;
     }
 
     static void LoadFailedCallback(void* param);
