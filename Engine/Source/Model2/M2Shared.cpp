@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -2325,6 +2326,93 @@ int32_t CM2Shared::SxcReadNative() {
     this->m_sxcNative = std::move(native);
 #endif
     return 1;
+}
+
+bool CM2Shared::SxcBatchFlat(uint32_t batch) {
+    if (!this->m_skinData || !this->m_data || batch >= this->m_skinData->m_batches.m_count) {
+        return false;
+    }
+
+    if (this->m_sxcFlatSkin != this->m_skinData) {
+        this->m_sxcFlatBatches.assign(this->m_skinData->m_batches.m_count, 0);
+        this->m_sxcFlatSkin = this->m_skinData;
+    }
+
+    uint8_t& known = this->m_sxcFlatBatches[batch];
+
+    if (known) {
+        return known == 2;
+    }
+
+    known = 1;
+    const M2SkinProfile* skin = this->m_skinData;
+    const uint16_t sectionIndex = skin->m_batches[batch].m_skinSectionIndex;
+
+    if (sectionIndex >= skin->m_skinSections.m_count) {
+        return false;
+    }
+
+    const M2SkinSection& section = skin->m_skinSections[sectionIndex];
+    float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
+
+    for (uint32_t k = section.m_vertexStart; k < static_cast<uint32_t>(section.m_vertexStart) + section.m_vertexCount; k++) {
+        if (k >= skin->m_vertices.m_count || skin->m_vertices[k] >= this->m_data->m_vertices.m_count) {
+            return false;
+        }
+
+        const C3Vector& p = this->m_data->m_vertices[skin->m_vertices[k]].m_position;
+        const float v[3] = { p.x, p.y, p.z };
+
+        for (int a = 0; a < 3; a++) {
+            lo[a] = v[a] < lo[a] ? v[a] : lo[a];
+            hi[a] = v[a] > hi[a] ? v[a] : hi[a];
+        }
+    }
+
+    const float width = (hi[0] - lo[0]) > (hi[1] - lo[1]) ? (hi[0] - lo[0]) : (hi[1] - lo[1]);
+    const float height = hi[2] - lo[2];
+
+    // And at the model's feet (within half a yard): a flat ring up in the air stays a mesh.
+    if (section.m_vertexCount < 4 || width < 1.0f || height > 0.1f || height > width * 0.05f || lo[2] < -0.5f || hi[2] > 0.5f) {
+        return false;
+    }
+
+    // And its UVs a plane's in x and y: the projection works its UV mapping out from the section's first three vertices
+    // (CM2Model::GetRegionBounds), so every other vertex must land where that mapping puts it, within a hundredth of the
+    // texture. (Thunder Blast's cracks, a quad, do; its cast's wavy disc doesn't, and stays a mesh.)
+    const M2Vertex* v[3];
+
+    for (uint32_t k = 0; k < 3; k++) {
+        v[k] = &this->m_data->m_vertices[skin->m_vertices[section.m_vertexStart + k]];
+    }
+
+    const float ax = v[1]->m_position.x - v[0]->m_position.x, ay = v[1]->m_position.y - v[0]->m_position.y;
+    const float bx = v[2]->m_position.x - v[0]->m_position.x, by = v[2]->m_position.y - v[0]->m_position.y;
+    const float det = ax * by - ay * bx;
+
+    if (std::fabs(det) < 1e-4f * width * width) {
+        return false;
+    }
+
+    for (uint32_t k = section.m_vertexStart; k < static_cast<uint32_t>(section.m_vertexStart) + section.m_vertexCount; k++) {
+        const M2Vertex& w = this->m_data->m_vertices[skin->m_vertices[k]];
+        const float px = w.m_position.x - v[0]->m_position.x, py = w.m_position.y - v[0]->m_position.y;
+        const float s = (px * by - py * bx) / det, t = (ax * py - ay * px) / det;   // w = v0 + s (v1 - v0) + t (v2 - v0)
+
+        for (int c = 0; c < 2; c++) {
+            const float uv0 = c ? v[0]->m_texcoord[0].y : v[0]->m_texcoord[0].x;
+            const float uv1 = c ? v[1]->m_texcoord[0].y : v[1]->m_texcoord[0].x;
+            const float uv2 = c ? v[2]->m_texcoord[0].y : v[2]->m_texcoord[0].x;
+            const float uv = c ? w.m_texcoord[0].y : w.m_texcoord[0].x;
+
+            if (std::fabs(uv0 + s * (uv1 - uv0) + t * (uv2 - uv0) - uv) > 0.01f) {
+                return false;
+            }
+        }
+    }
+
+    known = 2;
+    return true;
 }
 
 uint32_t CM2Shared::SxcTransitionalFixes() const {

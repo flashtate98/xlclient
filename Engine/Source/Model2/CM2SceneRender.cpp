@@ -33,6 +33,7 @@
 #include "SXC/ModelShader/ModelShader.h"  // SXC: our model shader (kb: model-uber-shader)
 #include "SXC/ModelShader/ParticleShader.h"  // SXC: our particle shader (kb: modern-model-shaders, Particles)
 #include "SXC/ModelShader/ProjectedShader.h"  // SXC: our projected-texture shader
+#include "SXC/Units/GroundEffects.h"  // FlashWOW: ground effects' projection reach
 #include "WarcraftXL/Seams.h"
 
 namespace {
@@ -847,8 +848,12 @@ void CM2SceneRender::DrawBatchProj() {
         return;
     }
 
-    box.b.z = box.b.z - 2.0f;
-    box.t.z = box.t.z + 2.0f;
+    // FlashWOW: a ground effect's flat batch (SXC::GroundEffects) reaches as far up and down as a slope across it would go,
+    // not 2 yd: the ground under its edges is above or below its flat sheet.
+    const float reach = this->m_curModel->m_sxcGroundEffect && !(this->m_curBatch->m_flags & 4)
+        ? SXC::GroundEffects::ProjectionReach(0.5f * std::max(box.t.x - box.b.x, box.t.y - box.b.y)) : 2.0f;
+    box.b.z = box.b.z - reach;
+    box.t.z = box.t.z + reach;
 
     C44Matrix depthMatrix;
     depthMatrix.a0 = 0.0f;

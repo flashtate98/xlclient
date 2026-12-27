@@ -22,8 +22,10 @@ namespace SXC::GroundEffects {
     uint32_t AttachFlags(uint32_t attachId);
     // Whether an attachment is placed on the ground (Enabled and kOnGround).
     bool OnGround(const SpellVisualKitModelAttachRec* attach);
-    // The floor under a world position (terrain, buildings, doodads; from just above it, up to 50 yd down) and its slope
-    // there (the normal of the ground across about 3 yd, at most 45 degrees from upright). False when there is no floor:
-    // the position stays as it was.
-    bool Place(C3Vector& position, C3Vector& normal);
+    // Moves a world position onto the floor under it (terrain, buildings, doodads; from just above it, up to 50 yd down).
+    // False when there is no floor: the position stays as it was.
+    bool Place(C3Vector& position);
+    // How far above and below a ground effect's flat batch its projection reaches (CM2SceneRender::DrawBatchProj), for a
+    // batch `halfWidth` across from its centre: as far as ground 45 degrees steep would rise or fall at its edge, 2-12 yd.
+    float ProjectionReach(float halfWidth);
 }

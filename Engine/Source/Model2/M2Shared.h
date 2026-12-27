@@ -127,6 +127,13 @@ class CM2Shared {
     bool SxcReadNatively() const { return m_sxcNative != nullptr; }
     uint32_t SxcTransitionalFixes() const;      // the model's and its skins' (Retail::TransitionalFix); 0 when not native
     std::string SxcTextureName(uint32_t texture) const;   // native: TXID's retail/<id>.blp, or the embedded name
+    // FlashWOW: whether a batch of the loaded skin lies flat on the ground: its section's bind-pose vertices within 0.1 yd
+    // of one height and a twentieth of its width, at least a yard across, within half a yard of the model's feet, and its
+    // UVs planar. A ground effect paints such a batch onto the ground under it (SXC::GroundEffects; CM2Scene's projected
+    // batches). Worked out on first ask, per skin.
+    bool SxcBatchFlat(uint32_t batch);
+    std::vector<uint8_t> m_sxcFlatBatches;   // 0 unknown, 1 not flat, 2 flat; by batch
+    const void* m_sxcFlatSkin = nullptr;     // the skin they were worked out for
     // Not in the original: SXC. A retail (MD21) model, served by Retail::LocalSource; set in Initialize, read where
     // asking the source each frame would cost (its batches' shaders and texture matrices follow retail).
     bool m_sxcRetail = false;

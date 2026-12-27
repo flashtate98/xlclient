@@ -226,6 +226,9 @@ class CM2Model {
     // Not in the original: SXC. This model's physics simulation (M2PhysicsSim; kb: item-physics), made on its first animate
     // when its CM2Shared has physics, freed in the destructor.
     struct M2PhysicsModel* m_sxcPhysics = nullptr;
+    // Not in the original: FlashWOW. A spell effect retail lays on the ground (SXC::GroundEffects, set by CEffect): its flat
+    // batches are painted onto the ground under it (projected), so they follow every bump.
+    bool m_sxcGroundEffect = false;
 
     static void (*s_transformVertices[5])(CM2Model*, M2SkinSection*, uint8_t*, int32_t);
     static TSGrowableArray<M2ModelCallback> s_sequenceCallbacks;

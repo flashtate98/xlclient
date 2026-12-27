@@ -64,8 +64,8 @@ namespace {
 bool Enabled() {
     static SXC::Settings::Bool s_setting("Spells", "GroundEffects", true, "Spell effects on the ground",
         "Retail spell effects marked to lie on the ground (SpellVisualKitModelAttachFlags.dbc, flag 0x20: Thunder Blast's cracks) "
-        "are placed on the floor under the caster and tilted to its slope, instead of at the caster's feet (in the air "
-        "mid-jump, flat into a slope).");
+        "are placed on the floor under the caster, and their flat parts painted onto the ground so they follow its slopes and "
+        "bumps, instead of a flat sheet at the caster's feet (in the air mid-jump, cut by a slope).");
     return s_setting.Get();
 }
 
@@ -79,8 +79,7 @@ bool OnGround(const SpellVisualKitModelAttachRec* attach) {
     return attach && Enabled() && (AttachFlags(static_cast<uint32_t>(attach->m_id)) & kOnGround);
 }
 
-bool Place(C3Vector& position, C3Vector& normal) {
-    normal = C3Vector(0.0f, 0.0f, 1.0f);
+bool Place(C3Vector& position) {
     float ground = 0.0f;
 
     // From a little above the feet (a unit standing in a building doesn't find the floor above it), 50 yd down (mid-jump,
@@ -90,28 +89,10 @@ bool Place(C3Vector& position, C3Vector& normal) {
     }
 
     position.z = ground;
-
-    // The slope: the floor 1.5 yd to each side, the normal of the plane through them. A side without a floor (an edge, a
-    // hole) leaves the effect upright.
-    const float r = 1.5f;
-    float xp, xn, yp, yn;
-    const float top = ground + 2.0f, bottom = ground - 4.0f;
-
-    if (!FloorAt(position.x + r, position.y, top, bottom, xp) || !FloorAt(position.x - r, position.y, top, bottom, xn) ||
-        !FloorAt(position.x, position.y + r, top, bottom, yp) || !FloorAt(position.x, position.y - r, top, bottom, yn)) {
-        return true;
-    }
-
-    // The plane's gradient: dz/dx, dz/dy; its normal (-dz/dx, -dz/dy, 1), normalised.
-    const float gx = (xp - xn) / (2.0f * r), gy = (yp - yn) / (2.0f * r);
-    const float length = std::sqrt(gx * gx + gy * gy + 1.0f);
-    C3Vector n(-gx / length, -gy / length, 1.0f / length);
-
-    // At most 45 degrees: steeper "slopes" are walls and steps beside the unit, not the ground under it.
-    if (n.z >= 0.70710677f) {
-        normal = n;
-    }
-
     return true;
+}
+
+float ProjectionReach(float halfWidth) {
+    return halfWidth < 2.0f ? 2.0f : (halfWidth > 12.0f ? 12.0f : halfWidth);
 }
 }

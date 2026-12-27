@@ -2049,7 +2049,9 @@ int32_t CM2Scene::Animate(const C3Vector& cameraPos) {
             }
 #endif
             M2Material* material = &data->m_materials[batch->m_materialIndex];
-            int32_t projected = (batch->m_flags & 4) && this->m_projectTextureCallback;
+            // FlashWOW: and a ground effect's flat batch (SXC::GroundEffects): painted onto the ground under it.
+            int32_t projected = ((batch->m_flags & 4) || (model->m_sxcGroundEffect && model->m_shared->SxcBatchFlat(i))) &&
+                                this->m_projectTextureCallback;
 #if defined(WOWDECOMP_RETAIL_MODELS)
             M2Material* baseMaterial = (batch->m_materialLayer && batch->m_materialLayer <= batch->m_materialIndex) ? &data->m_materials[batch->m_materialIndex - batch->m_materialLayer] : material;
 #else

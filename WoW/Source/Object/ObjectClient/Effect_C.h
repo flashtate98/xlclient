@@ -106,10 +106,9 @@ class CEffect {
     /* 0104 */ CEffect** m_prevLink;
     /* 0108 */ CEffect* m_next;
     /* 010C */ uint32_t unused_010C;
-    // FlashWOW: placed on the floor under the unit and tilted to its slope (SXC::GroundEffects; retail's attachment flag
-    // 0x20): the slope's normal, upright for flat ground.
+    // FlashWOW: placed on the floor under the unit, its flat batches painted onto the ground (SXC::GroundEffects; retail's
+    // attachment flag 0x20).
     bool m_sxcOnGround;
-    C3Vector m_sxcGroundNormal;
 
     CEffect();
     ~CEffect();
