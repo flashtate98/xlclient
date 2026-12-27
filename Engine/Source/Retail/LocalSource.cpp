@@ -707,25 +707,41 @@ bool NativeSkeletons() {
     return s_native;
 }
 
-bool LocalSource::Skeleton(const char* modelName, uint32_t skeletonId, std::vector<uint8_t>& bytes, bool& inherited,
+bool LocalSource::SkeletonChain(const char* modelName, uint32_t skeletonId, std::vector<SkeletonFile>& chain,
     std::string& error) {
     error.clear();
-    bytes.clear();
-    inherited = false;
+    chain.clear();
     auto& s = *m_impl;
     const auto key = Normalize(modelName ? modelName : "");
-    Reference skel;
-    skel.id = skeletonId;
-    if (!IsVirtualPath(key.c_str())) skel.path = Stem(key) + ".skel";
-    std::vector<uint8_t> raw;
-    if (!s.Fetch(skel, raw, error)) return false;
-    inherited = s.SkeletonParent(raw) != 0;
-    std::vector<uint32_t> chain;
-    return s.LoadSkeleton(skel, bytes, error, chain);
+    Reference ref;
+    ref.id = skeletonId;
+    if (!IsVirtualPath(key.c_str())) ref.path = Stem(key) + ".skel";
+
+    while (true) {
+        SkeletonFile file;
+        file.id = ref.id;
+        if (!s.Fetch(ref, file.bytes, error)) return false;
+        const uint32_t parent = s.SkeletonParent(file.bytes);
+        chain.push_back(std::move(file));
+        if (!parent) return true;
+        for (const auto& seen : chain) {
+            if (seen.id == parent) return Fail(error, "skeleton parent cycle");
+        }
+        if (chain.size() >= 8) return Fail(error, "skeleton parent depth limit");
+        ref = Reference();
+        ref.id = parent;
+    }
 }
 
-uint32_t LocalSource::InheritEvents(const char* modelName, uint32_t skeletonId, std::vector<uint8_t>& body) {
-    return m_impl->InheritParentEvents(Normalize(modelName ? modelName : ""), skeletonId, body);
+bool LocalSource::SkeletonModel(uint32_t skeletonId, std::vector<uint8_t>& bytes, std::string& path, std::string& error) {
+    error.clear();
+    bytes.clear();
+    std::string skeleton;
+    if (!PathOf(skeletonId, skeleton) || skeleton.size() <= 5) return Fail(error, "the skeleton has no path");
+    path = skeleton.substr(0, skeleton.size() - 5) + ".m2";
+    Reference ref;
+    ref.path = path;
+    return m_impl->Fetch(ref, bytes, error);
 }
 
 bool LocalSource::Read(const char* name, std::vector<uint8_t>& bytes, std::string& error) {

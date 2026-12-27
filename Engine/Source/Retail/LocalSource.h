@@ -52,12 +52,17 @@ public:
     // FileDataID. `from` says which ("PFDC" or "PFID <id>"). False when the model has neither, or the PFID file can't be read
     // (`error` then says why).
     bool Physics(const char* name, std::vector<uint8_t>& bytes, std::string& from, std::string& error);
-    // FlashWOW (native M2 reading, characters): a model's .skel (by FileDataID, else next to `modelName`), merged with its
-    // parents (SKPD) into one; `inherited` when it had a parent. For the engine's own read (CM2Shared::SxcReadNative).
-    bool Skeleton(const char* modelName, uint32_t skeletonId, std::vector<uint8_t>& bytes, bool& inherited, std::string& error);
-    // FlashWOW: gives a natively read model whose skeleton has a parent the parent model's events for the sequences it
-    // inherits, as the converter's models get (Retail::InheritEvents). The timelines filled, 0 for none.
-    uint32_t InheritEvents(const char* modelName, uint32_t skeletonId, std::vector<uint8_t>& body);
+    // FlashWOW (native M2 reading, characters): a model's .skel (by FileDataID, else next to `modelName`) and its parents
+    // (SKPD), each as the file is: the model's own first, then its parent, and so on. The engine reads and combines them
+    // itself (CM2Shared::SxcReadNative).
+    struct SkeletonFile {
+        uint32_t id = 0;
+        std::vector<uint8_t> bytes;
+    };
+    bool SkeletonChain(const char* modelName, uint32_t skeletonId, std::vector<SkeletonFile>& chain, std::string& error);
+    // The model file beside a skeleton (its path's .m2 for .skel), as the file is: a parent skeleton's model, whose events
+    // the sequences a child inherits take (Retail::InheritEvents).
+    bool SkeletonModel(uint32_t skeletonId, std::vector<uint8_t>& bytes, std::string& path, std::string& error);
 
 private:
     struct Impl;

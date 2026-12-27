@@ -131,8 +131,6 @@ enum TransitionalFix : uint32_t {
                                         // the engine works them out itself, CM2Shared::SxcComputeBounds)
     kFixOpacity = 1u << 9,              // opacity lookup 0xFFFF (constant one): a real track added (the converter only since
                                         // the engine reads 0xFFFF as one, CM2Shared::SxcAlphaTakesWeight)
-    kFixInheritedSkeleton = 1u << 10,   // a .skel with a parent (SKPD): merged with its parents into one (MergeSkeleton)
-    kFixInheritedEvents = 1u << 11,     // events of inherited sequences, from the parent skeleton's model (InheritEvents)
     kFixSkinInfluences = 1u << 16,      // skin: sections' influence counts, from the vertices
     kFixSkinPackedShaders = 1u << 17,   // skin: packed shader ids tagged (kRetailPackedTag; the converter only since the
                                         // engine tags a native skin's, CM2Shared::SxcTagRetailShaders)
@@ -148,11 +146,10 @@ bool ApplyTransitionalFixes(std::vector<uint8_t>& body, ModelFiles& files, uint3
 // The engine's own read of a retail model file (MD21, as LocalSource serves it with [Models] NativeM2): the chunks
 // (SFID, TXID, AFID, EXP2, EDGF, DBOC, PFDC / PFID) into `files`, the MD20 payload into `body` with the transitional
 // fixes applied. Texture names are left to the engine (TXID). FlashWOW (native M2 reading, characters): a model with a
-// .skel needs `skeleton`, its .skel file (merged with its parents, LocalSource::Skeleton; `inheritedSkeleton` then):
-// the skeleton's chunks are placed after the payload and their arrays pointed at, their offsets relocated, as the
+// .skel needs `skeleton`, its .skel file (combined with its parents by the engine, MergeSkeleton): the skeleton's chunks are placed after the payload and their arrays pointed at, their offsets relocated, as the
 // engine relocates the payload's own (SpliceSkeleton): nothing in them changes.
 bool ReadNativeModel(const uint8_t* bytes, size_t size, std::vector<uint8_t>& body, ModelFiles& files, uint32_t& applied,
-    std::string& error, const std::vector<uint8_t>* skeleton = nullptr, bool inheritedSkeleton = false);
+    std::string& error, const std::vector<uint8_t>* skeleton = nullptr);
 // A skeleton that inherits sequences from a parent (Void Elf from Blood Elf) gets them appended after
 // its own, but the model's event tracks (sheathe, footsteps, spell casts) list only the child's own
 // sequences. Extend each event track to every sequence, taking the parent model's times for the

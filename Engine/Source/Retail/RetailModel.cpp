@@ -1060,7 +1060,6 @@ bool InspectModel(const std::vector<uint8_t>& bytes, ModelFiles& files, std::str
 std::string TransitionalFixNames(uint32_t fixes) {
     static const std::pair<uint32_t, const char*> kNames[] = {
         {kFixEmitters, "emitters"}, {kFixEmittersDropped, "emitters dropped"}, {kFixBlendModes, "blend modes 8-14"},
-        {kFixInheritedSkeleton, "inherited skeleton"}, {kFixInheritedEvents, "inherited events"},
         {kFixRibbonTextures, "ribbon textures"}, {kFixTransformLookup, "texture transform lookup"},
         {kFixEventOrder, "event order"}, {kFixBlendTime, "split blend time"}, {kFixSwimFly, "swim/fly swap"},
         {kFixBounds, "bounds"}, {kFixOpacity, "opacity 0xFFFF"}, {kFixSkinInfluences, "skin influences"},
@@ -1076,7 +1075,7 @@ std::string TransitionalFixNames(uint32_t fixes) {
 }
 
 const uint32_t* TransitionalFixList(size_t& count) {
-    static const uint32_t kList[] = {kFixEmitters, kFixEmittersDropped, kFixBlendModes, kFixInheritedSkeleton, kFixInheritedEvents, kFixRibbonTextures,
+    static const uint32_t kList[] = {kFixEmitters, kFixEmittersDropped, kFixBlendModes, kFixRibbonTextures,
         kFixTransformLookup, kFixEventOrder, kFixBlendTime, kFixSwimFly, kFixBounds, kFixOpacity, kFixSkinInfluences,
         kFixSkinPackedShaders, kFixSkinTextureCounts};
     count = sizeof(kList) / sizeof(kList[0]);
@@ -1126,7 +1125,7 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
 }
 
 bool ReadNativeModel(const uint8_t* bytes, size_t size, std::vector<uint8_t>& body, ModelFiles& files, uint32_t& applied,
-    std::string& error, const std::vector<uint8_t>* skeleton, bool inheritedSkeleton) {
+    std::string& error, const std::vector<uint8_t>* skeleton) {
     error.clear();
     body.clear();
     applied = 0;
@@ -1142,7 +1141,6 @@ bool ReadNativeModel(const uint8_t* bytes, size_t size, std::vector<uint8_t>& bo
         if (!SpliceSkeleton(b, files, *skeleton, error)) return false;
     }
     if (!ApplyTransitionalFixes(b, files, applied, error, true)) return false;
-    if (files.skeleton && inheritedSkeleton) applied |= kFixInheritedSkeleton;
     // Each texture either has a FileDataID (TXID) or, in older models, an embedded name; the engine opens it by that
     // (CM2Shared::SxcTextureName), so only its presence is checked here.
     for (uint32_t i = 0; i < U32(b, 0x50); ++i) {
