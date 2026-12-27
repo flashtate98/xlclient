@@ -899,10 +899,31 @@ bool MergeSkeleton(const std::vector<uint8_t>& childBytes, const std::vector<uin
     const auto& parentBones = parent.chunks.at(MergeSKB);
     if (U32(childBones, 0) != U32(parentBones, 0) || !U32(childBones, 0))
         return Fail(error, "Inherited SKEL bone counts differ");
-    for (uint32_t i = 0; i < U32(childBones, 0); ++i) {
+    // FlashWOW: the parent bone each child bone takes its inherited tracks from. Usually the same position, but a child
+    // may keep the same bones in another order (kultiranmalearmored: 49 of its 197 bones sit elsewhere than in
+    // kultiranmale's, swapped pairs and a shifted run): then each is matched by its name (boneNameCRC), which must be
+    // unique and present on both sides. The child's own records (hierarchy, pivots) stay; only the tracks come across.
+    const uint32_t boneCount = U32(childBones, 0);
+    std::vector<uint32_t> parentBone(boneCount);
+    bool sameOrder = true;
+    for (uint32_t i = 0; i < boneCount; ++i) {
         const size_t a = U32(childBones, 4) + size_t(i) * 88, b = U32(parentBones, 4) + size_t(i) * 88;
-        if (U32(childBones, a + 12) != U32(parentBones, b + 12) || U16(childBones, a + 8) != U16(parentBones, b + 8))
-            return Fail(error, "Inherited SKEL bone identity/order differs");
+        parentBone[i] = i;
+        sameOrder &= U32(childBones, a + 12) == U32(parentBones, b + 12) && U16(childBones, a + 8) == U16(parentBones, b + 8);
+    }
+    if (!sameOrder) {
+        std::map<uint32_t, uint32_t> byName;
+        for (uint32_t i = 0; i < boneCount; ++i) {
+            const uint32_t name = U32(parentBones, U32(parentBones, 4) + size_t(i) * 88 + 12);
+            if (!name || !byName.emplace(name, i).second) return Fail(error, "Inherited SKEL bone identity/order differs");
+        }
+        std::vector<bool> taken(boneCount, false);
+        for (uint32_t i = 0; i < boneCount; ++i) {
+            const auto found = byName.find(U32(childBones, U32(childBones, 4) + size_t(i) * 88 + 12));
+            if (found == byName.end() || taken[found->second]) return Fail(error, "Inherited SKEL bone identity/order differs");
+            taken[found->second] = true;
+            parentBone[i] = found->second;
+        }
     }
     std::vector<uint8_t> bones = childBones;
     const size_t parentBoneBase = AppendAligned(bones, parentBones);
@@ -914,7 +935,7 @@ bool MergeSkeleton(const std::vector<uint8_t>& childBytes, const std::vector<uin
             MergeTrack ct, pt, mt;
             const size_t stride = offset == 36 ? 8 : 12;
             if (!ReadMergeTrack(childBones, U32(childBones, 4) + size_t(i) * 88 + offset, stride, child, ct, error) ||
-                !ReadMergeTrack(parentBones, U32(parentBones, 4) + size_t(i) * 88 + offset, stride, parent, pt, error) ||
+                !ReadMergeTrack(parentBones, U32(parentBones, 4) + size_t(parentBone[i]) * 88 + offset, stride, parent, pt, error) ||
                 !MergeOneTrack(ct, &pt, childBones, parentBones, parentBoneBase, parent, result, inherited, parentMap, mt, error)) return false;
             WriteMergeTrack(bones, boneTable + size_t(i) * 88 + offset, mt);
         }
