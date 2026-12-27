@@ -1631,6 +1631,7 @@ int32_t CM2Shared::FinishLoadingSkinProfile(uint32_t size) {
     if (this->m_sxcNative) {
         this->SxcSkinInfluences();   // FlashWOW (native M2 reading)
         this->SxcTagRetailShaders();
+        this->SxcClampTextureCounts();
     }
 #endif
 
@@ -2337,6 +2338,24 @@ int32_t CM2Shared::SxcReadNative() {
     this->m_sxcNative = std::move(native);
 #endif
     return 1;
+}
+
+void CM2Shared::SxcClampTextureCounts() {
+    M2SkinProfile* skin = this->m_skinData;
+
+    for (uint32_t i = 0; i < skin->m_batches.m_count; i++) {
+        M2Batch& batch = skin->m_batches[i];
+
+        if (Retail::IsRetailPacked(batch.m_shader)) {
+            if (batch.m_textureCount > 4) {
+                const Retail::RetailShader& entry = Retail::RetailPackedShader(batch.m_shader & Retail::kRetailIndexMask);
+                const uint16_t stages = entry.vertex && !entry.unavailable ? entry.textures : entry.standInTextures;
+                batch.m_textureCount = stages ? stages : 1;
+            }
+        } else if (batch.m_textureCount > 3) {
+            batch.m_textureCount = 3;
+        }
+    }
 }
 
 void CM2Shared::SxcTagRetailShaders() {

@@ -142,6 +142,11 @@ class CM2Shared {
     // the engine's retail tag (Retail::kRetailPackedTag) when its skin loads, so the stock code, which numbers its own
     // packed effects from 0x8000, can't misread them (the converter's PrepareSkin did it in the file).
     void SxcTagRetailShaders();
+    // FlashWOW (native M2 reading): a retail batch may carry more textures than the engine samples (a packed shader's
+    // character layers up to six, 0x801C on the bodies; a non-packed batch four). Cut when the skin loads to what draws
+    // it: a packed batch past four to its shader's stages (retail's, or the stand-in's where those aren't available),
+    // a non-packed batch to three (the third our model shader's mask). The file keeps retail's counts.
+    void SxcClampTextureCounts();
     M2Bounds m_sxcBounds;
     bool m_sxcBoundsSet = false;
     uint32_t SxcTransitionalFixes() const;      // the model's and its skins' (Retail::TransitionalFix); 0 when not native

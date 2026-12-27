@@ -132,7 +132,8 @@ enum TransitionalFix : uint32_t {
     kFixSkinInfluences = 1u << 16,      // skin: sections' influence counts, from the vertices
     kFixSkinPackedShaders = 1u << 17,   // skin: packed shader ids tagged (kRetailPackedTag; the converter only since the
                                         // engine tags a native skin's, CM2Shared::SxcTagRetailShaders)
-    kFixSkinTextureCounts = 1u << 18,   // skin: batches' texture counts cut to what the shader samples
+    kFixSkinTextureCounts = 1u << 18,   // (the converter only since the engine cuts a native skin's,
+                                        // CM2Shared::SxcClampTextureCounts)   // skin: batches' texture counts cut to what the shader samples
 };
 std::string TransitionalFixNames(uint32_t fixes);   // "emitters, bounds", empty for none
 const uint32_t* TransitionalFixList(size_t& count);  // every fix, in order

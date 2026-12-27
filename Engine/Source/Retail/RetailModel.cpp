@@ -1426,7 +1426,9 @@ bool ValidateSkin(const std::vector<uint8_t>& b, const std::vector<uint8_t>& m, 
         // FlashWOW (native M2 reading): natively the ids stay retail's own (0x8000 + an index up to kRetailIndexMask);
         // the engine tags them when the skin loads (CM2Shared::SxcTagRetailShaders).
         const bool packed = native ? (shader & 0x8000) && (shader & 0x7FFF) <= kRetailIndexMask : IsRetailPacked(shader);
-        if (!n || n > 4 || ((shader & 0x8000) && !packed) || (n >= 4 && !packed))
+        // FlashWOW (native M2 reading): natively the counts stay retail's (character layers carry up to six, a
+        // non-packed batch may name four); the engine cuts them to what it draws (CM2Shared::SxcClampTextureCounts).
+        if (!n || (native ? n > 8 : n > 4) || ((shader & 0x8000) && !packed) || (!native && n >= 4 && !packed))
             return Fail(error, "Retail shader or texture count is not supported yet");
         // The batch geoset index (+6) is unused by the legacy renderer and may exceed the section count in newer models.
         const bool section = U16(b, p + 4) < U32(b, 28);
@@ -1691,7 +1693,7 @@ bool PrepareSkin(std::vector<uint8_t>& b, const std::vector<uint8_t>& m, std::st
             // its ring). Three are kept: our model shader masks by the third (Model.frag, BeginModelShader), the stock
             // shaders read two as before; a projected batch (flag 0x04) draws three with proj_three_texture
             // (SXC::ProjectedShader). Only a fourth is cut.
-            if (U16(b, p + 12) > 3) {
+            if (!native && U16(b, p + 12) > 3) {   // FlashWOW (native M2 reading): the engine cuts it natively
                 Put16(b, p + 12, 3);
                 fixes |= kFixSkinTextureCounts;
             }
@@ -1708,7 +1710,7 @@ bool PrepareSkin(std::vector<uint8_t>& b, const std::vector<uint8_t>& m, std::st
         }
         // The engine's model shaders sample at most four textures; character layers carry up to six (0x801C
         // on the bodies). Those keep what draws them (retail's shaders, or the stand-in).
-        if (U16(b, p + 12) > 4) {
+        if (!native && U16(b, p + 12) > 4) {   // FlashWOW (native M2 reading): the engine cuts it natively
             const RetailShader& entry = RetailPackedShader(index);
             Put16(b, p + 12, std::max<uint16_t>(1, entry.vertex && !entry.unavailable ? entry.textures : entry.standInTextures));
             fixes |= kFixSkinTextureCounts;
