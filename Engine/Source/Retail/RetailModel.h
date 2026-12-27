@@ -117,7 +117,8 @@ enum TransitionalFix : uint32_t {
     kFixEmitters = 1u << 0,             // emitters: packed textures, compressed gravity, flags past 3.3.5's (LegacyParticles;
                                         // the converter only since the engine reads retail's emitters, 0421)
     kFixEmittersDropped = 1u << 1,      // emitters left out (a model with a .skel; or unreadable)
-    kFixBlendModes = 1u << 2,           // material blend modes 8-14 to the closest legacy one, render flags past 3.3.5's
+    kFixBlendModes = 1u << 2,           // material blend modes 8-14 to the closest legacy one (natively: only those; the
+                                        // converter also clears render flags past 3.3.5's)
     kFixRibbonTextures = 1u << 3,       // ribbons: the first texture only, no texture transform
     kFixTransformLookup = 1u << 4,      // texture transform lookups past the model's transforms: none
     kFixEventOrder = 1u << 5,           // event times out of order: sorted

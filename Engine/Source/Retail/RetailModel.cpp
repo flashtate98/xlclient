@@ -1166,9 +1166,16 @@ bool ApplyTransitionalFixes(std::vector<uint8_t>& b, ModelFiles& files, uint32_t
             const size_t m = U32(b, 0x74) + size_t(i) * 4;
             const uint16_t blend = U16(b, m + 2);
             if (blend < sizeof(kBlend)) { b[m + 2] = kBlend[blend]; b[m + 3] = 0; }
+            // FlashWOW (native M2 reading): past 14 the engine's tables have no entry either: alpha. (The converter left
+            // those as they were.)
+            else if (native) { b[m + 2] = 2; b[m + 3] = 0; }
+            // The render flags: natively they stay as they are. The engine reads the ones it knows as retail means them
+            // (0x40: casts no shadow, 0x80: a transparent batch casts one anyway, CM2Model::GatherModelBatchesShadowMap;
+            // 0x100: receives no shadow) and passes over the rest (0x1000 in the corpus). The converter still clears
+            // all but the low five and 0x100.
             // 0x100 (receives no shadow) means the same to the 3.3.5 engine (CM2Scene::ComputeElementShaders):
             // kept, so glow cards, beams and dust don't darken in the stock shadow.
-            b[m] &= 0x1f; b[m + 1] &= 0x01;
+            if (!native) { b[m] &= 0x1f; b[m + 1] &= 0x01; }
         }
         if (changed(materials, 0x70)) applied |= kFixBlendModes;
     }
