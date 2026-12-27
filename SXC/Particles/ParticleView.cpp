@@ -113,11 +113,7 @@ namespace {
     // The emitter's texture name (empty: given by FileDataID only, or none).
     std::string TextureOf(const CM2Model* model, uint32_t i) {
         const M2Data* data = model->m_shared->m_data;
-        uint32_t index = data->m_particles[i].m_textureIndex;
-
-        if (index >= data->m_textures.m_count) {
-            index &= 0x1F;   // a retail emitter packs three 5-bit indices
-        }
+        uint32_t index = M2ParticleTexture(data->m_particles[i], 0);   // a multi-texture emitter packs three 5-bit indices
 
         if (index >= data->m_textures.m_count) {
             return std::string();

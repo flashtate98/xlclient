@@ -114,7 +114,8 @@ bool PrepareModel(const std::vector<uint8_t>& bytes, std::vector<uint8_t>& prepa
 // learns to read that value itself; m2LoadTest lists the ones each model still needed. The converter (PrepareModel,
 // PrepareSkin) runs the same fixes, so both paths draw alike.
 enum TransitionalFix : uint32_t {
-    kFixEmitters = 1u << 0,             // emitters: packed textures, compressed gravity, flags past 3.3.5's (LegacyParticles)
+    kFixEmitters = 1u << 0,             // emitters: packed textures, compressed gravity, flags past 3.3.5's (LegacyParticles;
+                                        // the converter only since the engine reads retail's emitters, 0421)
     kFixEmittersDropped = 1u << 1,      // emitters left out (a model with a .skel; or unreadable)
     kFixBlendModes = 1u << 2,           // material blend modes 8-14 to the closest legacy one, render flags past 3.3.5's
     kFixRibbonTextures = 1u << 3,       // ribbons: the first texture only, no texture transform
@@ -130,8 +131,10 @@ enum TransitionalFix : uint32_t {
 };
 std::string TransitionalFixNames(uint32_t fixes);   // "emitters, bounds", empty for none
 const uint32_t* TransitionalFixList(size_t& count);  // every fix, in order
-// The model-level fixes, on an MD20 payload (offsets payload-relative). Also validates it as PrepareModel does.
-bool ApplyTransitionalFixes(std::vector<uint8_t>& body, ModelFiles& files, uint32_t& applied, std::string& error);
+// The model-level fixes, on an MD20 payload (offsets payload-relative). Also validates it as PrepareModel does. `native`
+// (ReadNativeModel): the engine reads retail's emitters as they are (M2Data.h, M2PARTICLE_*), so they're left untouched
+// and only their extras gathered; the converter (PrepareModel) still rewrites them into 3.3.5's (LegacyParticles).
+bool ApplyTransitionalFixes(std::vector<uint8_t>& body, ModelFiles& files, uint32_t& applied, std::string& error, bool native = false);
 // The engine's own read of a retail model file (MD21, as LocalSource serves it with [Models] NativeM2): the chunks
 // (SFID, TXID, AFID, EXP2, EDGF, DBOC, PFDC / PFID) into `files`, the MD20 payload into `body` with the transitional
 // fixes applied. Texture names are left to the engine (TXID). A model with a .skel fails: phase 3.

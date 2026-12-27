@@ -476,7 +476,9 @@ void GravityVector(const uint8_t* key, float out[3]) {
 }
 }
 
-bool LegacyParticles(std::vector<uint8_t>& b, std::vector<ParticleExtra>& extras) {
+// FlashWOW (native M2 reading): `rewrite` false only gathers the extras and leaves the emitters as they are (the engine
+// reads retail's fields itself); every write below is the converter's.
+bool LegacyParticles(std::vector<uint8_t>& b, std::vector<ParticleExtra>& extras, bool rewrite) {
     const uint32_t count = U32(b, 0x128), first = U32(b, 0x12c);
     if (!count) return true;
     if (count > 4096 || !Range(b, first, size_t(count) * 492)) return false;
@@ -509,18 +511,18 @@ bool LegacyParticles(std::vector<uint8_t>& b, std::vector<ParticleExtra>& extras
             extra.textures[0] = packed & 0x1f;
             extra.textures[1] = (packed >> 5) & 0x1f;
             extra.textures[2] = (packed >> 10) & 0x1f;
-            Put16(b, p + 0x16, packed & 0x1f);
+            if (rewrite) Put16(b, p + 0x16, packed & 0x1f);
         } else {
             extra.textures[0] = extra.textures[1] = extra.textures[2] = packed;
         }
         for (uint16_t& texture : extra.textures) {
             if (textures && texture >= textures) texture = 0;
         }
-        if (textures && U16(b, p + 0x16) >= textures) Put16(b, p + 0x16, 0);
+        if (rewrite && textures && U16(b, p + 0x16) >= textures) Put16(b, p + 0x16, 0);
         extra.texScale[0] = TexScale(b[p + 0x2c]);
         extra.texScale[1] = TexScale(b[p + 0x2d]);
-        if (b[p + 0x28] > 7) b[p + 0x28] = 4;                 // 7, blend add, is drawn as such
-        if (b[p + 0x29] > 3) b[p + 0x29] = 2;
+        if (rewrite && b[p + 0x28] > 7) b[p + 0x28] = 4;                 // 7, blend add, is drawn as such
+        if (rewrite && b[p + 0x29] > 3) b[p + 0x29] = 2;
 
         if (flags & 0x00800000) {
             const size_t track = p + 0x84;                    // gravity: interpolation, global sequence, times, keys
@@ -551,6 +553,7 @@ bool LegacyParticles(std::vector<uint8_t>& b, std::vector<ParticleExtra>& extras
                                 continue;
                             }
                             // The vector points where particles are pulled; the legacy float is positive downward.
+                            if (!rewrite) continue;
                             const float gravity = sideways ? length : -vector[2];
                             uint32_t bits;
                             std::memcpy(&bits, &gravity, 4);
@@ -566,7 +569,7 @@ bool LegacyParticles(std::vector<uint8_t>& b, std::vector<ParticleExtra>& extras
             }
         }
 
-        if (extra.exp2) {
+        if (rewrite && extra.exp2) {
             const size_t track = p + 0xf0;                    // zSource: interpolation, global sequence, times, keys
             const bool global = U16(b, track + 2) != 0xffff;
             const uint32_t lists = U32(b, track + 12), listAt = U32(b, track + 16);
@@ -582,7 +585,7 @@ bool LegacyParticles(std::vector<uint8_t>& b, std::vector<ParticleExtra>& extras
             }
         }
 
-        Put(b, p + 4, flags & 0x007fffff);
+        if (rewrite) Put(b, p + 4, flags & 0x007fffff);
     }
     return true;
 }
@@ -1108,7 +1111,7 @@ bool ReadNativeModel(const uint8_t* bytes, size_t size, std::vector<uint8_t>& bo
     if (files.version < 272 || files.version > 274) return Fail(error, "Supported Retail M2 versions are 272-274");
     if (files.skeleton) return Fail(error, "a model with a .skel skeleton isn't read natively yet (phase 3)");
     auto& b = chunks.body;
-    if (!ApplyTransitionalFixes(b, files, applied, error)) return false;
+    if (!ApplyTransitionalFixes(b, files, applied, error, true)) return false;
     // Each texture either has a FileDataID (TXID) or, in older models, an embedded name; the engine opens it by that
     // (CM2Shared::SxcTextureName), so only its presence is checked here.
     for (uint32_t i = 0; i < U32(b, 0x50); ++i) {
@@ -1122,7 +1125,7 @@ bool ReadNativeModel(const uint8_t* bytes, size_t size, std::vector<uint8_t>& bo
     return true;
 }
 
-bool ApplyTransitionalFixes(std::vector<uint8_t>& b, ModelFiles& files, uint32_t& applied, std::string& error) {
+bool ApplyTransitionalFixes(std::vector<uint8_t>& b, ModelFiles& files, uint32_t& applied, std::string& error, bool native) {
     applied = 0;
     if (!Range(b, 0, 0x130)) return Fail(error, "Invalid MD20 payload");
     if (!Array(b, 0x1c, 64)) return Fail(error, "Invalid sequence array");
@@ -1142,7 +1145,7 @@ bool ApplyTransitionalFixes(std::vector<uint8_t>& b, ModelFiles& files, uint32_t
     {
         const uint32_t emitters = U32(b, 0x128);
         const auto before = snapshot(0x128, 492);
-        if (files.skeleton || !LegacyParticles(b, files.particles)) {
+        if (files.skeleton || !LegacyParticles(b, files.particles, !native)) {
             Put(b, 0x128, 0);
             if (emitters) applied |= kFixEmittersDropped;
         } else if (changed(before, 0x128)) {

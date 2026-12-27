@@ -399,7 +399,14 @@ namespace {
                 out[1] = Own(data.m_longitudeTrack, model, lon) / kRadians;
                 break;
             }
-            case FieldZSource: out[0] = Own(data.m_zsourceTrack, model, e->m_params.m_zsource); break;
+            case FieldZSource: {
+                // FlashWOW (native M2 reading): with an EXP2 record its zSource is the emitter's (the track holds retail's
+                // placeholder, 255; CM2Model::InitializeLoaded).
+                const size_t index = static_cast<size_t>(&data - model->m_shared->m_data->m_particles.Data());
+                const auto& extras = model->m_shared->m_sxcParticles;
+                out[0] = index < extras.size() && extras[index].exp2 ? extras[index].zSource : Own(data.m_zsourceTrack, model, e->m_params.m_zsource);
+                break;
+            }
             case FieldSpin:
                 out[0] = (saved ? o.spin : e->m_params.m_spin) / kRadians;
                 out[1] = (saved ? o.spinVariation : e->m_params.m_spinVariation) / kRadians;

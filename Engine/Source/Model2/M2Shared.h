@@ -93,6 +93,8 @@ class CM2Shared {
         float scrollRange[2][2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
         bool gravityVector = false;
         float gravityDir[3] = { 0.0f, 0.0f, -1.0f };
+        bool exp2 = false;        // FlashWOW (native M2 reading): EXP2's zSource is the emitter's (its track a placeholder)
+        float zSource = 0.0f;
     };
     std::vector<SxcParticleExtra> m_sxcParticles;
     // Not in the original: SXC. A retail model's edge fade per material (EDGF: x, y, z; Retail::EdgeFade), read once in

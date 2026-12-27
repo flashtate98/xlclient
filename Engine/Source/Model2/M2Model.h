@@ -494,6 +494,9 @@ class M2ModelParticle {
     /* 0085 */ uint8_t m_active;
     /* 0086 */ uint8_t m_burstFired;
     /* 0087 */ uint8_t unused_0087;
+    // Not in the original: FlashWOW (native M2 reading). A retail emitter's compressed gravity, animated as the vector it
+    // stands for (M2PARTICLE_COMPRESSED_GRAVITY; m_gravityTrack unused then).
+    M2ModelTrack<C3Vector> m_sxcGravityVector;
 
     M2ModelParticle();
 };

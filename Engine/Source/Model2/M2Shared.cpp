@@ -2150,6 +2150,8 @@ int32_t CM2Shared::Initialize() {
             std::memcpy(out.scrollRange, extra.scrollRange, sizeof(out.scrollRange));
             out.gravityVector = extra.gravityVector;
             std::memcpy(out.gravityDir, extra.gravityDir, sizeof(out.gravityDir));
+            out.exp2 = extra.exp2;
+            out.zSource = extra.zSource;
             const size_t keys = extra.cutoffTimes.size();
 
             if (keys && keys == extra.cutoffValues.size()) {

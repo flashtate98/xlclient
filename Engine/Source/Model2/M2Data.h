@@ -1,6 +1,7 @@
 #ifndef ENGINE_SOURCE_MODEL2_M2DATA_H
 #define ENGINE_SOURCE_MODEL2_M2DATA_H
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include "Engine/Source/Model2/Types.h"
@@ -294,6 +295,46 @@ class M2Particle {
     /* 01E4 */ uint16_t m_multiTexScrollRange[2][2];
 };
 static_assert(sizeof(M2Particle) == 0x1EC, "retail's particle emitter record");
+
+// FlashWOW (native M2 reading): retail emitter fields the engine reads as they are in the file, instead of the converter
+// rewriting them into 3.3.5's (Retail::LegacyParticles, which the converter path still uses: it clears these flags then).
+constexpr uint32_t M2PARTICLE_COMPRESSED_GRAVITY = 0x00800000;   // gravity keys are M2CompGravity, not floats
+constexpr uint32_t M2PARTICLE_MULTI_TEXTURE = 0x10000000;        // the texture field packs three 5-bit indices
+
+// A compressed gravity key (wowdev's M2, Compressed Particle Gravity): the direction's x and y over 128, z from the unit
+// length (its sign the magnitude's), the magnitude int16 x 0.04238648. The vector points where particles are pulled.
+class M2CompGravity {
+    public:
+    /* 0000 */ int8_t m_x;
+    /* 0001 */ int8_t m_y;
+    /* 0002 */ int16_t m_z;
+
+    C3Vector Vector() const {
+        const float x = this->m_x / 128.0f, y = this->m_y / 128.0f;
+        const float squared = 1.0f - x * x - y * y;
+        float z = squared > 0.0f ? std::sqrt(squared) : 0.0f;
+        float magnitude = this->m_z * 0.04238648f;
+
+        if (magnitude < 0.0f) {
+            z = -z;
+            magnitude = -magnitude;
+        }
+
+        return C3Vector(x * magnitude, y * magnitude, z * magnitude);
+    }
+};
+static_assert(sizeof(M2CompGravity) == 4, "retail's compressed gravity key");
+
+// The emitter's texture of a layer (0-2): a multi-texture emitter's packed index, else the field (every layer the same).
+inline uint16_t M2ParticleTexture(const M2Particle& particle, uint32_t layer) {
+    return (particle.m_flags & M2PARTICLE_MULTI_TEXTURE) ? (particle.m_textureIndex >> (5 * layer)) & 0x1F : particle.m_textureIndex;
+}
+
+// The emitter's type as the engine makes it: plane (1), sphere (2) or spline (3); any other a sphere, as the converter
+// made it (3.3.5 made no emitter at all, and its emitter's every use would crash).
+inline uint8_t M2ParticleEmitterType(const M2Particle& particle) {
+    return particle.m_emitterType >= 1 && particle.m_emitterType <= 3 ? particle.m_emitterType : 2;
+}
 
 class M2Batch {
     public:

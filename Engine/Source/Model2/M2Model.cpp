@@ -634,6 +634,25 @@ M2ModelLight::M2ModelLight() {
 
 // VERIFY: c4261ac5 manual
 // OFFSET: 0x00824A00
+// Not in the original: FlashWOW (native M2 reading). A retail emitter's gravity vector, as the emitter takes it: straight
+// down or up, the 3.3.5 float (positive pulls down); pointing sideways at all, its length along its direction (SXC's
+// sideways gravity, CParticleEmitter2::MoveParticle).
+static void SxcSetGravity(CParticleEmitter2* emitter, const C3Vector& vector) {
+    CParticleEmitter2::SxcRetail& retail = emitter->m_sxcRetail;
+
+    if (vector.x != 0.0f || vector.y != 0.0f) {
+        const float length = std::sqrt(vector.x * vector.x + vector.y * vector.y + vector.z * vector.z);
+        emitter->m_params.m_gravity = length;
+        retail.gravityVector = true;
+        retail.gravityDir[0] = vector.x / length;
+        retail.gravityDir[1] = vector.y / length;
+        retail.gravityDir[2] = vector.z / length;
+    } else {
+        emitter->m_params.m_gravity = -vector.z;
+        retail.gravityVector = false;
+    }
+}
+
 M2ModelParticle::M2ModelParticle() {
     this->m_emitting = 1;
     this->m_active = 1;
@@ -936,7 +955,9 @@ void CM2Model::ReplaceTexture(uint32_t type, CTexture* texture) {
     }
 
     for (uint32_t i = 0; i < data->m_particles.m_count; i++) {
-        if (data->m_textures[data->m_particles[i].m_textureIndex].m_type == type) {
+        const uint16_t texture = M2ParticleTexture(data->m_particles[i], 0);   // FlashWOW (native M2 reading)
+
+        if (texture < data->m_textures.m_count && data->m_textures[texture].m_type == type) {
             this->m_particleEmitters[i]->SetTexture(texture);
         }
     }
@@ -3607,6 +3628,50 @@ void M2AnimateTrack<C3Vector, C3Vector>(CM2Model* model, M2ModelBone* bone, cons
     }
 }
 
+// Not in the original: FlashWOW (native M2 reading). A retail emitter's compressed gravity track (M2CompGravity keys), as
+// the C3Vector track above with each key decoded first: interpolated between the vectors the keys stand for.
+template <>
+void M2AnimateTrack<M2CompGravity, C3Vector>(CM2Model* model, M2ModelBone* bone, const M2Track<M2CompGravity>& track, M2ModelTrack<C3Vector>& modelTrack, const C3Vector& defaultValue) {
+    const auto lerp = [](const C3Vector& a, const C3Vector& b, float t) {
+        return C3Vector((b.x - a.x) * t + a.x, (b.y - a.y) * t + a.y, (b.z - a.z) * t + a.z);
+    };
+    uint32_t animIndex = bone->m_sequence.m_animIndex;
+    M2Array<M2CompGravity>& keys = track.m_sequenceKeys[animIndex < track.m_sequenceKeys.m_count ? animIndex : 0];
+
+    if (keys.m_count) {
+        uint32_t key1;
+        float ratio;
+        model->FindKey(&bone->m_sequence, track, modelTrack.m_currentKey, key1, ratio);
+        const C3Vector value0 = keys[modelTrack.m_currentKey].Vector();
+        modelTrack.m_currentValue = track.m_trackType == M2TRACK_NONE ? value0 : lerp(value0, keys[key1].Vector(), ratio);
+
+        if (track.m_trackType == M2TRACK_NONE) {
+            return;
+        }
+    } else {
+        modelTrack.m_currentValue = defaultValue;
+
+        if (track.m_trackType == M2TRACK_NONE) {
+            return;
+        }
+    }
+
+    if (bone->m_blendFactor != 0.0f && track.m_loopIndex == 0xFFFF) {
+        uint32_t blendIndex = bone->m_secondarySequence.m_animIndex;
+        M2Array<M2CompGravity>& blendKeys = track.m_sequenceKeys[blendIndex < track.m_sequenceKeys.m_count ? blendIndex : 0];
+        C3Vector blend = defaultValue;
+
+        if (blendKeys.m_count) {
+            uint32_t key1;
+            float ratio;
+            model->FindKey(&bone->m_secondarySequence, track, modelTrack.m_secondaryKey, key1, ratio);
+            blend = lerp(blendKeys[modelTrack.m_secondaryKey].Vector(), blendKeys[key1].Vector(), ratio);
+        }
+
+        modelTrack.m_currentValue = lerp(modelTrack.m_currentValue, blend, bone->m_blendFactor);
+    }
+}
+
 // VERIFY: d42aa12d manual
 // OFFSET: 0x0082B270
 template <>
@@ -4638,8 +4703,14 @@ void CM2Model::AnimateParticlesMT() {
         }
 
         if (particleData->m_gravityTrack.m_sequenceTimes.m_count > 1 || (particleData->m_gravityTrack.m_sequenceTimes.m_count == 1 && particleData->m_gravityTrack.m_sequenceTimes[0].m_count > this->m_uint90)) {
-            float value = 0.0f;
-            M2AnimateTrack<float, float>(this, &this->m_bones[particleData->m_boneIndex], particleData->m_gravityTrack, particle->m_gravityTrack, value);
+            if (particleData->m_flags & M2PARTICLE_COMPRESSED_GRAVITY) {
+                // FlashWOW (native M2 reading): retail's compressed keys, as vectors.
+                const C3Vector none(0.0f, 0.0f, 0.0f);
+                M2AnimateTrack<M2CompGravity, C3Vector>(this, &this->m_bones[particleData->m_boneIndex], reinterpret_cast<const M2Track<M2CompGravity>&>(particleData->m_gravityTrack), particle->m_sxcGravityVector, none);
+            } else {
+                float value = 0.0f;
+                M2AnimateTrack<float, float>(this, &this->m_bones[particleData->m_boneIndex], particleData->m_gravityTrack, particle->m_gravityTrack, value);
+            }
         }
 
         if (particleData->m_lifeTrack.m_sequenceTimes.m_count > 1 || (particleData->m_lifeTrack.m_sequenceTimes.m_count == 1 && particleData->m_lifeTrack.m_sequenceTimes[0].m_count > this->m_uint90)) {
@@ -6013,7 +6084,11 @@ void CM2Model::AnimateParticleST(float deltaTime, uint32_t index) {
         count = particleData->m_gravityTrack.m_sequenceTimes.m_count;
 
         if (count > 1 || (count == 1 && particleData->m_gravityTrack.m_sequenceTimes[0].m_count > this->m_uint90)) {
-            emitter->m_params.m_gravity = particle->m_gravityTrack.m_currentValue;
+            if (particleData->m_flags & M2PARTICLE_COMPRESSED_GRAVITY) {
+                SxcSetGravity(emitter, particle->m_sxcGravityVector.m_currentValue);   // FlashWOW (native M2 reading)
+            } else {
+                emitter->m_params.m_gravity = particle->m_gravityTrack.m_currentValue;
+            }
         }
 
         count = particleData->m_lifeTrack.m_sequenceTimes.m_count;
@@ -6035,8 +6110,10 @@ void CM2Model::AnimateParticleST(float deltaTime, uint32_t index) {
         }
 
         count = particleData->m_zsourceTrack.m_sequenceTimes.m_count;
+        // FlashWOW (native M2 reading): with an EXP2 record, its zSource stands (set at load); the track is a placeholder.
+        const bool exp2 = index < this->m_shared->m_sxcParticles.size() && this->m_shared->m_sxcParticles[index].exp2;
 
-        if (count > 1 || (count == 1 && particleData->m_zsourceTrack.m_sequenceTimes[0].m_count > this->m_uint90)) {
+        if (!exp2 && (count > 1 || (count == 1 && particleData->m_zsourceTrack.m_sequenceTimes[0].m_count > this->m_uint90))) {
             emitter->SetZsource(particle->m_zsourceTrack.m_currentValue);
         }
 
@@ -7330,7 +7407,7 @@ int32_t CM2Model::InitializeLoaded() {
     uint32_t emitterBytes = 0;
 
     for (uint32_t i = 0; i < data->m_particles.m_count; i++) {
-        switch (data->m_particles[i].m_emitterType) {
+        switch (M2ParticleEmitterType(data->m_particles[i])) {   // FlashWOW (native M2 reading): any type made
             case 1:
                 emitterBytes += sizeof(CPlaneParticleEmitter);
                 break;
@@ -7598,13 +7675,15 @@ int32_t CM2Model::InitializeLoaded() {
             M2Particle* particleData = &data->m_particles[i];
             M2ModelParticle* particle = &this->m_particles[i];
 
-            if (particleData->m_emitterType == 1) {
+            const uint8_t emitterType = M2ParticleEmitterType(*particleData);   // FlashWOW (native M2 reading)
+
+            if (emitterType == 1) {
                 this->m_particleEmitters[i] = new (emitterMemory) CPlaneParticleEmitter();
                 emitterMemory += sizeof(CPlaneParticleEmitter);
-            } else if (particleData->m_emitterType == 2) {
+            } else if (emitterType == 2) {
                 this->m_particleEmitters[i] = new (emitterMemory) CSphereParticleEmitter();
                 emitterMemory += sizeof(CSphereParticleEmitter);
-            } else if (particleData->m_emitterType == 3) {
+            } else if (emitterType == 3) {
                 this->m_particleEmitters[i] = new (emitterMemory) CSplineParticleEmitter();
                 emitterMemory += sizeof(CSplineParticleEmitter);
             }
@@ -7634,8 +7713,8 @@ int32_t CM2Model::InitializeLoaded() {
                 emitter->SetLongitude(particleData->m_longitudeTrack.m_sequenceKeys[0][0]);
             }
 
-            if (particleData->m_gravityTrack.m_sequenceKeys[0].m_count) {
-                emitter->m_params.m_gravity = particleData->m_gravityTrack.m_sequenceKeys[0][0];
+            if (particleData->m_gravityTrack.m_sequenceKeys[0].m_count && !(particleData->m_flags & M2PARTICLE_COMPRESSED_GRAVITY)) {
+                emitter->m_params.m_gravity = particleData->m_gravityTrack.m_sequenceKeys[0][0];   // (compressed: below)
             }
 
             if (particleData->m_lifeTrack.m_sequenceKeys[0].m_count) {
@@ -7728,6 +7807,16 @@ int32_t CM2Model::InitializeLoaded() {
                 std::memcpy(retail.scrollRange, extra.scrollRange, sizeof(retail.scrollRange));
                 retail.gravityVector = extra.gravityVector;
                 std::memcpy(retail.gravityDir, extra.gravityDir, sizeof(retail.gravityDir));
+
+                // FlashWOW (native M2 reading): EXP2's zSource (the emitter's own track holds retail's placeholder, 255).
+                if (extra.exp2) {
+                    emitter->SetZsource(extra.zSource);
+                }
+            }
+
+            // FlashWOW (native M2 reading): retail's compressed gravity, its first key's vector (animated ones each frame).
+            if ((flags & M2PARTICLE_COMPRESSED_GRAVITY) && particleData->m_gravityTrack.m_sequenceKeys[0].m_count) {
+                SxcSetGravity(emitter, reinterpret_cast<const M2CompGravity&>(particleData->m_gravityTrack.m_sequenceKeys[0][0]).Vector());
             }
 
             emitter->SetParticleStyle(flags & 0x20000, flags & 0x40000, particleData->m_tailLength, flags & 0x400);
@@ -7778,6 +7867,14 @@ int32_t CM2Model::InitializeLoaded() {
                     material.m_blendMode = GxBlend_BlendAdd;
                     material.m_flags &= ~4u;
                     break;
+
+                // FlashWOW (native M2 reading): retail's modes past blend add draw additive, as the converter made them.
+                default:
+                    if (static_cast<uint8_t>(particleData->m_blendMode) > 7) {
+                        material.m_blendMode = GxBlend_Add;
+                        material.m_flags &= ~4u;
+                    }
+                    break;
             }
 
             material.m_flags = (material.m_flags & ~1u) | ((flags & 1) ? 0 : 1);
@@ -7797,7 +7894,9 @@ int32_t CM2Model::InitializeLoaded() {
                 emitter->SetChooseRandomTexture(1);
             }
 
-            emitter->SetMaterial(material, this->m_shared->m_textures[particleData->m_textureIndex]);
+            // FlashWOW (native M2 reading): a multi-texture emitter's first index (the field packs three).
+            const uint16_t texture = M2ParticleTexture(*particleData, 0);
+            emitter->SetMaterial(material, this->m_shared->m_textures[texture < this->m_shared->m_data->m_textures.m_count ? texture : 0]);
 
             // Not in the original: FlashWOW, then SXC. A retail multi-texture emitter's second and third textures
             // (Retail::LegacyParticles keeps all three in the emitter's extra): our particle shader samples both; the stock
