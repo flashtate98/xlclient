@@ -133,6 +133,13 @@ namespace {
             return false;
         }
 
+        // FlashWOW: a non-packed batch's third texture (PrepareSkin keeps it), where its two-texture combiner leaves stage 2
+        // free: at the first coordinates, multiplied in as retail does (Model.frag).
+        if (!Retail::IsRetailPacked(batch->m_shader) && batch->m_textureCount >= 3 && !(batch->m_flags & 0x04) &&
+            announced.sources[2] == SXC::ModelShader::kSourceNone) {
+            announced.sources[2] = SXC::ModelShader::kSourceT1;
+        }
+
         if (announced.edgeFade) {
             const CM2Shared::SxcEdgeFade fade = model->m_shared->SxcEdgeFadeOf(batch->m_materialIndex);
             announced.edge[0] = fade.x;

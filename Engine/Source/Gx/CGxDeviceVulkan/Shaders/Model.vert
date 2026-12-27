@@ -107,7 +107,11 @@ void main()
     vec2 sphere = normalize(-reflect(eye, n) + vec3(0.0, 0.0, 1.0)).xy * 0.5 + 0.5;
     outTex0 = Coordinates(0, sphere);
     outTex1 = Coordinates(1, sphere);
-    outTex2 = Coordinates(2, sphere);
+    // FlashWOW: a third texture a two-texture combiner doesn't read is a mask (Model.frag): the first UV set as it is, not
+    // moved by t0's texture transform (a scrolling swirl keeps its ring still).
+    const bool kReadsT2 = kCombiner == 15 || kCombiner == 19 || kCombiner == 25 || kCombiner == 26 || kCombiner == 27 ||
+                          kCombiner == 28 || kCombiner == 35;
+    outTex2 = (!kReadsT2 && Source(2) == 0) ? inTex0 : Coordinates(2, sphere);
     outTex3 = Coordinates(3, sphere);
 
     // Retail's edge fade.

@@ -1402,9 +1402,8 @@ bool ValidateSkin(const std::vector<uint8_t>& b, const std::vector<uint8_t>& m, 
         uint16_t shader = U16(b, p + 2);
         // Packed ids must carry the retail tag (PrepareSkin); three or four textures only with a packed
         // retail shader, since the stock decoder of non-packed ids knows two stages.
-        // SXC: a projected batch (flag 0x04) with a non-packed id may keep three (PrepareSkin; our projected shader).
-        const bool projected = (b[p] & 0x04) != 0;
-        if (!n || n > 4 || ((shader & 0x8000) && !IsRetailPacked(shader)) || (n >= 3 && !IsRetailPacked(shader) && !(projected && n == 3)))
+        // SXC: a non-packed id may keep three (PrepareSkin: the third a mask for our model shader, or a projected batch's).
+        if (!n || n > 4 || ((shader & 0x8000) && !IsRetailPacked(shader)) || (n >= 4 && !IsRetailPacked(shader)))
             return Fail(error, "Retail shader or texture count is not supported yet");
         // The batch geoset index (+6) is unused by the legacy renderer and may exceed the section count in newer models.
         const bool section = U16(b, p + 4) < U32(b, 28);
@@ -1661,12 +1660,14 @@ bool PrepareSkin(std::vector<uint8_t>& b, const std::vector<uint8_t>& m, std::st
         size_t p = U32(b, 40) + size_t(i) * 24 + 2;
         uint16_t shader = U16(b, p);
         if (!(shader & 0x8000)) {
-            // SXC: a non-packed id decodes to two stages at most in retail too (M2GetPixelShaderID: one texture, or two;
-            // WebWowViewerCpp's getPixelShaderId), so a third texture goes unused: the count is cut to two, where the
-            // validation refused the model (the fire grasslines, 0x4011 with three; Seyri 2026-11-30).
-            // A projected batch (flag 0x04) keeps three: retail draws it with proj_three_texture (SXC::ProjectedShader).
-            if (U16(b, p + 12) > ((b[p - 2] & 0x04) ? 3 : 2)) {
-                Put16(b, p + 12, (b[p - 2] & 0x04) ? 3 : 2);
+            // SXC: a non-packed id decodes to two stages (M2GetPixelShaderID: one texture, or two; WebWowViewerCpp's
+            // getPixelShaderId), but a third texture isn't unused: retail multiplies it in, usually as the mask that
+            // shapes the batch (FlashWOW 2026-12-26: fx_embraceofnothingness_precast's swirl drew as a square without
+            // its ring). Three are kept: our model shader masks by the third (Model.frag, BeginModelShader), the stock
+            // shaders read two as before; a projected batch (flag 0x04) draws three with proj_three_texture
+            // (SXC::ProjectedShader). Only a fourth is cut.
+            if (U16(b, p + 12) > 3) {
+                Put16(b, p + 12, 3);
                 fixes |= kFixSkinTextureCounts;
             }
             continue;

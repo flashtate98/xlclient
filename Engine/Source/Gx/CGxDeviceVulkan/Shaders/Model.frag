@@ -276,6 +276,20 @@ void main()
     default: break;
     }
 
+    // FlashWOW: a non-packed batch with a third texture its two-texture combiner doesn't read (SXC::ModelShader::Batch's
+    // stage 2 given coordinates, BeginModelShader): retail multiplies it in, usually a mask that shapes the quad (the ring
+    // of fx_embraceofnothingness_precast's swirl, which drew as a square without it), as its projected and multi-texture
+    // particle programs take their third texture.
+    const int kThird = (kSources >> 4) & 3;
+    const bool kReadsT2 = kCombiner == 15 || kCombiner == 19 || kCombiner == 25 || kCombiner == 26 || kCombiner == 27 ||
+                          kCombiner == 28 || kCombiner == 35;
+    if (kThird != 3 && !kReadsT2)
+    {
+        base *= t2.rgb;
+        added *= t2.rgb;
+        alpha *= t2.a;
+    }
+
     // The alpha: the combiner's x the batch's (c28 / c29).
     alpha = clamp(alpha, 0.0, 1.0) * light.a;
 
