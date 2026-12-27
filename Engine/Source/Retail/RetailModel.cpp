@@ -322,7 +322,9 @@ bool SpliceSkeleton(std::vector<uint8_t>& b, ModelFiles& files, const std::vecto
     return true;
 }
 
-bool Validate(const std::vector<uint8_t>& b, const ModelFiles& files, std::string& error) {
+// `native` (a natively read model): texture transform lookups past the model's transforms are accepted; the engine draws
+// those unanimated, as retail does (every reader takes a transform past the count as none).
+bool Validate(const std::vector<uint8_t>& b, const ModelFiles& files, std::string& error, bool native = false) {
     struct Field { size_t offset, stride; };
     const Field fields[] = {
         {8, 1}, {0x14, 4}, {0x1c, 64}, {0x24, 2}, {0x2c, 88}, {0x34, 2}, {0x3c, 48},
@@ -379,6 +381,7 @@ bool Validate(const std::vector<uint8_t>& b, const ModelFiles& files, std::strin
     for (const auto& f : lookups) {
         for (uint32_t i = 0; i < U32(b, f.offset); ++i) {
             uint16_t v = U16(b, U32(b, f.offset + 4) + size_t(i) * 2);
+            if (native && f.offset == 0x98) continue;
             if (v != 0xffff && v >= U32(b, f.stride)) return Fail(error, "M2 lookup index is out of range");
         }
     }
@@ -1194,7 +1197,8 @@ bool ApplyTransitionalFixes(std::vector<uint8_t>& b, ModelFiles& files, uint32_t
     // Some Retail models point their texture-transform lookup at transforms they do not have (the BfA druid
     // forms: an entry of 0 with no transforms at all). Retail draws those batches unanimated; the legacy
     // renderer reads 0xFFFF as "no transform", so such entries become that instead of failing the model.
-    if (Array(b, 0x98, 2)) {
+    // FlashWOW (native M2 reading): natively the lookups stay as they are (the engine reads one past the transforms as none).
+    if (!native && Array(b, 0x98, 2)) {
         for (uint32_t i = 0; i < U32(b, 0x98); ++i) {
             const size_t p = U32(b, 0x9c) + size_t(i) * 2;
             if (U16(b, p) != 0xffff && U16(b, p) >= U32(b, 0x60)) { b[p] = 0xff; b[p + 1] = 0xff; applied |= kFixTransformLookup; }
@@ -1223,7 +1227,7 @@ bool ApplyTransitionalFixes(std::vector<uint8_t>& b, ModelFiles& files, uint32_t
             }
         }
     }
-    if (!Validate(b, files, error)) return false;
+    if (!Validate(b, files, error, native)) return false;
     if (U32(b, 0x50) > 256 || U32(b, 0x60) > 255) return Fail(error, "Retail texture/transform count exceeds legacy renderer limits");
     // Retail split the old 32-bit blend duration into two 16-bit durations.
     // The legacy animation mixer has one duration, so use the incoming blend time.

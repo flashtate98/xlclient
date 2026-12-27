@@ -120,7 +120,8 @@ enum TransitionalFix : uint32_t {
     kFixBlendModes = 1u << 2,           // material blend modes 8-14 to the closest legacy one (natively: only those; the
                                         // converter also clears render flags past 3.3.5's)
     kFixRibbonTextures = 1u << 3,       // ribbons: the first texture only, no texture transform
-    kFixTransformLookup = 1u << 4,      // texture transform lookups past the model's transforms: none
+    kFixTransformLookup = 1u << 4,      // texture transform lookups past the model's transforms: none (the converter only
+                                        // since the engine reads those as none itself)
     kFixEventOrder = 1u << 5,           // event times out of order: sorted
     kFixBlendTime = 1u << 6,            // sequences' blend time split in two (in / out): the incoming one
     kFixSwimFly = 1u << 7,              // flight under 229 / 364 swapped onto 41 / 42
