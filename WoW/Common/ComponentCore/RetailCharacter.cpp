@@ -2274,6 +2274,11 @@ void FinishBody(BodyJob& job) {
 void RetailCharacterPump() {
     // SXC: a profiler row (main thread only; nothing while the profiler is off)
     static const int s_row = SXC::Profiler::Register("characters: retail looks: finished ones applied", SXC::Profiler::kCpuOnly);
+    // FlashWOW: split, each row's "draws" counting what it handled: body sheets applied (textures replaced, collections,
+    // UI models), looks finished, characters re-prepared with their look.
+    static const int s_rowBodies = SXC::Profiler::Register("characters: retail looks: body sheets applied", SXC::Profiler::kCpuOnly);
+    static const int s_rowLooks = SXC::Profiler::Register("characters: retail looks: looks finished", SXC::Profiler::kCpuOnly);
+    static const int s_rowPrepared = SXC::Profiler::Register("characters: retail looks: characters re-prepared", SXC::Profiler::kCpuOnly);
     SXC::Profiler::Scope sxcRow(s_row);
     // Diagnostics: a long gap between two updates means the main thread was held up (the screen froze).
     static Clock::time_point last;
@@ -2307,7 +2312,11 @@ void RetailCharacterPump() {
                     ++it;
                 }
         }
-        for (auto& body : bodies) FinishBody(*body);
+        SXC::Profiler::Scope sxcBodies(s_rowBodies);
+        for (auto& body : bodies) {
+            SXC::Profiler::CountDraw(0);
+            FinishBody(*body);
+        }
     }
     // s_jobs is only changed on this thread (the worker only takes jobs off the queue), so this needs no lock.
     if (s_jobs.empty()) return;
@@ -2331,8 +2340,14 @@ void RetailCharacterPump() {
         }
     }
     if (finished.empty()) return;
-    for (auto& job : finished) FinishLook(*job);    // kept even when nobody waits for it now
-    finished.clear();
+    {
+        SXC::Profiler::Scope sxcLooks(s_rowLooks);
+        for (auto& job : finished) {
+            SXC::Profiler::CountDraw(0);
+            FinishLook(*job);    // kept even when nobody waits for it now
+        }
+        finished.clear();
+    }
 
     // Each character whose look is ready takes it on its next geometry and section pass, queued now. Collected
     // first: queueing a character may prepare it on the spot, which asks for its look again.
@@ -2349,8 +2364,10 @@ void RetailCharacterPump() {
             }
         }
     }
+    SXC::Profiler::Scope sxcPrepared(s_rowPrepared);
     for (CCharacterComponent* character : ready) {
         if (!s_waitingLooks.erase(character)) continue;
+        SXC::Profiler::CountDraw(0);
         character->m_flags |= 0x4;
         character->SetDirtySections(0xFFFFFFFF);
         character->RenderPrep(0);

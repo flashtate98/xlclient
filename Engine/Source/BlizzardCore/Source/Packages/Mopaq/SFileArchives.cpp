@@ -28,6 +28,7 @@
 #include "Engine/Source/BlizzardCore/Source/Packages/Util/SBig.h"
 #include "Engine/Source/BlizzardCore/Source/System/Debug/Debug.h"
 #include "Engine/Source/BlizzardCore/Source/System/Debug/ErrorStack.h"
+#include "SXC/Profiler/Profiler.h"  // FlashWOW: the loose-file checks' profiler row
 #include "Engine/Source/BlizzardCore/Source/System/File/File.h"
 #include "Engine/Source/BlizzardCore/Source/System/Memory/MemoryStorm.h"
 #include "Engine/Source/BlizzardCore/Source/System/Process/Process.h"
@@ -1420,6 +1421,12 @@ bool System_SFile::CheckFileExistsOnDisk(const char* name, uint32_t flags, char*
     if (!(flags & 3)) {
         return false;
     }
+
+    // FlashWOW: a profiler row (main thread only; nothing while the profiler is off): the loose-file checks an open makes
+    // on disk, its "draws" counting them.
+    static const int s_row = SXC::Profiler::Register("loading: files opened: loose-file checks on disk", SXC::Profiler::kCpuOnly);
+    SXC::Profiler::Scope sxcRow(s_row);
+    SXC::Profiler::CountDraw(0);
 
     if (!result) {
         result = buffer;

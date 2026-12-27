@@ -1176,6 +1176,7 @@ int32_t STORMAPI SFile::OpenEx(SArchive* archive, const char* name, uint32_t fla
     // prepared for this engine in memory (Engine/Source/Retail). The handle serves those bytes.
     if (!archive && Retail::Source().Handles(name)) {
         SXC::Profiler::Scope sxcRetail(s_rowRetail);
+        SXC::Profiler::CountDraw(0);   // FlashWOW: the row's "draws" count its opens
         sxcSlow.kind = "retail file";
         *result = nullptr;
         std::vector<uint8_t> bytes;
@@ -1220,6 +1221,9 @@ int32_t STORMAPI SFile::OpenEx(SArchive* archive, const char* name, uint32_t fla
         return 1;
     }
 #endif
+
+    // FlashWOW: the row's "draws" count its opens (the game's own files, or the retail loader's lookups).
+    SXC::Profiler::CountDraw(0);
 
     if (CheckIfStreamingAndTrial() && System_SFile2::s_soundCacheArchive && Blizzard::String::FindI(name, ".wav", 0x7FFFFFFF)) {
         *result = new (0u, __FILE__, __LINE__) SFileImpl(SFILE_OLD_SFILE);
