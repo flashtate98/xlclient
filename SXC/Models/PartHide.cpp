@@ -2,7 +2,10 @@
 
 #include "SXC/Models/PartHide.h"
 
+#include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -33,6 +36,18 @@ namespace {
     std::string s_report;           // lower case; empty: none asked for
     const CM2Model* s_reportModel = nullptr;
     std::ostringstream s_batches;
+
+    // m2Models: 0 none asked for, 1 asked (the next frame is listed), 2 listing this frame.
+    int s_listState = 0;
+    struct Seen {
+        const CM2Model* model;
+        float distance;
+        std::string line;
+    };
+    std::vector<Seen> s_seen;
+    // Several scenes build draw lists each frame (the world's, portraits, previews): every list built over a short window
+    // is taken, each model once.
+    std::chrono::steady_clock::time_point s_listStart;
 
     std::string Lower(std::string text) {
         for (char& c : text) c = c == '/' ? '\\' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -128,8 +143,51 @@ int32_t CCommand_M2Parts(const char*, const char* arguments) {
     return 1;
 }
 
+int32_t CCommand_M2Models(const char*, const char*) {
+    s_listState = 1;
+    ConsolePrintf("m2Models: listing the models drawn over the next frames (Logs\\M2Models.log)");
+    return 1;
+}
+
 bool PartsActive() {
-    return !s_rules.empty() || !s_report.empty();
+    return !s_rules.empty() || !s_report.empty() || s_listState != 0;
+}
+
+void PartsFrameBegin() {
+    if (s_listState == 1) {
+        s_seen.clear();
+        s_listState = 2;
+        s_listStart = std::chrono::steady_clock::now();
+        return;
+    }
+    if (s_listState != 2 || std::chrono::steady_clock::now() - s_listStart < std::chrono::milliseconds(100)) return;
+    s_listState = 0;
+    std::sort(s_seen.begin(), s_seen.end(), [](const Seen& a, const Seen& b) { return a.distance < b.distance; });
+    std::error_code ignored;
+    std::filesystem::create_directories("Logs", ignored);
+    std::ofstream log("Logs/M2Models.log", std::ios::trunc);
+    log << "m2Models: " << s_seen.size() << " model(s) drawn, nearest the camera first\n";
+    for (const Seen& seen : s_seen) log << seen.line;
+    ConsolePrintf("m2Models: %u model(s) written to Logs\\M2Models.log", static_cast<uint32_t>(s_seen.size()));
+    s_seen.clear();
+}
+
+void PartsModelSeen(const CM2Model* model, float cameraX, float cameraY, float cameraZ) {
+    if (s_listState != 2 || !model || !model->m_shared || !model->m_shared->m_fileName || !model->m_shared->m_data) return;
+    for (const Seen& seen : s_seen) if (seen.model == model) return;
+    const CM2Shared* shared = model->m_shared;
+    const C44Matrix& m = model->m_matrixF4;
+    const float dx = m.d0 - cameraX, dy = m.d1 - cameraY, dz = m.d2 - cameraZ;
+    Seen seen;
+    seen.model = model;
+    seen.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+    char line[512];
+    snprintf(line, sizeof(line), "  %7.1f yd  %s [%s] batches %u, emitters %u, ribbons %u\n", seen.distance, shared->m_fileName,
+        shared->SxcReadNatively() ? "native" : shared->m_sxcRetail ? "converter" : "3.3.5",
+        shared->m_skinData ? shared->m_skinData->m_batches.m_count : 0u, shared->m_data->m_particles.m_count,
+        shared->m_data->m_ribbons.m_count);
+    seen.line = line;
+    s_seen.push_back(std::move(seen));
 }
 
 bool HideBatch(const CM2Model* model, uint32_t batch) { return !s_rules.empty() && Hidden(model, Kind::Batch, batch); }

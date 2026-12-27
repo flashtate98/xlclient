@@ -1774,6 +1774,7 @@ bool InitializeGlobal() {
     ConsoleCommandRegister("retailBotLooks", CCommand_RetailBotLooks, CATEGORY_DEBUG, "Write the Retail choices each race, sex and class may take, for playerbots (Logs\\retail_customization_bot_pool.sql)");
     ConsoleCommandRegister("m2LoadTest", SXC::Models::CCommand_M2LoadTest, CATEGORY_DEBUG, "Load models and report what became of each: m2LoadTest <list.txt | folder | model.m2> (Logs\\M2LoadTest.log)");  // FlashWOW: native M2 reading
     ConsoleCommandRegister("m2Hide", SXC::Models::CCommand_M2Hide, CATEGORY_DEBUG, "Hide parts of models: m2Hide <part of a model name> <batch|emitter|ribbon> <0,1,... | all>; m2Hide clear");  // FlashWOW
+    ConsoleCommandRegister("m2Models", SXC::Models::CCommand_M2Models, CATEGORY_DEBUG, "Every model drawn next frame, nearest first (Logs\\M2Models.log)");  // FlashWOW
     ConsoleCommandRegister("m2Parts", SXC::Models::CCommand_M2Parts, CATEGORY_DEBUG, "How the next drawn model so named is drawn: m2Parts <part of a model name> (Logs\\M2Parts.log)");  // FlashWOW
 #endif
 

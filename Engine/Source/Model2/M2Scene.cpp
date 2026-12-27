@@ -1950,6 +1950,10 @@ int32_t CM2Scene::Animate(const C3Vector& cameraPos) {
 
     uint32_t elementIndex = 0;
 
+    if (SXC::Models::PartsActive()) {
+        SXC::Models::PartsFrameBegin();  // FlashWOW: m2Models
+    }
+
     while (this->m_drawList) {
         CM2Model* model = this->m_drawList;
         this->m_drawList = model->m_drawNext;
@@ -1959,6 +1963,10 @@ int32_t CM2Scene::Animate(const C3Vector& cameraPos) {
 
         if (!model->IsDrawable(0, 0) || (model->m_fFlags & 0x4000)) {
             continue;
+        }
+
+        if (SXC::Models::PartsActive()) {
+            SXC::Models::PartsModelSeen(model, cameraPos.x, cameraPos.y, cameraPos.z);  // FlashWOW: m2Models
         }
 
         CM2Lighting* lighting = model->m_currentLighting;
