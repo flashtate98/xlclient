@@ -10,6 +10,8 @@
 #include "Engine/Source/Storm/H/storm.h"
 #include "Engine/Source/Tempest/C44Matrix.h"
 #include "Engine/Source/Tempest/C4Vector.h"
+#include "Engine/Source/Tempest/C2Vector.h"
+#include "SXC/ModelShader/ParticleShader.h"  // FlashWOW: retail ribbons drawn by our particle shader
 
 static const float MIN_EDGE_LIFE_SPAN = 0.25f;
 
@@ -474,6 +476,12 @@ int32_t CRibbonEmitter::Render(const C44Matrix* frameOfReference) {
     world.d2 = world.d2 - this->m_localPos.z;
     g_theGxDevicePtr->XformPushAndSet(GxXform_World, world);
 
+    // Not in the original (FlashWOW, native M2 reading): a retail ribbon, its layers in one pass.
+    if (!this->m_sxcLayers.empty() && this->SxcRenderRetail()) {
+        GxXformPop(GxXform_World);
+        return 1;
+    }
+
     CGxBuf* vertexBuf = g_theGxDevicePtr->BufStream(GxPoolTarget_Vertex, sizeof(CGxVertexPCT), this->m_vertices.Count());
     CGxBuf* indexBuf = g_theGxDevicePtr->BufStream(GxPoolTarget_Index, sizeof(uint16_t), this->m_indices.Count());
     GxBufData(vertexBuf, this->m_vertices.m_data, sizeof(CGxVertexPCT) * this->m_vertices.Count(), 0);
@@ -497,7 +505,11 @@ int32_t CRibbonEmitter::Render(const C44Matrix* frameOfReference) {
     batch.m_minIndex = 0;
     batch.m_maxIndex = this->m_vertices.Count() - 1;
 
-    for (uint32_t i = 0; i < this->m_materials.Count(); i++) {
+    // Not in the original (FlashWOW): a retail ribbon our shader can't draw (it's off) shows its first layer only, as before:
+    // its layers are meant multiplied, and drawn one over another they'd lay its scrolling detail over the whole strip.
+    const uint32_t passes = this->m_sxcLayers.empty() ? this->m_materials.Count() : (this->m_materials.Count() ? 1u : 0u);
+
+    for (uint32_t i = 0; i < passes; i++) {
         g_theGxDevicePtr->RsPush();
 
         const CRibbonMat& material = this->m_materials.m_data[i];
@@ -540,4 +552,159 @@ int32_t CRibbonEmitter::Render(const C44Matrix* frameOfReference) {
     GxXformPop(GxXform_World);
 
     return 1;
+}
+
+// FlashWOW (native M2 reading): a retail ribbon layer's texture transform, the model's animated matrix for it (none: null),
+// read as the batches' are (CShaderEffect::SetTexMtx: u' = a0 u + b0 v + d0, v' = a1 u + b1 v + d1).
+void CRibbonEmitter::SxcSetLayerTransform(uint32_t layer, const C44Matrix* matrix) {
+    if (layer >= this->m_sxcLayers.size()) {
+        return;
+    }
+
+    SxcLayer& entry = this->m_sxcLayers[layer];
+    entry.transformed = matrix != nullptr;
+
+    if (matrix) {
+        entry.uv[0] = matrix->a0;
+        entry.uv[1] = matrix->b0;
+        entry.uv[2] = matrix->d0;
+        entry.uv[3] = matrix->a1;
+        entry.uv[4] = matrix->b1;
+        entry.uv[5] = matrix->d1;
+    }
+}
+
+namespace {
+    // The retail emitters' vertex (GxVBF_PNCT2, 44 bytes), as our particle shader reads it (Particle.vert): the second layer's
+    // coordinates in texcoord1, the third's in the normal's x and y (its z, the particle's alpha cutoff, 0: none).
+    struct SxcRibbonVertex {
+        C3Vector p;
+        C3Vector n;
+        CImVector c;
+        C2Vector tc0;
+        C2Vector tc1;
+    };
+
+    static_assert(sizeof(SxcRibbonVertex) == 44, "PNCT2 is 44 bytes");
+
+    C2Vector SxcLayerCoords(const std::vector<CRibbonEmitter::SxcLayer>& layers, uint32_t k, const C2Vector& tc) {
+        if (k >= layers.size() || !layers[k].transformed) {
+            return tc;
+        }
+
+        const float* m = layers[k].uv;
+        return C2Vector(m[0] * tc.x + m[1] * tc.y + m[2], m[3] * tc.x + m[4] * tc.y + m[5]);
+    }
+}
+
+// FlashWOW (native M2 reading): a retail ribbon in one pass, as retail draws it: its textures in slots 0-2 (one missing yet:
+// the first in its place), each layer's coordinates through its own transform, the first material's render states, our particle
+// shader's program announced to the device (SXC::ParticleShader). False when our shader isn't there (the stock path draws the
+// first texture, as before).
+bool CRibbonEmitter::SxcRenderRetail() {
+    if (!CShaderEffect::s_enableShaders || !SXC::ParticleShader::OurShader() || !this->m_materials.Count() || !this->m_textures.Count()) {
+        return false;
+    }
+
+    const uint32_t layers = static_cast<uint32_t>(this->m_sxcLayers.size()) < this->m_textures.Count()
+        ? static_cast<uint32_t>(this->m_sxcLayers.size()) : this->m_textures.Count();
+    CGxTex* textures[3] = { nullptr, nullptr, nullptr };
+
+    for (uint32_t k = 0; k < layers && k < 3; k++) {
+        textures[k] = this->m_textures.m_data[k] ? TextureGetGxTex(this->m_textures.m_data[k], 0, nullptr) : nullptr;
+    }
+
+    if (!textures[0]) {
+        return true;    // nothing to draw yet (the stock path skips it too)
+    }
+
+    // The vertices: the stock ones with each layer's coordinates (main thread only, as Render).
+    static std::vector<SxcRibbonVertex> s_vertices;
+    const uint32_t count = this->m_vertices.Count();
+    s_vertices.resize(count);
+
+    for (uint32_t i = 0; i < count; i++) {
+        const CGxVertexPCT& in = this->m_vertices.m_data[i];
+        SxcRibbonVertex& out = s_vertices[i];
+        const C2Vector third = SxcLayerCoords(this->m_sxcLayers, 2, in.tc);
+        out.p = in.p;
+        out.n = C3Vector(third.x, third.y, 0.0f);
+        out.c = in.c;
+        out.tc0 = SxcLayerCoords(this->m_sxcLayers, 0, in.tc);
+        out.tc1 = SxcLayerCoords(this->m_sxcLayers, 1, in.tc);
+    }
+
+    uint32_t indexCount;
+
+    if (this->m_readPos >= this->m_writePos) {
+        indexCount = 2 * (this->m_writePos + this->m_edgeAges.Count() - this->m_readPos) + 2;
+    } else {
+        indexCount = 2 * (this->m_writePos - this->m_readPos) + 2;
+    }
+
+    CGxBuf* vertexBuf = g_theGxDevicePtr->BufStream(GxPoolTarget_Vertex, sizeof(SxcRibbonVertex), count);
+    CGxBuf* indexBuf = g_theGxDevicePtr->BufStream(GxPoolTarget_Index, sizeof(uint16_t), this->m_indices.Count());
+    GxBufData(vertexBuf, s_vertices.data(), sizeof(SxcRibbonVertex) * count, 0);
+    GxPrimVertexPtr(vertexBuf, GxVBF_PNCT2);
+    GxBufData(indexBuf, &this->m_indices.m_data[2 * this->m_readPos], sizeof(uint16_t) * indexCount, 0);
+    g_theGxDevicePtr->PrimIndexPtr(indexBuf);
+
+    CGxBatch batch;
+    batch.m_primType = GxPrim_TriangleStrip;
+    batch.m_start = 0;
+    batch.m_count = indexCount;
+    batch.m_minIndex = 0;
+    batch.m_maxIndex = count - 1;
+
+    g_theGxDevicePtr->RsPush();
+
+    const CRibbonMat& material = this->m_materials.m_data[0];
+    C4Vector emissive;
+    emissive.x = material.m_lit ? 0.0f : 1.0f;
+    emissive.y = emissive.x;
+    emissive.z = emissive.x;
+    emissive.w = 0.0f;
+    CShaderEffect::SetEmissive(emissive);
+    CShaderEffect::SetFogEnabled(material.m_fogged);
+    CShaderEffect::SetLightingEnabled(material.m_lit);
+    g_theGxDevicePtr->RsSet(GxRs_DepthTest, static_cast<int32_t>(material.m_depthTest));
+    g_theGxDevicePtr->RsSet(GxRs_DepthWrite, static_cast<int32_t>(material.m_depthWrite));
+    g_theGxDevicePtr->RsSet(GxRs_Culling, static_cast<int32_t>(material.m_cull));
+    g_theGxDevicePtr->RsSet(GxRs_BlendingMode, static_cast<int32_t>(material.m_blendMode));
+    CShaderEffect::SetAlphaRefDefault();
+
+    static const EGxRenderState kSlots[3] = { GxRs_Texture0, GxRs_Texture1, GxRs_Texture2 };
+
+    for (uint32_t k = 0; k < 3; k++) {
+        CGxTex* texture = textures[k] ? textures[k] : textures[0];
+        const SxcLayer* layer = k < this->m_sxcLayers.size() ? &this->m_sxcLayers[k] : nullptr;
+        g_theGxDevicePtr->RsSet(kSlots[k], texture);
+
+        if (textures[k]) {
+            GxTexSetWrap(texture, layer && layer->wrapU ? GxTex_Wrap : GxTex_Clamp, layer && layer->wrapV ? GxTex_Wrap : GxTex_Clamp);
+        }
+    }
+
+    CShaderEffect::SetDefaultShaders(0);
+    CShaderEffect::UpdateWorldViewMatrix();
+    CShaderEffect::SetTexMtx_Identity(0);   // the layers' transforms are in the coordinates
+
+    SXC::ParticleShader::Batch program;
+    program.program = layers >= 2 ? SXC::ParticleShader::kMultiTexture : SXC::ParticleShader::kMod;
+    program.bits = layers >= 3 ? SXC::ParticleShader::kThreeColours : 0u;
+    program.lit = material.m_lit != 0;
+    // A lit ribbon's normal as the stock lit particles take it: the view's third row.
+    const CGxMatrixStack& viewStack = g_theGxDevicePtr->m_xforms[GxXform_View];
+    const C44Matrix& view = viewStack.m_mtx[viewStack.m_level];
+    program.normal[0] = view.c0;
+    program.normal[1] = view.c1;
+    program.normal[2] = view.c2;
+    SXC::ParticleShader::BeginDraw(program);
+    g_theGxDevicePtr->Draw(&batch, 1);
+    SXC::ParticleShader::EndDraw();
+
+    g_theGxDevicePtr->RsPop();
+    GxRsSet(GxRs_Texture1, nullptr);
+    GxRsSet(GxRs_Texture2, nullptr);
+    return true;
 }

@@ -2755,6 +2755,17 @@ void CM2Model::AnimateST() {
             emitter->SetTexSlot(ribbon->m_textureSlotTrack.m_currentValue);
         }
 
+        // Not in the original (FlashWOW, native M2 reading): a retail ribbon's layers scroll by their texture transforms, the
+        // k-th by the combo its lookup + k names (M2Ribbon::m_sxcTextureTransformLookup); none past the combos or transforms.
+        if (!emitter->m_sxcLayers.empty()) {
+            for (uint32_t k = 0; k < emitter->m_sxcLayers.size(); k++) {
+                const uint32_t combo = ribbonData->m_sxcTextureTransformLookup + k;
+                const uint32_t textureTransform = combo < data->m_textureTransformCombos.m_count ? data->m_textureTransformCombos[combo] : 0xFFFFu;
+                const bool have = textureTransform < data->m_textureTransforms.m_count && this->m_textureMatrices;
+                emitter->SxcSetLayerTransform(k, have ? &this->m_textureMatrices[textureTransform] : nullptr);
+            }
+        }
+
         C44Matrix transform = this->m_boneMatrices[ribbonData->m_boneIndex];
         transform.Translate(ribbonData->m_position);
         transform *= this->m_scene->m_viewInv;
@@ -7627,17 +7638,27 @@ int32_t CM2Model::InitializeLoaded() {
 
             for (uint32_t j = 0; j < ribbonData->m_textureIndices.m_count; j++) {
                 uint16_t textureIndex = ribbonData->m_textureIndices[j];
-                s_ribbonTextures.m_data[j] = this->m_shared->m_textures[textureIndex];
-                s_ribbonTextureTypes.m_data[j] = this->m_shared->m_data->m_textures[textureIndex].m_type;
+                // Not in the original (FlashWOW): a texture index past the model's textures draws nothing.
+                const bool haveTexture = textureIndex < this->m_shared->m_data->m_textures.m_count;
+                s_ribbonTextures.m_data[j] = haveTexture ? this->m_shared->m_textures[textureIndex] : nullptr;
+                s_ribbonTextureTypes.m_data[j] = haveTexture ? this->m_shared->m_data->m_textures[textureIndex].m_type : 0;
 
-                M2Material* material = &this->m_shared->m_data->m_materials[ribbonData->m_materialIndices[j]];
+                // Not in the original (FlashWOW, native M2 reading): a material per texture, or fewer (retail's ribbons: three
+                // textures, one material): the last one listed stands for the rest. The stock read went past the list.
+                const uint32_t materialCount = ribbonData->m_materialIndices.m_count;
+                const uint32_t materialIndex = materialCount ? ribbonData->m_materialIndices[j < materialCount ? j : materialCount - 1] : 0xFFFFu;
                 CRibbonMat* ribbonMaterial = &s_ribbonMaterials.m_data[j];
-                ribbonMaterial->m_lit = !(material->m_flags & 1);
-                ribbonMaterial->m_fogged = !(material->m_flags & 2);
-                ribbonMaterial->m_depthTest = !(material->m_flags & 8);
-                ribbonMaterial->m_depthWrite = !(material->m_flags & 0x10);
-                ribbonMaterial->m_cull = !(material->m_flags & 4);
-                ribbonMaterial->m_blendMode = s_ribbonBlendModes[material->m_blendMode];
+                *ribbonMaterial = CRibbonMat();
+
+                if (materialIndex < this->m_shared->m_data->m_materials.m_count) {
+                    M2Material* material = &this->m_shared->m_data->m_materials[materialIndex];
+                    ribbonMaterial->m_lit = !(material->m_flags & 1);
+                    ribbonMaterial->m_fogged = !(material->m_flags & 2);
+                    ribbonMaterial->m_depthTest = !(material->m_flags & 8);
+                    ribbonMaterial->m_depthWrite = !(material->m_flags & 0x10);
+                    ribbonMaterial->m_cull = !(material->m_flags & 4);
+                    ribbonMaterial->m_blendMode = s_ribbonBlendModes[material->m_blendMode < 8 ? material->m_blendMode : 2];
+                }
             }
 
             CAaRect texCoords;
@@ -7655,6 +7676,21 @@ int32_t CM2Model::InitializeLoaded() {
             this->m_ribbonEmitters[i]->Initialize(ribbonData->m_edgesPerSecond, ribbonData->m_edgeLifetime, color, s_ribbonTextures, s_ribbonMaterials, s_ribbonTextureTypes, texCoords, ribbonData->m_textureRows, ribbonData->m_textureCols);
             this->m_ribbonEmitters[i]->SetGravity(ribbonData->m_gravity);
             this->m_ribbonEmitters[i]->SetDataEnabled(0);
+
+            // Not in the original (FlashWOW, native M2 reading): a retail ribbon draws its textures (up to three) in one pass
+            // (CRibbonEmitter::SxcRenderRetail), each wrapping as its texture's flags say (1: across u, 2: across v) and
+            // scrolling by its own texture transform (set each frame, AnimateST).
+            if (this->m_shared->SxcReadNatively() && ribbonData->m_textureIndices.m_count) {
+                const uint32_t layers = ribbonData->m_textureIndices.m_count < 3 ? ribbonData->m_textureIndices.m_count : 3;
+                emitter->m_sxcLayers.assign(layers, CRibbonEmitter::SxcLayer());
+
+                for (uint32_t k = 0; k < layers; k++) {
+                    const uint16_t textureIndex = ribbonData->m_textureIndices[k];
+                    const uint32_t flags = textureIndex < data->m_textures.m_count ? data->m_textures[textureIndex].m_flags : 0;
+                    emitter->m_sxcLayers[k].wrapU = (flags & 1) != 0;
+                    emitter->m_sxcLayers[k].wrapV = (flags & 2) != 0;
+                }
+            }
             this->m_ribbons[i].m_visibilityTrack.m_currentValue = 1;
             this->m_ribbons[i].m_alphaTrack.m_currentValue = 1.0f;
         }

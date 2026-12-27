@@ -346,8 +346,12 @@ bool Validate(const std::vector<uint8_t>& b, const ModelFiles& files, std::strin
     }
     for (uint32_t i = 0; i < U32(b, 0x120); ++i) {
         const size_t p = U32(b, 0x124) + size_t(i) * 176;
+        // FlashWOW (native M2 reading): natively a ribbon may have several textures, fewer materials, and its texture
+        // transform lookup: the engine draws its layers in one pass and bounds the rest (CM2Model, CRibbonEmitter). At least
+        // one of each still.
+        const bool layered = native && U32(b, p + 20) >= 1 && U32(b, p + 28) >= 1;
         if (U32(b, p + 4) >= U32(b, 0x2c) || !Array(b, p + 20, 2) || !Array(b, p + 28, 2) ||
-            U32(b, p + 20) != 1 || U32(b, p + 28) != 1 || b[p + 175])
+            (!layered && (U32(b, p + 20) != 1 || U32(b, p + 28) != 1 || b[p + 175])))
             return Fail(error, "Unsupported ribbon bone, texture transform or index array");
         for (auto field : {20u, 28u}) for (uint32_t j = 0; j < U32(b, p + field); ++j)
             if (U16(b, U32(b, p + field + 4) + size_t(j) * 2) >= U32(b, field == 20 ? 0x50 : 0x70))
@@ -1269,8 +1273,10 @@ bool ApplyTransitionalFixes(std::vector<uint8_t>& b, ModelFiles& files, uint32_t
     }
     // Retail ribbons may layer several textures and scroll them with a texture transform (byte 175; the
     // Earthen totems' swirls). The legacy ribbon draws one texture without a transform: keep the first.
+    // FlashWOW (native M2 reading): natively they stay as they are: the engine draws a retail ribbon's layers in one pass, each
+    // scrolling by its own transform (CRibbonEmitter::SxcRenderRetail, M2Ribbon::m_sxcTextureTransformLookup).
     const auto ribbons = snapshot(0x120, 176);
-    if (Array(b, 0x120, 176)) {
+    if (!native && Array(b, 0x120, 176)) {
         for (uint32_t i = 0; i < U32(b, 0x120); ++i) {
             const size_t p = U32(b, 0x124) + size_t(i) * 176;
             if (U32(b, p + 20) > 1) Put(b, p + 20, uint32_t(1));

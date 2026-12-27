@@ -229,7 +229,11 @@ class M2Ribbon {
     /* 0084 */ M2Track<uint16_t> m_textureSlotTrack;
     /* 0098 */ M2Track<uint8_t> m_visibilityTrack;
     /* 00AC */ int16_t m_priorityPlane;
-    /* 00AE */ uint16_t unused_00AE;
+    // Not in the original (FlashWOW, native M2 reading): retail's last two bytes, padding in 3.3.5 (0 there). The texture
+    // transform lookup is the first of the ribbon's texture transform combos, one per texture (the Earthen totem's four
+    // ribbons: 0, 3, 6, 9); CM2Model scrolls each layer by it. The colour index is not read.
+    /* 00AE */ uint8_t m_sxcColorIndex;
+    /* 00AF */ uint8_t m_sxcTextureTransformLookup;
 };
 
 class M2Particle {

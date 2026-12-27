@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 #include "Engine/Source/Gx/CGxVertexPCT.h"
 #include "Engine/Source/Storm/H/stpl.h"
 #include "Engine/Source/Tempest/C3Vector.h"
@@ -68,6 +69,21 @@ class CRibbonEmitter {
     /* 0174 */ float m_above;
     /* 0178 */ float m_below;
     /* 017C */ float m_gravity;
+
+    // Not in the original (FlashWOW, native M2 reading): a retail ribbon's layers, one per texture (up to three; CM2Model sets
+    // them up for a natively read model). Retail draws them in one pass: SxcRenderRetail, with our particle shader's programs
+    // (SXC::ParticleShader: particle_3colortex_3alphatex, the textures' colours and alphas multiplied, for two or three;
+    // Particle_Mod, retail's ribbon shader, for one) and its soft edges. Each layer scrolls by its own texture transform
+    // (SxcSetLayerTransform, each frame) and wraps as its texture's flags say. Empty for any other ribbon: drawn as before.
+    struct SxcLayer {
+        bool transformed = false;
+        float uv[6] = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };   // u' = uv[0] u + uv[1] v + uv[2], v' = uv[3] u + uv[4] v + uv[5]
+        bool wrapU = false;
+        bool wrapV = false;
+    };
+    std::vector<SxcLayer> m_sxcLayers;
+    void SxcSetLayerTransform(uint32_t layer, const C44Matrix* matrix);
+    bool SxcRenderRetail();
 
     CRibbonEmitter();
     ~CRibbonEmitter();
