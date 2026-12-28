@@ -310,6 +310,7 @@ struct LocalSource::Impl {
     std::map<std::string, std::pair<std::shared_ptr<Model>, size_t>> models;
     std::map<std::string, uint32_t> preparedSizes;
     std::set<std::string> reportedMissing;                   // logged once each
+    std::set<std::string> texturesLookedAt;                  // FlashWOW: "<model folder>|<FileDataID>", PublishUnnamedTextures
 
     static std::filesystem::path ListfilePath() {
         if (const char* env = std::getenv("WOW_RETAIL_LISTFILE"); env && *env) return env;
@@ -413,48 +414,128 @@ struct LocalSource::Impl {
         return 0;
     }
 
-    // FlashWOW: a model's textures whose FileDataIDs no listfile names (new files, not yet named by the community) are
-    // found beside the model under the names wow.export saves them by: <model's FileDataID>_<id>.blp, else
-    // <model name>_<id>.blp, else <id>.blp, in the model's folder. Each one found is published under its virtual name
-    // (retail/<id>.blp), for the converter's names and the engine's alike, and logged once. Without one it stays
-    // missing (drawn green), as before.
+    // FlashWOW: a model's textures, found where wow.export saves them when they aren't where their name says. wow.export
+    // writes a model's textures beside it as <name>_<id>.blp (8fx_dirt_bits_5423366.blp beside the Earthen totems), and
+    // lists them in <model>.manifest.json. A texture whose FileDataID no listfile names (new files, not yet named by the
+    // community) is looked for as <model's FileDataID>_<id>.blp, <model name>_<id>.blp, <id>.blp, then by the manifest; one
+    // the listfile names but that isn't at that name (the export kept the suffix: Earthen totems' smoke, dirt and rocks
+    // drew as the green missing texture), as <its name>_<id>.blp beside the model, then by the manifest. Each one found is
+    // published under its virtual name (retail/<id>.blp), for the converter's names and the engine's alike, and logged
+    // once. Each FileDataID is looked at once a session. Without one it stays missing (drawn green), as before.
     void PublishUnnamedTextures(const std::string& key, const ModelFiles& files) {
-        std::vector<uint32_t> unnamed;
+        struct Wanted {
+            uint32_t id;
+            std::string name;   // the listfile's, or empty
+        };
+        std::vector<Wanted> wanted;
         uint32_t model = 0;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            std::string name;
-            for (uint32_t id : files.textures) {
-                if (id && !NameOf(id, name) && !dependencies.count(FileName(id, ".blp"))) unnamed.push_back(id);
-            }
-            if (unnamed.empty()) return;
-            if (!AliasOf(key, model)) model = IdOfName(key);
-        }
         const auto slash = key.find_last_of('/');
         const auto folder = slash == std::string::npos ? std::string() : key.substr(0, slash + 1);
-        for (uint32_t id : unnamed) {
-            const auto digits = std::to_string(id);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (uint32_t id : files.textures) {
+                if (!id || dependencies.count(FileName(id, ".blp")) || !texturesLookedAt.insert(folder + "|" + std::to_string(id)).second) continue;
+                Wanted entry{id, std::string()};
+                NameOf(id, entry.name);
+                wanted.push_back(std::move(entry));
+            }
+            if (wanted.empty()) return;
+            if (!AliasOf(key, model)) model = IdOfName(key);
+        }
+        bool manifestRead = false;
+        std::map<uint32_t, std::string> manifest;
+        for (const auto& texture : wanted) {
+            // Where its name says: nothing to do.
+            if (!texture.name.empty() && RawExists(texture.name)) continue;
+            const auto digits = std::to_string(texture.id);
             std::vector<std::string> candidates;
-            if (model) candidates.push_back(folder + std::to_string(model) + "_" + digits + ".blp");
-            candidates.push_back(Stem(key) + "_" + digits + ".blp");
-            candidates.push_back(folder + digits + ".blp");
+            if (texture.name.empty()) {
+                if (model) candidates.push_back(folder + std::to_string(model) + "_" + digits + ".blp");
+                candidates.push_back(Stem(key) + "_" + digits + ".blp");
+                candidates.push_back(folder + digits + ".blp");
+            } else {
+                const auto base = texture.name.substr(texture.name.find_last_of('/') + 1);
+                candidates.push_back(folder + Stem(base) + "_" + digits + ".blp");
+            }
+            if (!manifestRead) {
+                manifestRead = true;
+                std::vector<uint8_t> json;
+                std::string ignored;
+                if (RawRead(Stem(key) + ".manifest.json", json, ignored)) manifest = ManifestTextures(json, folder);
+            }
+            const auto listed = manifest.find(texture.id);
+            if (listed != manifest.end() && std::find(candidates.begin(), candidates.end(), listed->second) == candidates.end())
+                candidates.push_back(listed->second);
             bool found = false;
             for (const auto& path : candidates) {
                 if (!RawExists(path)) continue;
                 Reference file;
-                file.id = id;
+                file.id = texture.id;
                 file.path = path;
                 std::lock_guard<std::mutex> lock(mutex);
-                dependencies[FileName(id, ".blp")] = file;
-                LogLine("%s: texture FileDataID %u has no listfile name; read as %s\n", key.c_str(), id, path.c_str());
+                dependencies[FileName(texture.id, ".blp")] = file;
+                if (texture.name.empty()) LogLine("%s: texture FileDataID %u has no listfile name; read as %s\n", key.c_str(), texture.id, path.c_str());
+                else LogLine("%s: texture FileDataID %u is not at %s; read as %s\n", key.c_str(), texture.id, texture.name.c_str(), path.c_str());
                 found = true;
                 break;
             }
-            if (!found) {
+            if (!found && texture.name.empty()) {
                 LogLine("%s: texture FileDataID %u has no listfile name, and none of its wow.export names is beside the model (%s)\n",
-                    key.c_str(), id, candidates.front().c_str());
+                    key.c_str(), texture.id, candidates.front().c_str());
+            } else if (!found) {
+                LogLine("%s: texture FileDataID %u is not at %s, nor at its wow.export name beside the model (%s)\n", key.c_str(),
+                    texture.id, texture.name.c_str(), candidates.front().c_str());
             }
         }
+    }
+
+    // wow.export's <model>.manifest.json: its "textures", each {"file": "<path from the model's folder>", "fileDataID": <id>},
+    // as archive keys (lowercase, '/', "..\" resolved against `folder`). A small scan, not a JSON parser: what it can't
+    // read it leaves out.
+    static std::map<uint32_t, std::string> ManifestTextures(const std::vector<uint8_t>& bytes, const std::string& folder) {
+        std::map<uint32_t, std::string> out;
+        const std::string text(bytes.begin(), bytes.end());
+        const auto list = text.find("\"textures\"");
+        if (list == std::string::npos) return out;
+        const auto end = text.find(']', list);
+        // One string value after `field` in [from, to): its characters, "\\" read as one backslash.
+        auto stringAfter = [&](const char* field, size_t from, size_t to, std::string& value) {
+            auto at = text.find(field, from);
+            if (at == std::string::npos || at >= to) return false;
+            at = text.find('"', text.find(':', at) + 1);
+            if (at == std::string::npos || at >= to) return false;
+            value.clear();
+            for (size_t i = at + 1; i < to; ++i) {
+                if (text[i] == '\\' && i + 1 < to) { value += text[++i]; continue; }
+                if (text[i] == '"') return true;
+                value += text[i];
+            }
+            return false;
+        };
+        for (size_t open = text.find('{', list); open != std::string::npos && open < end; open = text.find('{', open + 1)) {
+            const auto close = text.find('}', open);
+            if (close == std::string::npos || close > end) break;
+            std::string file;
+            const auto idAt = text.find("\"fileDataID\"", open);
+            if (!stringAfter("\"file\"", open, close, file) || idAt == std::string::npos || idAt > close) continue;
+            const auto digits = text.find_first_of("0123456789", text.find(':', idAt));
+            if (digits == std::string::npos || digits > close) continue;
+            uint32_t id = 0;
+            const auto parsed = std::from_chars(text.data() + digits, text.data() + close, id);
+            if (parsed.ec != std::errc() || !id) continue;
+            // The path from the model's folder, "..\" stepping out of it.
+            std::string path = folder;
+            for (auto& c : file) c = c == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            size_t at = 0;
+            while (file.compare(at, 3, "../") == 0) {
+                at += 3;
+                if (!path.empty()) path.pop_back();
+                const auto up = path.find_last_of('/');
+                path = up == std::string::npos ? std::string() : path.substr(0, up + 1);
+            }
+            out[id] = path + file.substr(at);
+        }
+        return out;
     }
 
     // Called with the mutex held. Another name for a FileDataID: a line of listfile-custom.csv, or the name an
