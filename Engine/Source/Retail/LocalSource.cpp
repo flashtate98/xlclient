@@ -311,6 +311,7 @@ struct LocalSource::Impl {
     std::map<std::string, uint32_t> preparedSizes;
     std::set<std::string> reportedMissing;                   // logged once each
     std::set<std::string> texturesLookedAt;                  // FlashWOW: "<model folder>|<FileDataID>", PublishUnnamedTextures
+    std::set<std::string> besideLookedAt;                    // FlashWOW: "<model>|<FileDataID>", PublishFilesBeside
 
     static std::filesystem::path ListfilePath() {
         if (const char* env = std::getenv("WOW_RETAIL_LISTFILE"); env && *env) return env;
@@ -486,6 +487,50 @@ struct LocalSource::Impl {
                 LogLine("%s: texture FileDataID %u is not at %s, nor at its wow.export name beside the model (%s)\n", key.c_str(),
                     texture.id, texture.name.c_str(), candidates.front().c_str());
             }
+        }
+    }
+
+    // FlashWOW: a natively read model asks for its skins and animations by FileDataID (retail/<id>.skin, .anim), read at
+    // the listfile's path. A model moved out of its retail folder (the camp's campfire and pack, in Spells\) has them
+    // beside it instead, by wow.export's names: <model>00.skin, and <model><animation>-<variation>.anim (0060-00). Each one
+    // not at its listfile path is read from there when it's beside the model; anything else is left to fail as before.
+    void PublishFilesBeside(const std::string& key, const ModelFiles& files) {
+        struct Wanted {
+            uint32_t id;
+            const char* extension;
+            std::string name;     // the listfile's, or empty
+            std::string beside;   // wow.export's name beside the model
+        };
+        std::vector<Wanted> wanted;
+        const auto stem = Stem(key);
+        char suffix[32];
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto want = [&](uint32_t id, const char* extension, const char* name) {
+                if (!id || dependencies.count(FileName(id, extension)) || !besideLookedAt.insert(key + "|" + std::to_string(id)).second)
+                    return;
+                Wanted entry{id, extension, std::string(), stem + name + extension};
+                NameOf(id, entry.name);
+                wanted.push_back(std::move(entry));
+            };
+            for (size_t i = 0; i < files.skins.size(); ++i) {
+                snprintf(suffix, sizeof(suffix), "%02u", static_cast<unsigned>(i));
+                want(files.skins[i], ".skin", suffix);
+            }
+            for (const auto& animation : files.animations) {
+                snprintf(suffix, sizeof(suffix), "%04u-%02u", static_cast<unsigned>(animation.id), static_cast<unsigned>(animation.variation));
+                want(animation.fileId, ".anim", suffix);
+            }
+        }
+        for (const auto& file : wanted) {
+            if ((!file.name.empty() && RawExists(file.name)) || file.beside == file.name || !RawExists(file.beside)) continue;
+            Reference beside;
+            beside.id = file.id;
+            beside.path = file.beside;
+            std::lock_guard<std::mutex> lock(mutex);
+            dependencies[FileName(file.id, file.extension)] = beside;
+            LogLine("%s: FileDataID %u is not at %s; read as %s\n", key.c_str(), file.id,
+                file.name.empty() ? "its listfile path (it has none)" : file.name.c_str(), file.beside.c_str());
         }
     }
 
@@ -924,7 +969,10 @@ LocalSource::Direct LocalSource::OpenDirect(const char* name, SFileImpl** file, 
             std::string why;
             direct = RawModelChunks(opened, size, chunks) && InspectModel(chunks, inspected, why) &&
                 (!inspected.skeleton ? NativeModels() : NativeSkeletons());
-            if (direct) s.PublishUnnamedTextures(key, inspected);
+            if (direct) {
+                s.PublishUnnamedTextures(key, inspected);
+                s.PublishFilesBeside(key, inspected);
+            }
         }
         direct = direct && RawReadAt(opened, 0, nullptr, 0);   // back to the start
         if (!direct) {
@@ -969,8 +1017,9 @@ bool LocalSource::Read(const char* name, std::vector<uint8_t>& bytes, std::strin
     const bool inspectedOk = (ext == ".m2" || ext == ".mdx") && InspectModel(bytes, inspected, error);
     if (inspectedOk) s.PublishUnnamedTextures(key, inspected);
     if (inspectedOk && (!inspected.skeleton ? NativeModels() : NativeSkeletons())) {
-        // Native: as it is (above). Nothing published: the engine names the model's files by their FileDataIDs, and
-        // fetches a skeleton itself (LocalSource::Skeleton).
+        // Native: as it is (above). Nothing published but the files beside a moved model: the engine names the model's
+        // files by their FileDataIDs, and fetches a skeleton itself (LocalSource::Skeleton).
+        s.PublishFilesBeside(key, inspected);
     } else if (ext == ".m2" || ext == ".mdx") {
         auto model = std::make_shared<Model>();
         const auto base = Stem(key);
