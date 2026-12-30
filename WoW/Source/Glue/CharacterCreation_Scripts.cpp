@@ -642,11 +642,12 @@ static int32_t Script_SetCharacterCreateZoom(lua_State* L) {
     return 0;
 }
 
-// SetCharacterCreateZoomTuning(up, right [, minDistance [, frame]]): the shown race's zoom nudge, in shares of its
-// height; the closest the camera may come (yards); the share of its height the close-up frames (0: the client's).
+// SetCharacterCreateZoomTuning(up, right [, minDistance [, frame [, size]]]): the shown race's zoom nudge, in shares of
+// its height; the closest the camera may come (yards); the share of its height the close-up frames (0: the client's);
+// how big it stands before any zoom, as a multiple of the scene's framing (FlashWOW; 0 or 1: as the scene shows it).
 static int32_t Script_SetCharacterCreateZoomTuning(lua_State* L) {
     CharacterCreationSetZoomTuning(static_cast<float>(lua_tonumber(L, 1)), static_cast<float>(lua_tonumber(L, 2)),
-        static_cast<float>(lua_tonumber(L, 3)), static_cast<float>(lua_tonumber(L, 4)));
+        static_cast<float>(lua_tonumber(L, 3)), static_cast<float>(lua_tonumber(L, 4)), static_cast<float>(lua_tonumber(L, 5)));
     return 0;
 }
 

@@ -115,6 +115,9 @@ float s_zoomUp = 0.0f;
 float s_zoomRight = 0.0f;
 float s_zoomMinDistance = 0.0f;
 float s_zoomFrame = 0.0f;      // 0: kZoomFrame
+// FlashWOW: how big the character stands in the scene before any zoom, as a multiple of the scene camera's own
+// framing (1: as the scene shows it). Set per race by the glue (SetCharacterCreateZoomTuning's fifth value).
+float s_zoomRestSize = 1.0f;
 std::map<int32_t, ParkedForm[2]> s_parkedForms;     // by the race's own ID, then sex
 
 int32_t SelectedBaseRace() {
@@ -346,8 +349,30 @@ bool CharacterCreationZoomCamera(CSimpleModel* frame, C3Vector& eye, C3Vector& t
     if (std::fabs(s_zoomGoal - s_zoom) < 0.001f) {
         s_zoom = s_zoomGoal;
     }
+
+    // FlashWOW resting size: the scene camera (eye and target) is drawn in toward the character's feet by
+    // 1 / s_zoomRestSize. Scaling the camera about one point keeps that point where it was on screen, so the feet
+    // stay put and the character grows upward, s_zoomRestSize times as tall; the scenery around it grows a little
+    // too. Some retail scenes (Tauren, Highmountain Tauren) frame the character smaller than others.
+    CCharacterComponent* character = CCharacterCreation::m_character;
+    CM2Model* model = character ? character->m_data.m_model : nullptr;
+    const bool loaded = model && model->m_scene && model->IsLoaded(0, 0);
+    static C3Vector s_feet(0.0f, 0.0f, 0.0f);
+    static bool s_haveFeet = false;
+    if (loaded) {
+        s_feet = C3Vector(0.0f, 0.0f, 0.0f) * model->m_matrixF4 * model->m_scene->m_viewInv;
+        s_haveFeet = true;
+    }
+    bool moved = false;
+    if (s_haveFeet && std::fabs(s_zoomRestSize - 1.0f) > 0.001f) {
+        const float k = 1.0f / s_zoomRestSize;
+        eye = C3Vector(s_feet.x + (eye.x - s_feet.x) * k, s_feet.y + (eye.y - s_feet.y) * k, s_feet.z + (eye.z - s_feet.z) * k);
+        target = C3Vector(s_feet.x + (target.x - s_feet.x) * k, s_feet.y + (target.y - s_feet.y) * k,
+            s_feet.z + (target.z - s_feet.z) * k);
+        moved = true;
+    }
     if (s_zoom <= 0.0f) {
-        return false;
+        return moved;
     }
 
     // Where the camera looks: straight above the character's feet (the point it turns about, so turning the
@@ -373,10 +398,8 @@ bool CharacterCreationZoomCamera(CSimpleModel* frame, C3Vector& eye, C3Vector& t
     } else {
         rightX = rightY = 0.0f;
     }
-    CCharacterComponent* character = CCharacterCreation::m_character;
-    CM2Model* model = character ? character->m_data.m_model : nullptr;
-    if (model && model->m_scene && model->IsLoaded(0, 0)) {
-        const C3Vector feet = C3Vector(0.0f, 0.0f, 0.0f) * model->m_matrixF4 * model->m_scene->m_viewInv;
+    if (loaded) {
+        const C3Vector feet = s_feet;
         float headHeight = 0.0f;
         float side = 0.0f;
         if (model->HasAttachment(kHeadAttachment)) {
@@ -405,7 +428,7 @@ bool CharacterCreationZoomCamera(CSimpleModel* frame, C3Vector& eye, C3Vector& t
     // Back from the face along the scene camera's own line of sight, far enough to frame kZoomFrame of the height.
     const float half = std::tan(std::max(0.1f, fov) * 0.5f);
     if (!(length > 0.001f) || !(worldHeight > 0.0f)) {
-        return false;
+        return moved;
     }
     // Never so close that the camera ends up inside the head (small and hunched bodies frame very tight).
     const float frameShare = s_zoomFrame > 0.0f ? s_zoomFrame : kZoomFrame;
@@ -433,11 +456,12 @@ void CharacterCreationSetFormSpacing(float x, float y) {
     }
 }
 
-void CharacterCreationSetZoomTuning(float up, float right, float minDistance, float frame) {
+void CharacterCreationSetZoomTuning(float up, float right, float minDistance, float frame, float restSize) {
     s_zoomUp = up;
     s_zoomRight = right;
     s_zoomMinDistance = std::max(0.0f, minDistance);
     s_zoomFrame = frame > 0.0f ? std::min(frame, 2.0f) : 0.0f;
+    s_zoomRestSize = restSize > 0.0f ? std::max(0.5f, std::min(restSize, 3.0f)) : 1.0f;
 }
 
 float CharacterCreationZoom() {

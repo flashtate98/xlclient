@@ -78,8 +78,9 @@ float CharacterCreationZoom();
 void CharacterCreationSetZoom(float zoom, bool instant);
 // Per-race tuning of the zoom: the aim moved up and right by these shares of the character's height, the
 // closest the camera may come to it (world units; never under 0.45), and the share of the character's height
-// the close-up frames (0: the client's own, 0.35).
-void CharacterCreationSetZoomTuning(float up, float right, float minDistance, float frame);
+// the close-up frames (0: the client's own, 0.35), and how big the character stands before any zoom, as a multiple
+// of the scene camera's framing (0 or 1: as the scene shows it; drawn in toward the feet).
+void CharacterCreationSetZoomTuning(float up, float right, float minDistance, float frame, float restSize = 1.0f);
 // Not in the original: FlashWOW Two Forms side by side. Where the form not being edited stands, from the edited one
 // in the middle of the scene, in the scene's coordinates (X toward or away from the camera, Y across the view).
 void CharacterCreationSetFormSpacing(float x, float y);
