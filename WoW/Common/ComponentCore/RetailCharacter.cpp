@@ -1146,6 +1146,7 @@ void OnCollectionLoadedThunk(CM2Model* child, void*) { ApplyCollection(child); }
 // FlashWOW Death Knight eye colours on the eye-glow wisps (group 17). Their textures are fixed in the
 // model file, not replaceable, so each tinted copy goes straight into the model's texture slots; Frost
 // puts back an untinted copy where a tinted one was. Copies by file and colour; a few are kept.
+// The texture's FileDataID comes from its name (retail/<id>.blp), or for a natively read model from TXID.
 constexpr const char* kTintPrefix = "Retail\\EyeTint\\";
 std::map<std::string, std::shared_ptr<OwnedTexture>> s_tintedTextures;
 std::deque<std::string> s_tintedTextureOrder;
@@ -1201,7 +1202,11 @@ void ApplyEyeTint(CM2Model* model, const Look& look) {
             const uint16_t index = data->m_textureCombos[combo];
             if (index >= data->m_textures.m_count || data->m_textures[index].m_type != 0) continue;
             const M2Texture& file = data->m_textures[index];
-            const uint32_t fileDataId = RetailFileDataId(file.m_filename.m_count > 1 ? file.m_filename.Data() : nullptr);
+            // A natively read model keeps no name in the texture: its FileDataID is in TXID (SxcTextureName). The
+            // tint looked only at the name, so with Native M2 reading on the wisps kept their Frost blue.
+            const std::string name = model->m_shared->SxcReadNatively() ? model->m_shared->SxcTextureName(index)
+                : std::string(file.m_filename.m_count > 1 ? file.m_filename.Data() : "");
+            const uint32_t fileDataId = RetailFileDataId(name.empty() ? nullptr : name.c_str());
             if (!fileDataId) continue;
             CTexture* current = model->m_textures[index];
             const bool ours = current && std::strncmp(current->m_filename, kTintPrefix, prefix) == 0;
