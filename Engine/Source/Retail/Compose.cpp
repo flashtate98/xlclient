@@ -257,14 +257,20 @@ void PaintRows(Image& dst, const Image& src, const Rect& rect, uint32_t blend, b
                 // ChrModelTextureLayer uses the character compositor's enum, not M2 material
                 // blend modes. Match wow.export char.fragment.shader + CharMaterialRenderer at
                 // c2fd7bde36a712be78a5da896c995b84fbfa2545: shader result, then GPU blending.
+                // (Overlay excepted, below.)
                 // In particular, opaque white tattoo texels multiply to unchanged skin.
                 const float fa = blend == 4 ? da * a : a;
                 for (int c = 0; c < 3; ++c) {
                     const float base = unit[d[c]], src = s[c] / 255.0f;
                     float result = src;
                     if (blend == 4) result = base * src; // Multiply
-                    else if (blend == 6) // Overlay, thresholded by the source.
-                        result = src < 0.5f ? 2 * base * src : 1 - 2 * (1 - base) * (1 - src);
+                    // FlashWOW: Overlay, thresholded by the base (the destination), as Retail draws it. wow.export
+                    // thresholds by the source (hard light), and so did this: the Human skins that lay a coloured
+                    // layer over the body (target 30: female 18 and 19, male 18 and 19) came out olive or teal
+                    // instead of tan, in both. Also used by Orc scars and grime, Night Elf scars, Human female
+                    // makeup and some eye overlays.
+                    else if (blend == 6)
+                        result = base < 0.5f ? 2 * base * src : 1 - 2 * (1 - base) * (1 - src);
                     else if (blend == 7) result = 1 - (1 - base) * (1 - src); // Screen
                     d[c] = byte((result * fa + base * (1 - fa)) * 255.0f);
                 }
