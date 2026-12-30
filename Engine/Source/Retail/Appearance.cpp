@@ -149,9 +149,27 @@ bool Hidden(uint32_t choiceId) {
     return std::find(std::begin(kHidden), std::end(kHidden), choiceId) != std::end(kHidden);
 }
 
+// FlashWOW: skins that suit only Death Knights (rotted, bone-showing or deathly NPC skins Retail never gave
+// players, and two newer Worgen furs), kept for Death Knights though Retail lists them for every class. They keep
+// their places in the selector's list (it lists choices as a Death Knight sees them), so no other colour moves.
+// By the create screen's swatch number: Human male 22; Dwarf male 16, female 17; Night Elf male and female 24;
+// Worgen male 16 and 19, female 20 and 23; Blood Elf male 24; Goblin male 19-22.
+bool DeathKnightSkin(uint32_t choiceId) {
+    static const uint32_t kDeathKnightSkins[] = {
+        16,                         // Human male
+        533, 625,                   // Dwarf male, female
+        708, 814,                   // Night Elf male, female
+        46053, 46056, 46274, 46277, // Worgen male, female
+        1609,                       // Blood Elf male
+        1441, 1442, 1443, 1444,     // Goblin male
+    };
+    return std::find(std::begin(kDeathKnightSkins), std::end(kDeathKnightSkins), choiceId) != std::end(kDeathKnightSkins);
+}
+
 bool CreationAllowed(const Index& x, const Row& choice, uint32_t classId) {
     const uint32_t id = x.choice->Value(choice, "ChrCustomizationReqID");
     if (id == 10 || x.choice->Text(choice, "Name_lang") == "Transmog" || Hidden(choice.id)) return false;
+    if (DeathKnightSkin(choice.id) && classId && classId != 6) return false;
     if (!id || !x.requirement) return true;
     const Row* requirement = x.requirement->Find(id);
     if (!requirement) return true;
