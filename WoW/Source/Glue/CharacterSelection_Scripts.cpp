@@ -15,6 +15,7 @@
 #include "WoW/Source/DB/Rec/ChrClassesRec.h"
 #include "WoW/Source/DB/Rec/ChrRacesRec.h"
 #include "WoW/Source/Glue/CGlueMgr.h"
+#include "WoW/Source/Glue/CharacterCreation.h"
 #include "WoW/Source/Glue/CSimpleModelFFX.h"
 #include "WoW/Source/Glue/CharacterSelectionDisplay.h"
 #include "WoW/Source/Glue/Types.h"
@@ -263,11 +264,8 @@ static int32_t Script_GetSelectBackgroundModel(lua_State* L) {
 
         uint32_t raceID = display->m_characterInfo.m_raceID;
 
-        if (raceID == 7) {
-            raceID = 3;
-        } else if (raceID == 8) {
-            raceID = 2;
-        }
+        // FlashWOW: every race has its own scene now, so Gnomes (7) and Trolls (8) are no longer handed the Dwarf's (3)
+        // and the Orc's (2). The glue still falls back to the faction's scene for a race with none.
 
         raceRec = g_chrRacesDB.GetRecord(raceID);
     } else {
@@ -338,6 +336,13 @@ static int32_t Script_SelectCharacter(lua_State* L) {
     return 0;
 }
 
+// FlashWOW: SetCharacterSelectSceneSize(size): how big the selected character stands in its scene, as a multiple of
+// the scene camera's framing (0 or 1: as the scene shows it). The glue sets it per race, as on the create screen.
+static int32_t Script_SetCharacterSelectSceneSize(lua_State* L) {
+    CharacterSelectionSetSceneSize(static_cast<float>(lua_tonumber(L, 1)));
+    return 0;
+}
+
 // STATIC: 0x00AC4378
 #if defined(WOWDECOMP_RETAIL_MODELS)
 // SetCharacterSelectFormSpacing(x, y): Two Forms side by side; where the selected character's other form stands.
@@ -361,6 +366,7 @@ static FrameScript_Method s_scriptFunctions[] = {
     { "GetCharacterSelectFacing", &Script_GetCharacterSelectFacing },
     { "SetCharacterSelectFacing", &Script_SetCharacterSelectFacing },
     { "GetSelectBackgroundModel", &Script_GetSelectBackgroundModel },
+    { "SetCharacterSelectSceneSize", &Script_SetCharacterSelectSceneSize },
 #if defined(WOWDECOMP_RETAIL_MODELS)
     { "SetCharacterSelectFormSpacing", &Script_SetCharacterSelectFormSpacing },
 #endif

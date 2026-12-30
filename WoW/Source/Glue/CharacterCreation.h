@@ -76,6 +76,9 @@ void CharacterCreationSetClothingHidden(bool hidden);
 // up; the camera eases there (instant: jumps). Works on any race, from the size of its model.
 float CharacterCreationZoom();
 void CharacterCreationSetZoom(float zoom, bool instant);
+// Not in the original: FlashWOW. How big the selected character stands on the character select screen, as a multiple
+// of its scene camera's framing (0 or 1: as the scene shows it; drawn in toward the feet, as on the create screen).
+void CharacterSelectionSetSceneSize(float size);
 // Per-race tuning of the zoom: the aim moved up and right by these shares of the character's height, the
 // closest the camera may come to it (world units; never under 0.45), and the share of the character's height
 // the close-up frames (0: the client's own, 0.35), and how big the character stands before any zoom, as a multiple

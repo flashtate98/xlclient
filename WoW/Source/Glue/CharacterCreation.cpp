@@ -118,6 +118,8 @@ float s_zoomFrame = 0.0f;      // 0: kZoomFrame
 // FlashWOW: how big the character stands in the scene before any zoom, as a multiple of the scene camera's own
 // framing (1: as the scene shows it). Set per race by the glue (SetCharacterCreateZoomTuning's fifth value).
 float s_zoomRestSize = 1.0f;
+// The same for the character select screen (SetCharacterSelectSceneSize), for the selected character.
+float s_selectRestSize = 1.0f;
 std::map<int32_t, ParkedForm[2]> s_parkedForms;     // by the race's own ID, then sex
 
 int32_t SelectedBaseRace() {
@@ -337,7 +339,40 @@ constexpr float kZoomMinDistance = 0.45f;
 
 // The camera hook (g_simpleModelCameraHook): for the create screen's model frame, moves the camera from the
 // scene's own toward the character's face by s_zoom.
+// FlashWOW resting size: draws the camera (eye and target) in toward a point by 1 / size. Scaling the camera about one
+// point keeps that point where it was on screen, so with the character's feet the feet stay put and the character
+// grows upward, size times as tall.
+static void ScaleCameraAbout(const C3Vector& about, float size, C3Vector& eye, C3Vector& target) {
+    const float k = 1.0f / size;
+    eye = C3Vector(about.x + (eye.x - about.x) * k, about.y + (eye.y - about.y) * k, about.z + (eye.z - about.z) * k);
+    target = C3Vector(about.x + (target.x - about.x) * k, about.y + (target.y - about.y) * k,
+        about.z + (target.z - about.z) * k);
+}
+
+// The character select screen: the selected character at its scene's resting size (s_selectRestSize).
+static bool CharacterSelectionSizeCamera(C3Vector& eye, C3Vector& target) {
+    static C3Vector s_feet(0.0f, 0.0f, 0.0f);
+    static bool s_haveFeet = false;
+    const int32_t index = CCharacterSelection::s_selectionIndex;
+    if (index >= 0 && index < static_cast<int32_t>(CCharacterSelection::s_characterList.Count())) {
+        CCharacterComponent* component = CCharacterSelection::s_characterList[index].m_component;
+        CM2Model* model = component ? component->m_data.m_model : nullptr;
+        if (model && model->m_scene && model->IsLoaded(0, 0)) {
+            s_feet = C3Vector(0.0f, 0.0f, 0.0f) * model->m_matrixF4 * model->m_scene->m_viewInv;
+            s_haveFeet = true;
+        }
+    }
+    if (!s_haveFeet || std::fabs(s_selectRestSize - 1.0f) <= 0.001f) {
+        return false;
+    }
+    ScaleCameraAbout(s_feet, s_selectRestSize, eye, target);
+    return true;
+}
+
 bool CharacterCreationZoomCamera(CSimpleModel* frame, C3Vector& eye, C3Vector& target, float fov) {
+    if (CCharacterSelection::m_modelFrame && frame == CCharacterSelection::m_modelFrame) {
+        return CharacterSelectionSizeCamera(eye, target);
+    }
     if (!CCharacterCreation::m_charCustomizeFrame || frame != CCharacterCreation::m_charCustomizeFrame) {
         return false;
     }
@@ -350,10 +385,8 @@ bool CharacterCreationZoomCamera(CSimpleModel* frame, C3Vector& eye, C3Vector& t
         s_zoom = s_zoomGoal;
     }
 
-    // FlashWOW resting size: the scene camera (eye and target) is drawn in toward the character's feet by
-    // 1 / s_zoomRestSize. Scaling the camera about one point keeps that point where it was on screen, so the feet
-    // stay put and the character grows upward, s_zoomRestSize times as tall; the scenery around it grows a little
-    // too. Some retail scenes (Tauren, Highmountain Tauren) frame the character smaller than others.
+    // FlashWOW resting size: the scene camera is drawn in toward the character's feet (ScaleCameraAbout), so it
+    // stands s_zoomRestSize times as tall. Some retail scenes (Tauren, Highmountain Tauren) frame it smaller.
     CCharacterComponent* character = CCharacterCreation::m_character;
     CM2Model* model = character ? character->m_data.m_model : nullptr;
     const bool loaded = model && model->m_scene && model->IsLoaded(0, 0);
@@ -365,10 +398,7 @@ bool CharacterCreationZoomCamera(CSimpleModel* frame, C3Vector& eye, C3Vector& t
     }
     bool moved = false;
     if (s_haveFeet && std::fabs(s_zoomRestSize - 1.0f) > 0.001f) {
-        const float k = 1.0f / s_zoomRestSize;
-        eye = C3Vector(s_feet.x + (eye.x - s_feet.x) * k, s_feet.y + (eye.y - s_feet.y) * k, s_feet.z + (eye.z - s_feet.z) * k);
-        target = C3Vector(s_feet.x + (target.x - s_feet.x) * k, s_feet.y + (target.y - s_feet.y) * k,
-            s_feet.z + (target.z - s_feet.z) * k);
+        ScaleCameraAbout(s_feet, s_zoomRestSize, eye, target);
         moved = true;
     }
     if (s_zoom <= 0.0f) {
@@ -473,6 +503,11 @@ void CharacterCreationSetZoom(float zoom, bool instant) {
     if (instant) {
         s_zoom = s_zoomGoal;
     }
+    g_simpleModelCameraHook = &CharacterCreationZoomCamera;
+}
+
+void CharacterSelectionSetSceneSize(float size) {
+    s_selectRestSize = size > 0.0f ? std::max(0.5f, std::min(size, 3.0f)) : 1.0f;
     g_simpleModelCameraHook = &CharacterCreationZoomCamera;
 }
 
