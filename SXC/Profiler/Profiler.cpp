@@ -490,6 +490,27 @@ namespace SXC::Profiler {
         }
 
         SXC::Log("%s", line);
+
+        // FlashWOW: and every loading row the frame spent 0.1 ms or more in, with its count ("draws": opens, checks),
+        // since the file rows are split by kind and each may be too small for the six above.
+        used = std::snprintf(line, sizeof(line), "hitch: frame %llu loading:", static_cast<unsigned long long>(s_frameNumber));
+        bool any = false;
+
+        for (int c = 0; c < s_count && used > 0 && used < static_cast<int>(sizeof(line)); c++) {
+            const double ms = static_cast<double>(s_frame.cpu[c]) * toMs;
+
+            if (ms < 0.1 || std::strncmp(s_info[c].name, "loading: ", 9) != 0) {
+                continue;
+            }
+
+            used += std::snprintf(line + used, sizeof(line) - used, "%s %s %.1f (%u)", any ? ";" : "", s_info[c].name + 9, ms,
+                static_cast<unsigned>(s_frame.draws[c]));
+            any = true;
+        }
+
+        if (any) {
+            SXC::Log("%s", line);
+        }
     }
 
     void FrameEnd() {
