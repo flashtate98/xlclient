@@ -58,6 +58,7 @@ void UpdateModelForUI(const WOWGUID& guid, uint32_t flags);    // GameUI.h
 #include <windows.h>
 #endif
 #include "SXC/Profiler/Profiler.h"  // SXC: the frame profiler's loading rows
+#include "SXC/Settings/Settings.h"  // FlashWOW: [Characters] CompressBodySheets
 
 namespace {
 
@@ -582,6 +583,7 @@ struct BodyJob {
     uint32_t reused = 0;
     double gather = 0, copy = 0, decode = 0, paint = 0, build = 0, total = 0;
     Clock::time_point queued;
+    bool compress = true;   // FlashWOW: built DXT-compressed ([Characters] CompressBodySheets, read when queued)
 };
 std::map<std::string, std::unique_ptr<BodyJob>> s_bodyJobs;    // by sheet name; queued, running and done
 std::deque<BodyJob*> s_bodyQueue;
@@ -615,9 +617,23 @@ void BuildBody(BodyJob& job) {
         job.paint += Since(start);
     }
     start = Clock::now();
-    Retail::BuildBlp(sheet, job.blp);
+    if (job.compress) Retail::BuildBlpCompressed(sheet, job.blp);
+    else Retail::BuildBlp(sheet, job.blp);
     job.build = Since(start);
     job.total = Since(bodyStart);
+}
+
+// FlashWOW: a body sheet built as DXT (DXT5, or DXT1 when opaque) instead of raw BGRA. A 1024x512 sheet with its mips
+// is 10.7 MB raw: the main thread's texture creation copied it whole (1.5-4 ms a sheet flying into Orgrimmar,
+// Dec 31) and each sheet held that much video memory. Compressed it is 2.7 MB (1.3 MB), built on the look worker
+// (about 15-30 ms more there). Read on the main thread, where the setting is made.
+bool CompressBodySheets() {
+    static SXC::Settings::Bool s_setting("Characters", "CompressBodySheets", true, "Compress character body sheets",
+                                         "Retail characters' body sheets (skin with the armor painted on) are DXT-compressed on the "
+                                         "look worker: a quarter of the size or less to upload and to keep in video memory, so less "
+                                         "stutter when many characters appear. Off keeps them uncompressed (slightly sharper). "
+                                         "Applies to sheets built from then on.");
+    return s_setting.Get();
 }
 
 // The worker and its painting helpers run below the game's main thread, on at most half the cores: at the
@@ -2796,9 +2812,9 @@ void FinishBody(BodyJob& job) {
     LogBuildType();
     Blizzard::Log::Printf(1, kLog,
         "Timing body: total %.1f ms (%.1f on this thread) | gather %.1f | copy %.1f | %u item layers (%u reused): decode %.1f, paint %.1f | "
-        "build %.1f, create %.1f, %.1f MB | queued %.1f ms before done\n%s",
+        "build %.1f%s, create %.1f, %.1f MB | queued %.1f ms before done\n%s",
         job.gather + job.total + create, job.gather + create, job.gather, job.copy, static_cast<unsigned>(job.items.size()), job.reused,
-        job.decode, job.paint, job.build, create, job.blp.size() / 1048576.0, Since(job.queued), job.errors.c_str());
+        job.decode, job.paint, job.build, job.compress ? " (DXT)" : "", create, job.blp.size() / 1048576.0, Since(job.queued), job.errors.c_str());
     for (auto& decoded : job.decoded) {
         s_itemImages[decoded.first] = std::move(decoded.second);
         s_itemImageOrder.push_back(decoded.first);
@@ -3101,6 +3117,7 @@ void RetailCharacterBody(CCharacterComponent* character) {
         job->items.push_back(std::move(item));
     }
     job->gather = Since(gatherStart);
+    job->compress = CompressBodySheets();
     job->queued = Clock::now();
     std::lock_guard<std::mutex> lock(s_jobMutex);
     EnsureLookWorker();

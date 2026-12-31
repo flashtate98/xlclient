@@ -25,6 +25,9 @@ bool DecodeBlp(const std::vector<uint8_t>& blp, Image& out, std::string& error);
 void SetHelperThreads(uint32_t limit, void (*start)());
 
 void BuildBlp(const Image& image, std::vector<uint8_t>& blp);
+// FlashWOW: the same chain DXT-compressed (DXT5, or DXT1 when every texel is opaque): a quarter of the size or less,
+// for what the main thread uploads and the video memory holds. Slower to build (its blocks are encoded on the helpers).
+void BuildBlpCompressed(const Image& image, std::vector<uint8_t>& blp);
 
 // Stretches `src` over a rectangle of `dst` (bilinear) with a retail blend mode (alpha-over for most modes).
 void PaintImage(Image& dst, const Image& src, uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint32_t blend);

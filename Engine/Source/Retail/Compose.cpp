@@ -9,6 +9,11 @@
 #include <cstring>
 #include <map>
 
+// FlashWOW: DXT1/DXT5 blocks for BuildBlpCompressed (ThirdParty/stb/stb_dxt.h, v1.13, public domain).
+#define STB_DXT_STATIC
+#define STB_DXT_IMPLEMENTATION
+#include "ThirdParty/stb/stb_dxt.h"
+
 namespace Retail {
 
 namespace {
@@ -187,6 +192,98 @@ void BuildBlp(const Image& image, std::vector<uint8_t>& blp) {
         }
         rows(0, std::min(nextHeight, per));
         for (auto& thread : threads) thread.join();
+        level.swap(next);
+    }
+}
+
+namespace {
+
+// Runs rows(first, end) over [0, count) in bands on the helper threads (one band below `serial` items).
+template <typename Rows>
+void InBands(uint32_t count, uint64_t work, uint64_t serial, const Rows& rows) {
+    const uint32_t bands = work < serial ? 1 : std::max(1u, std::min({HelperThreads(), 8u, count}));
+    const uint32_t per = (count + bands - 1) / bands;
+    void (*const start)() = t_helperStart;
+    std::vector<std::thread> threads;
+    for (uint32_t band = 1; band < bands; ++band) {
+        const uint32_t first = band * per, end = std::min(count, first + per);
+        if (first < end) threads.emplace_back([&rows, start, first, end] { if (start) start(); rows(first, end); });
+    }
+    rows(0, std::min(count, per));
+    for (auto& thread : threads) thread.join();
+}
+
+}
+
+void BuildBlpCompressed(const Image& image, std::vector<uint8_t>& blp) {
+    // FlashWOW: the same mip chain as BuildBlp (2x2 box averages, edge texels repeated), each level encoded as DXT5,
+    // or DXT1 when every texel is opaque: a quarter (an eighth) of the raw size, so the main thread's upload and the
+    // video memory shrink with it. Blocks are encoded in row bands on the helper threads.
+    bool opaque = true;
+    for (size_t i = 3; i < image.rgba.size() && opaque; i += 4) opaque = image.rgba[i] == 255;
+    const uint32_t blockBytes = opaque ? 8 : 16;
+
+    std::vector<std::pair<uint32_t, uint32_t>> sizes;
+    for (uint32_t width = image.width, height = image.height;;) {
+        sizes.emplace_back(width, height);
+        if ((width == 1 && height == 1) || sizes.size() == 16) break;
+        width = std::max(1u, width / 2);
+        height = std::max(1u, height / 2);
+    }
+    auto levelBytes = [&](size_t mip) {
+        return size_t((sizes[mip].first + 3) / 4) * ((sizes[mip].second + 3) / 4) * blockBytes;
+    };
+    size_t total = 1172;
+    for (size_t mip = 0; mip < sizes.size(); ++mip) total += levelBytes(mip);
+    blp.assign(total, 0);
+    std::memcpy(blp.data(), "BLP2", 4);
+    auto put = [&](size_t at, uint32_t v) { for (int i = 0; i < 4; ++i) blp[at + i] = uint8_t(v >> (8 * i)); };
+    put(4, 1);
+    // DXT; alpha depth 8 and DXT5 (7), or no alpha and DXT1 (0); mips present.
+    blp[8] = 2; blp[9] = opaque ? 0 : 8; blp[10] = opaque ? 0 : 7; blp[11] = 1;
+    put(12, image.width); put(16, image.height);
+
+    std::vector<uint8_t> level = image.rgba, next;
+    size_t offset = 1172;
+    for (size_t mip = 0; mip < sizes.size(); ++mip) {
+        const uint32_t width = sizes[mip].first, height = sizes[mip].second;
+        const uint32_t bw = (width + 3) / 4, bh = (height + 3) / 4;
+        put(20 + mip * 4, uint32_t(offset));
+        put(84 + mip * 4, uint32_t(levelBytes(mip)));
+        uint8_t* out = blp.data() + offset;
+        InBands(bh, uint64_t(bw) * bh, 1024, [&, width, height, bw](uint32_t first, uint32_t end) {
+            uint8_t block[64];
+            for (uint32_t by = first; by < end; ++by) {
+                for (uint32_t bx = 0; bx < bw; ++bx) {
+                    // Blocks past an edge repeat its last texels (levels under 4 texels wide or high).
+                    for (uint32_t r = 0; r < 4; ++r) {
+                        const uint32_t y = std::min(by * 4 + r, height - 1);
+                        for (uint32_t c = 0; c < 4; ++c) {
+                            const uint32_t x = std::min(bx * 4 + c, width - 1);
+                            std::memcpy(block + (r * 4 + c) * 4, level.data() + (size_t(y) * width + x) * 4, 4);
+                        }
+                    }
+                    stb_compress_dxt_block(out + (size_t(by) * bw + bx) * blockBytes, block, opaque ? 0 : 1, STB_DXT_HIGHQUAL);
+                }
+            }
+        });
+        offset += levelBytes(mip);
+        if (mip + 1 == sizes.size()) break;
+
+        const uint32_t nextWidth = sizes[mip + 1].first, nextHeight = sizes[mip + 1].second;
+        next.assign(size_t(nextWidth) * nextHeight * 4, 0);
+        InBands(nextHeight, uint64_t(nextWidth) * nextHeight, 64 * 1024, [&, width, height, nextWidth](uint32_t first, uint32_t end) {
+            for (uint32_t y = first; y < end; ++y) {
+                const uint8_t* r0 = level.data() + size_t(std::min(y * 2, height - 1)) * width * 4;
+                const uint8_t* r1 = level.data() + size_t(std::min(y * 2 + 1, height - 1)) * width * 4;
+                uint8_t* o = next.data() + size_t(y) * nextWidth * 4;
+                for (uint32_t x = 0; x < nextWidth; ++x) {
+                    const size_t c0 = size_t(std::min(x * 2, width - 1)) * 4, c1 = size_t(std::min(x * 2 + 1, width - 1)) * 4;
+                    for (uint32_t c = 0; c < 4; ++c)
+                        o[x * 4 + c] = uint8_t((uint32_t(r0[c0 + c]) + r0[c1 + c] + r1[c0 + c] + r1[c1 + c]) / 4);
+                }
+            }
+        });
         level.swap(next);
     }
 }
