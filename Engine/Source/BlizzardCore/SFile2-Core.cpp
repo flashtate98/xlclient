@@ -1306,6 +1306,11 @@ int32_t STORMAPI SFile::OpenEx(SArchive* archive, const char* name, uint32_t fla
 
     switch (type) {
         case SFILE_PLAIN: {
+            // FlashWOW: a profiler row: a loose file or a folder patch's file opened on disk (the system's own open).
+            static const int s_rowDisk = SXC::Profiler::Register("loading: files opened: on disk (folders, loose)", SXC::Profiler::kCpuOnly);
+            SXC::Profiler::Scope sxcDisk(s_rowDisk);
+            SXC::Profiler::CountDraw(0);
+
             if (!Blizzard::File::Open(path, 0x1005, (*result)->m_stream)) {
                 goto fail;
             }
@@ -1322,6 +1327,11 @@ int32_t STORMAPI SFile::OpenEx(SArchive* archive, const char* name, uint32_t fla
         }
 
         case SFILE_OLD_SFILE: {
+            // FlashWOW: a profiler row: a file opened in an MPQ (its entry, the sector table read for a compressed file).
+            static const int s_rowMpq = SXC::Profiler::Register("loading: files opened: in MPQs", SXC::Profiler::kCpuOnly);
+            SXC::Profiler::Scope sxcMpq(s_rowMpq);
+            SXC::Profiler::CountDraw(0);
+
             if (!Blizzard::Mopaq::SFileOpenFileEx(handle, name, handle ? 0 : flags, &(*result)->m_file)) {
                 goto fail;
             }
