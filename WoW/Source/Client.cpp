@@ -1040,6 +1040,8 @@ static void InitializeClient() {
 #if defined(WOWDECOMP_RETAIL_MODELS)
     // Not in the original: characters' Retail customization choices from the server.
     RetailCustomizationNetInitialize();
+    // Not in the original: the Retail item tables (about 2 s) read in the background from here.
+    RetailCharacterPreloadItems();
 #endif
 
     CVar* voiceChat = CVar::Lookup("EnableVoiceChat");

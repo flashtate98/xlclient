@@ -1362,7 +1362,9 @@ public:
     bool Read(SFileImpl* file, const char*) { return SFileReadFile(file, &this->m_id, s_rowSize, nullptr, nullptr, 0) != 0; }
 };
 
-const std::unordered_map<uint32_t, uint32_t>& RetailDisplayLinks() {
+// The links, read once (on the main thread, like every WowClientDB). background: the Retail tables they need are
+// read on a thread of their own (client startup); otherwise here, before the first linked display is worn.
+const std::unordered_map<uint32_t, uint32_t>& ReadRetailDisplayLinks(bool background) {
     static std::unordered_map<uint32_t, uint32_t> links;
     static bool read = false;
     if (read) return links;
@@ -1382,8 +1384,18 @@ const std::unordered_map<uint32_t, uint32_t>& RetailDisplayLinks() {
     }
     Blizzard::Log::Printf(1, kLog, "Retail item displays: %u links in %s\n", static_cast<unsigned>(links.size()),
         ItemDisplayInfoRetailRec::GetFilename());
-    if (!retail.empty()) Retail::Items::Load(retail);
+    if (retail.empty()) return links;
+    if (background) Retail::Items::LoadInBackground(std::move(retail), &BelowNormalPriority);
+    else Retail::Items::Load(retail);
     return links;
+}
+
+const std::unordered_map<uint32_t, uint32_t>& RetailDisplayLinks() {
+    return ReadRetailDisplayLinks(false);
+}
+
+void RetailCharacterPreloadItems() {
+    ReadRetailDisplayLinks(true);
 }
 
 // The Retail display a 3.3.5 display is worn as, or null.
@@ -2926,6 +2938,8 @@ void RetailCharacterPump() {
 }
 
 void RetailCharacterShutdown() {
+    // The item tables' background load, if the client is closed before it ends: it reads the archives.
+    Retail::Items::Shutdown();
     // The worker first: it reads the caches below and the Retail files.
     if (s_jobWorkers[0]) {
         {

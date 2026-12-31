@@ -4,8 +4,12 @@
 #include "Engine/Source/BlizzardCore/Source/System/Log/Log.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <set>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -109,11 +113,19 @@ namespace
         Fallback model[2], texture[2];    // by sex
     };
 
+    // The tables are built once, on whichever thread asks first (or the background loader); the others wait.
+    // Nothing changes them afterwards, so readers after kBuilt need no lock.
+    enum Phase : int { kNotStarted, kBuilding, kBuilt };
+
     struct Store {
         Status status;
-        bool tried = false;
         std::unordered_map<uint32_t, Display> displays;
         std::unordered_map<int32_t, RaceFallbacks> races;
+
+        std::atomic<int> phase{kNotStarted};
+        std::mutex mutex;
+        std::condition_variable built;
+        std::thread* loader = nullptr;   // the background load; never destroyed while it may run
     };
 
     Store& State() {
@@ -371,30 +383,78 @@ namespace
 
     // Model files: GenderIndex 2 is either sex.
     bool SexFits(const File& f, int32_t sex, int32_t any) { return f.sex == sex || f.sex == any; }
+
+    // Builds the store (called by the one thread that moved the phase to kBuilding) and wakes the waiters.
+    void BuildAndPublish(Store& s, const std::vector<uint32_t>& wanted) {
+        if (!wanted.empty()) Build(s, wanted);
+        else s.status.loaded = true;
+        {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            s.phase.store(kBuilt, std::memory_order_release);
+        }
+        s.built.notify_all();
+    }
+
+    // Waits while another thread builds. Logs a wait the game felt (the background load not done in time).
+    void WaitWhileBuilding(Store& s) {
+        if (s.phase.load(std::memory_order_acquire) != kBuilding) return;
+        const auto start = std::chrono::steady_clock::now();
+        std::unique_lock<std::mutex> lock(s.mutex);
+        s.built.wait(lock, [&] { return s.phase.load(std::memory_order_acquire) == kBuilt; });
+        lock.unlock();
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        Blizzard::Log::Printf(1, kLog, "Waited %u ms for the background load\n", static_cast<unsigned>(ms));
+    }
+
+    // The store, built: what the readers use.
+    Store& Ready() {
+        Store& s = State();
+        WaitWhileBuilding(s);
+        return s;
+    }
 }
 
 const Status& Load(const std::vector<uint32_t>& displayIds) {
     Store& s = State();
-    if (!s.tried) {
-        s.tried = true;
-        if (!displayIds.empty()) Build(s, displayIds);
-        else s.status.loaded = true;
-    }
+    int expected = kNotStarted;
+    if (s.phase.compare_exchange_strong(expected, kBuilding, std::memory_order_acq_rel))
+        BuildAndPublish(s, displayIds);
+    else
+        WaitWhileBuilding(s);
     return s.status;
 }
 
+void LoadInBackground(std::vector<uint32_t> displayIds, void (*setup)()) {
+    Store& s = State();
+    int expected = kNotStarted;
+    if (!s.phase.compare_exchange_strong(expected, kBuilding, std::memory_order_acq_rel)) return;
+    Blizzard::Log::Printf(1, kLog, "Loading %u displays in the background\n", static_cast<unsigned>(displayIds.size()));
+    s.loader = new std::thread([&s, ids = std::move(displayIds), setup] {
+        if (setup) setup();
+        BuildAndPublish(s, ids);
+    });
+}
+
+void Shutdown() {
+    Store& s = State();
+    if (!s.loader) return;
+    if (s.loader->joinable()) s.loader->join();
+    delete s.loader;
+    s.loader = nullptr;
+}
+
 const Status& GetStatus() {
-    return State().status;
+    return Ready().status;
 }
 
 const Display* Find(uint32_t displayId) {
-    Store& s = State();
+    Store& s = Ready();
     const auto found = s.displays.find(displayId);
     return found == s.displays.end() ? nullptr : &found->second;
 }
 
 bool RaceFallback(int32_t race, int32_t sex, bool texture, Fallback& fallback) {
-    const Store& s = State();
+    const Store& s = Ready();
     const auto found = s.races.find(race);
     if (found == s.races.end() || sex < 0 || sex > 1) return false;
     fallback = texture ? found->second.texture[sex] : found->second.model[sex];

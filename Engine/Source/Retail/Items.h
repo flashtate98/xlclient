@@ -68,8 +68,15 @@ namespace Retail::Items
     };
 
     // Reads the rows these displays need, once: the first call loads, later calls change nothing (the tables
-    // are read from the archives, which do not change while the client runs).
+    // are read from the archives, which do not change while the client runs). While a background load runs,
+    // waits for it.
     const Status& Load(const std::vector<uint32_t>& displayIds);
+    // The same load on a thread of its own, started at client startup so the first character wearing a linked
+    // display does not stop the game for it (about 2 s). setup runs first on that thread (its priority). Load,
+    // GetStatus, Find and RaceFallback wait for it; it is usually done by the time the login screen is up.
+    void LoadInBackground(std::vector<uint32_t> displayIds, void (*setup)() = nullptr);
+    // Waits for a background load to end (client shutdown, before the archives close).
+    void Shutdown();
     const Status& GetStatus();
     // A loaded display, or null.
     const Display* Find(uint32_t displayId);

@@ -184,6 +184,10 @@ bool RetailCharacterAttachTransformArms(CM2Model* body, uint64_t guid, uint32_t 
 void RetailCharacterUpdateTransformArms(CM2Model* body, uint32_t elapsed);
 void RetailCharacterDropTransformArms(CM2Model* body);
 
+// Client startup, once the archives are open: reads ItemDisplayInfoRetail.dbc and starts reading the Retail item
+// tables its displays need on a thread of their own, so the first character wearing one does not wait for them.
+void RetailCharacterPreloadItems();
+
 // Every frame (CCharacterComponent::Update): characters whose new look the look worker finished take it.
 void RetailCharacterPump();
 
