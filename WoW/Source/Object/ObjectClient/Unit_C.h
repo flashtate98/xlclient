@@ -895,7 +895,7 @@ class CGUnit_C : public CGObject_C, public CGUnit {
     uint64_t GetComboPointTarget() const;
     bool IsVehiclePassengerSeated() const;
     const VehicleSeatRec* GetPassengerSeatRec() const;
-    void UpdateWeaponTrails(const uint32_t* a2, uint32_t a3);
+    void UpdateWeaponTrails(const uint32_t* a2, uint32_t a3, uint32_t animId = 0);   // FlashWOW: animId, the swing (Retail timing)
     int32_t ApplyAttachmentAnimOverride(const M2BoneSequenceInfo* mount, const M2BoneSequenceInfo* base, const M2BoneSequenceInfo* torso, int32_t hasTorso, M2BoneSequenceInfo* mountOut, M2BoneSequenceInfo* baseOut, M2BoneSequenceInfo* torsoOut, int32_t* keepBase, int32_t* keepTorso);
     void ProcessAnimationEvent(M2BoneSequenceInfo* slot, uint32_t currentAnim, int32_t torso, uint32_t previousAnim, int32_t blend, int32_t keepVariation);
     int32_t ShouldSplitTorsoAnimation(uint32_t animId, uint32_t currentAnim);

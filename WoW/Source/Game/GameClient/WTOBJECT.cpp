@@ -10,6 +10,7 @@
 #include "Engine/Source/ShaderEffect/Types.h"
 #include "Engine/Source/Retail/LocalSource.h"
 #include "Engine/Source/Services/Texture.h"
+#include <algorithm>
 #include <string>
 #include <unordered_map>
 #include "Engine/Source/Gx/CGxDevice/CGxDevice.h"
@@ -91,6 +92,7 @@ SWING::SWING() {
     this->m_head = 0;
     *reinterpret_cast<uint32_t*>(&this->m_color) = 0;
     this->m_texture = nullptr;
+    this->m_windowCount = 0;   // FlashWOW
 }
 
 // Not in the original: FlashWOW. A Retail trail texture by FileDataID, loaded once and kept.
@@ -127,7 +129,11 @@ static CTexture* WeaponTrailTexture(uint32_t fileDataId) {
 // strip by age: U is 0 at the blade and 1 at an edge about to die, V is 0 at the tip and 1 at the bottom,
 // the way Retail's trail textures are painted (bright at the blade and along the tip, fading behind).
 // Drawn added at full strength (one, one) like Retail's glowing trails; the colour's alpha scales it.
-static const uint32_t kEdgeLifeMs = 500;
+// When it records, how long an edge lives and how long the trail fades come from Retail's WeaponTrailParam for the
+// swing (SetDrawTrailTimed); a swing Retail has no timing for records from its start for the kit's duration, with
+// Retail's usual edge life and fade (kDefaultEdgeLifeMs, kDefaultFadeMs).
+static const uint32_t kDefaultEdgeLifeMs = 200;
+static const uint32_t kDefaultFadeMs = 150;
 static const uint32_t kSteps = 8;
 static const uint32_t kSmoothPasses = 2;
 
@@ -138,11 +144,28 @@ static C3Vector CatmullRom(const C3Vector& p0, const C3Vector& p1, const C3Vecto
 }
 
 bool SWING::BuildTexturedStrip(uint32_t time, const C3Vector& top, const C3Vector& bottom) {
-    const uint32_t elapsed = time - this->m_startTime;
     this->m_lastTime = time;
 
-    // Edges are pairs in m_points (bottom, top), at most kMaxEdges, their times in m_edgeTimes.
-    if (elapsed < this->m_duration) {
+    // The window recording now, the last one that has ended (its fade) and whether one is still to come. Times are
+    // compared as differences, so the millisecond clock wrapping does no harm.
+    const Window* recording = nullptr;
+    const Window* ended = nullptr;
+    bool pending = false;
+
+    for (uint32_t i = 0; i < this->m_windowCount; i++) {
+        const Window& window = this->m_windows[i];
+
+        if (static_cast<int32_t>(time - window.start) < 0) {
+            pending = true;
+        } else if (static_cast<int32_t>(time - window.end) < 0) {
+            recording = &window;
+        } else if (!ended || static_cast<int32_t>(window.end - ended->end) > 0) {
+            ended = &window;
+        }
+    }
+
+    // Edges are pairs in m_points (bottom, top), at most kMaxEdges, their times in m_edgeTimes and lives in m_edgeLives.
+    if (recording) {
         if (this->m_head - this->m_tail >= 2 * static_cast<int32_t>(kMaxEdges)) {
             this->m_tail += 2;
         }
@@ -151,16 +174,35 @@ bool SWING::BuildTexturedStrip(uint32_t time, const C3Vector& top, const C3Vecto
         this->m_points[this->m_head++ & 0x7F] = bottom;
         this->m_points[this->m_head++ & 0x7F] = top;
         this->m_edgeTimes[edge % kMaxEdges] = time;
+        this->m_edgeLives[edge % kMaxEdges] = static_cast<uint16_t>(recording->edgeLife ? recording->edgeLife : 1);
     }
 
-    while (this->m_tail < this->m_head && time - this->m_edgeTimes[(this->m_tail / 2) % kMaxEdges] >= kEdgeLifeMs) {
+    while (this->m_tail < this->m_head) {
+        const uint32_t edge = (this->m_tail / 2) % kMaxEdges;
+
+        if (time - this->m_edgeTimes[edge] < this->m_edgeLives[edge]) {
+            break;
+        }
+
         this->m_tail += 2;
+    }
+
+    // Once a window stops recording, the whole trail fades over its fade time (until the next window starts).
+    float fade = 1.0f;
+
+    if (!recording && ended) {
+        const uint32_t since = time - ended->end;
+        fade = ended->fade && since < ended->fade ? 1.0f - static_cast<float>(since) / static_cast<float>(ended->fade) : 0.0f;
+    }
+
+    if (fade <= 0.0f) {
+        this->m_tail = this->m_head;   // faded out: what is left goes
     }
 
     const int32_t edges = (this->m_head - this->m_tail) / 2;
 
     if (edges <= 0) {
-        return elapsed < this->m_duration;   // nothing yet, or the trail has died out
+        return pending || recording;   // nothing yet or between cuts, else the trail has died out
     }
 
     if (edges < 2) {
@@ -201,13 +243,15 @@ bool SWING::BuildTexturedStrip(uint32_t time, const C3Vector& top, const C3Vecto
         k = k < 0 ? 0 : (k >= edges ? edges - 1 : k);
         return smooth[tip ? 1 : 0][k];
     };
+    // An edge's age as a share of its life: the texture's U.
     auto ageAt = [&](int32_t k) -> float {
-        return static_cast<float>(time - this->m_edgeTimes[(first - k) % kMaxEdges]);
+        const uint32_t edge = (first - k) % kMaxEdges;
+        return static_cast<float>(time - this->m_edgeTimes[edge]) / static_cast<float>(this->m_edgeLives[edge]);
     };
 
     const uint32_t count = (static_cast<uint32_t>(edges - 1) * kSteps + 1) * 2;
     CImVector color = this->m_color;
-    const float strength = color.a / 255.0f;
+    const float strength = color.a / 255.0f * fade;
     color.r = static_cast<uint8_t>(color.r * strength);
     color.g = static_cast<uint8_t>(color.g * strength);
     color.b = static_cast<uint8_t>(color.b * strength);
@@ -237,8 +281,7 @@ bool SWING::BuildTexturedStrip(uint32_t time, const C3Vector& top, const C3Vecto
 
         for (uint32_t step = 0; step < steps; step++) {
             const float t = static_cast<float>(step) / static_cast<float>(kSteps);
-            const float age = ageAt(k) + (ageAt(k + 1 < edges ? k + 1 : k) - ageAt(k)) * t;
-            const float u = age / static_cast<float>(kEdgeLifeMs);
+            const float u = ageAt(k) + (ageAt(k + 1 < edges ? k + 1 : k) - ageAt(k)) * t;
 
             for (int32_t side = 0; side < 2; side++) {
                 const bool tip = side == 0;
@@ -402,6 +445,41 @@ void WTOBJECT::SetDrawTrail(const uint32_t* color, uint32_t duration, uint32_t t
     this->m_swing->m_duration = duration;
     this->m_swing->m_startTime = FrameTime::s_curTimeMs;
     this->m_swing->m_lastTime = this->m_swing->m_startTime;
+
+    // FlashWOW: a textured trail with no Retail timing records from now for the duration.
+    SWING::Window& window = this->m_swing->m_windows[0];
+    window.start = this->m_swing->m_startTime;
+    window.end = window.start + duration;
+    window.edgeLife = kDefaultEdgeLifeMs;
+    window.fade = kDefaultFadeMs;
+    this->m_swing->m_windowCount = 1;
+}
+
+// Not in the original: FlashWOW. A textured trail recorded in Retail's windows for the swing (WeaponTrailParam): each
+// {delay, duration, edge life, fade} in ms, the delay counted from now (the swing animation starting).
+void WTOBJECT::SetDrawTrailTimed(const uint32_t* color, uint32_t textureFileDataId, const uint32_t (*windows)[4], uint32_t count) {
+    uint32_t longest = 0;
+
+    for (uint32_t i = 0; i < count; i++) {
+        longest = std::max(longest, windows[i][0] + windows[i][1]);
+    }
+
+    this->SetDrawTrail(color, longest ? longest : 1, textureFileDataId);
+    SWING* swing = this->m_swing;
+
+    if (!swing || !count) {
+        return;
+    }
+
+    swing->m_windowCount = 0;
+
+    for (uint32_t i = 0; i < count && swing->m_windowCount < SWING::kMaxWindows; i++) {
+        SWING::Window& window = swing->m_windows[swing->m_windowCount++];
+        window.start = swing->m_startTime + windows[i][0];
+        window.end = window.start + windows[i][1];
+        window.edgeLife = std::max<uint32_t>(windows[i][2], 1);
+        window.fade = windows[i][3];
+    }
 }
 
 // VERIFY: b37df885 auto
@@ -409,5 +487,13 @@ void WTOBJECT::SetDrawTrail(const uint32_t* color, uint32_t duration, uint32_t t
 void WeaponTrailSetDrawTrail(WTOBJECT* trail, const uint32_t* a2, uint32_t a3, uint32_t textureFileDataId) {
     if (a3 && trail) {
         trail->SetDrawTrail(a2, a3, textureFileDataId);
+    }
+}
+
+// Not in the original: FlashWOW
+void WeaponTrailSetDrawTrailTimed(WTOBJECT* trail, const uint32_t* color, uint32_t textureFileDataId,
+                                  const uint32_t (*windows)[4], uint32_t count) {
+    if (trail && count) {
+        trail->SetDrawTrailTimed(color, textureFileDataId, windows, count);
     }
 }

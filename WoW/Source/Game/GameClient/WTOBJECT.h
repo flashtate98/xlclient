@@ -23,6 +23,18 @@ struct SWING {
     static const uint32_t kMaxEdges = 64;
     CTexture* m_texture;
     uint32_t m_edgeTimes [kMaxEdges];
+    // FlashWOW: when a textured trail records (Retail's WeaponTrailParam windows, absolute times; one window from the
+    // start for duration when Retail has no timing for the swing), how long its edges live and how long it fades.
+    struct Window {
+        uint32_t start;
+        uint32_t end;
+        uint32_t edgeLife;
+        uint32_t fade;
+    };
+    static const uint32_t kMaxWindows = 6;
+    Window m_windows [kMaxWindows];
+    uint32_t m_windowCount;
+    uint16_t m_edgeLives [kMaxEdges];
 
     SWING();
     void FillVertices(CImVector color, uint8_t fade, CGxVertexPC* vertices);
@@ -37,12 +49,16 @@ class WTOBJECT {
 
     ~WTOBJECT();
     void SetDrawTrail(const uint32_t* color, uint32_t duration, uint32_t textureFileDataId = 0);
+    // FlashWOW: a textured trail recorded in these windows (ms after now: delay, duration, edge life, fade).
+    void SetDrawTrailTimed(const uint32_t* color, uint32_t textureFileDataId, const uint32_t (*windows)[4], uint32_t count);
 };
 
 WTOBJECT* WeaponTrailCreate(CM2Model* model);
 void WeaponTrailClose(WTOBJECT* trail);
 void WeaponTrailsShutdown();
 void WeaponTrailSetDrawTrail(WTOBJECT* trail, const uint32_t* a2, uint32_t a3, uint32_t textureFileDataId = 0);
+void WeaponTrailSetDrawTrailTimed(WTOBJECT* trail, const uint32_t* color, uint32_t textureFileDataId,
+                                  const uint32_t (*windows)[4], uint32_t count);   // FlashWOW
 
 void WorldTextInitialize();
 void WorldTextShutdown();

@@ -110,6 +110,7 @@
 #include "WoW/Source/Game/GameClient/ProjectTex.h"
 #include "WoW/Source/Game/GameClient/tables.h"
 #include "WoW/Source/Game/GameClient/WTOBJECT.h"
+#include "Engine/Source/Retail/WeaponTrails.h"  // FlashWOW: Retail weapon trail timing
 #include "WoW/Source/Game/GameTime.h"
 #include "WoW/Source/Game/ViolenceLevels.h"
 #include "WoW/Source/Glue/ComponentData.h"
@@ -4884,7 +4885,7 @@ const VehicleSeatRec* CGUnit_C::GetPassengerSeatRec() const {
 // has set pending, by unit, until the trail starts.
 static std::unordered_map<const CGUnit_C*, uint32_t> s_pendingTrailTexture;
 
-void CGUnit_C::UpdateWeaponTrails(const uint32_t* a2, uint32_t a3) {
+void CGUnit_C::UpdateWeaponTrails(const uint32_t* a2, uint32_t a3, uint32_t animId) {
     uint32_t texture = 0;   // FlashWOW
     const auto pending = s_pendingTrailTexture.find(this);
 
@@ -4896,6 +4897,40 @@ void CGUnit_C::UpdateWeaponTrails(const uint32_t* a2, uint32_t a3) {
     if (this->m_sheatheState != WEAPONMODE_NORMALMODE) {
         return;
     }
+
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    // FlashWOW: a Retail textured trail records when Retail's WeaponTrailParam says for this swing on this body: after
+    // a delay, for a short window, on the hand it names (a flurry records several times). Without Retail timing for the
+    // swing it records from now for the kit's duration, as before.
+    if (texture && animId) {
+        std::vector<Retail::WeaponTrails::Window> windows;
+        const CM2Model* body = this->GetObjectModel();
+        const uint32_t modelId = body && body->m_shared ? Retail::WeaponTrails::ModelFileDataId(body->m_shared->m_fileName) : 0;
+
+        if (Retail::WeaponTrails::Find(modelId, animId, windows)) {
+            for (int32_t hand = 0; hand < 2; hand++) {
+                uint32_t timed[SWING::kMaxWindows][4];
+                uint32_t count = 0;
+
+                for (const auto& window : windows) {
+                    if (count < SWING::kMaxWindows && (window.hand == Retail::WeaponTrails::kBoth || window.hand == hand)) {
+                        timed[count][0] = window.delayMs;
+                        timed[count][1] = window.durationMs;
+                        timed[count][2] = window.edgeLifeMs;
+                        timed[count][3] = window.fadeMs;
+                        count++;
+                    }
+                }
+
+                if (count && this->m_weaponTrails[hand]) {
+                    WeaponTrailSetDrawTrailTimed(this->m_weaponTrails[hand], a2, texture, timed, count);
+                }
+            }
+
+            return;
+        }
+    }
+#endif
 
     for (int32_t i = 0; i < 2; i++) {
         if (this->m_weaponTrails[i]) {
@@ -6118,7 +6153,7 @@ void CGUnit_C::PlayBaseAnimation(uint32_t animId, int32_t flags) {
     this->m_meleeAttackAnimId = -1;
 
     if (trail) {
-        this->UpdateWeaponTrails(&this->m_pendingWeaponTrail[0], trail);
+        this->UpdateWeaponTrails(&this->m_pendingWeaponTrail[0], trail, anim);
         this->m_pendingWeaponTrail[1] = 0;
     }
 
@@ -19851,7 +19886,7 @@ void CGUnit_C::PlaySpellVisualKit_PlayAnims(const SpellRec* spell, const SpellVi
     this->CreateProceduralEffect(spell, visual, kit, 0, a10, guid);
 
     if (this->m_pendingWeaponTrail[1]) {
-        this->UpdateWeaponTrails(&this->m_pendingWeaponTrail[0], this->m_pendingWeaponTrail[1]);
+        this->UpdateWeaponTrails(&this->m_pendingWeaponTrail[0], this->m_pendingWeaponTrail[1], kit->m_animID > 0 ? kit->m_animID : 0);
         this->m_pendingWeaponTrail[1] = 0;
     }
 
