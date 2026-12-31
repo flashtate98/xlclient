@@ -1702,14 +1702,25 @@ void SyncItemModels(CCharacterComponent* character) {
     }
 }
 
+// Hooves: bare-footed races (ChrRaces flag 0x2, the component's 0x10) and the hoofed Retail bodies (Tauren 6, Draenei 11,
+// Highmountain 28, Lightforged 30; Eredar wear the Draenei body) show no boot feet: no shoe geoset (group 20) and no
+// foot section texture, as the stock client does for them. Their Retail models have no feet piece (2001) either.
+bool HoovedWearer(const CCharacterComponent* character) {
+    if (character->m_flags & 0x10) return true;
+    uint32_t retailRace = 0;
+    if (!RetailModelOf(character, retailRace)) return false;
+    return retailRace == 6 || retailRace == 11 || retailRace == 28 || retailRace == 30;
+}
+
 // The body's geosets for the groups a worn Retail display drives (the stock pass saw no groups for it: the 3.3.5 row's
 // are for the old bodies). A group a 3.3.5 item sets first (by GroupPriority) stays the stock pass's.
 void ApplyRetailItemGeosets(CCharacterComponent* character) {
     CM2Model* model = character->m_data.m_model;
     if (!model) return;
     std::set<uint32_t> groups;
+    const bool hooves = HoovedWearer(character);
     for (const auto& sg : kSlotGroups)
-        if (WornRetailDisplay(character, sg.slot)) groups.insert(sg.group);
+        if (WornRetailDisplay(character, sg.slot) && !(hooves && sg.group == 20)) groups.insert(sg.group);
     for (const uint32_t group : groups) {
         std::vector<uint32_t> order = GroupPriority(group);
         if (order.empty())
@@ -1751,6 +1762,7 @@ void RetailItemLayers(const CCharacterComponent* character, std::vector<RetailLa
     if (!WearerOf(character, wearer)) return;
     // The stock compositor's layer per slot and section (CharacterComponent.cpp s_itemPriority); a section the 3.3.5
     // slot never painted goes on top of that slot's others.
+    const bool hooves = HoovedWearer(character);
     static const int32_t kLayers[NUM_ITEM_SLOTS][8] = {
         { -1, -1, -1, -1, -1, -1, -1, -1 },
         { -1, -1, -1, -1, -1, -1, -1, -1 },
@@ -1770,7 +1782,7 @@ void RetailItemLayers(const CCharacterComponent* character, std::vector<RetailLa
         if (!display) continue;
         replaced.insert(character->m_itemDisplayID[slot]);
         for (const auto& section : display->sections) {
-            if (section.section >= 8) continue;
+            if (section.section >= 8 || (section.section == 7 && hooves)) continue;
             const uint32_t id = Retail::Items::PickTexture(section.files, wearer.race, wearer.sex, wearer.classId, wearer.textureFallback);
             if (!id) continue;
             const int32_t layer = kLayers[slot][section.section];
