@@ -13326,7 +13326,10 @@ void CGPlayer_C::SendTextEmote(const EmotesTextRec* emote, WOWGUID target) {
     uint32_t sound;
 
     if (this->m_unit->m_unitFieldNativedisplayid == this->m_unit->m_unitFieldDisplayid) {
-        sound = SI2::GetTextEmoteSoundIndex(emote->m_id, this->m_unit->m_unitFieldBytes0[0], this->m_unit->m_unitFieldBytes0[2]);
+        // Not in the original: FlashWOW Two Forms. The voice file is picked from the race shown (an altered form's own,
+        // Gilnean or Visage), the one PlayTextEmoteSound plays (GetDisplayRace); picked from the player's own race,
+        // its file number could fall outside the shown race's list.
+        sound = SI2::GetTextEmoteSoundIndex(emote->m_id, this->GetAppearanceRace(), this->m_unit->m_unitFieldBytes0[2]);
     } else {
         uint32_t sex = this->GetDisplaySex();
         uint32_t race = this->GetDisplayRace();
