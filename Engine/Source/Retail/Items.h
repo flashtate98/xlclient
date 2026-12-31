@@ -74,14 +74,24 @@ namespace Retail::Items
     // A loaded display, or null.
     const Display* Find(uint32_t displayId);
 
-    // The best of a resource's files for a wearer: their race and sex first, then the fallback races in order
-    // (Retail's model fallback: a Void Elf wears the Blood Elf piece), then any race, then the first file.
-    // Position -1 takes any side. 0 when there is none.
+    // A race and sex a wearer falls back to.
+    struct Fallback {
+        int32_t race = 0;
+        int32_t sex = 0;
+    };
+
+    // ChrRaces' own fallbacks (MaleModelFallbackRaceID / FemaleModelFallbackRaceID and their sexes, and the texture
+    // ones): the race and sex whose pieces a race wears when it has none of its own (a female Void Elf wears the
+    // female Blood Elf's). False when chrraces.db2 did not load or the race names none.
+    bool RaceFallback(int32_t race, int32_t sex, bool texture, Fallback& fallback);
+
+    // The best of a resource's files for a wearer: their race and sex first, then the fallbacks in order, then any
+    // race, then the first file. Position -1 takes any side. 0 when there is none.
     uint32_t PickModel(const std::vector<File>& files, int32_t race, int32_t sex, int32_t classId, int32_t position,
-                       const std::vector<int32_t>& fallbackRaces);
+                       const std::vector<Fallback>& fallbacks);
     // The same for a texture: the wearer's sex or any, their class or any; ranked by sex, class, then race.
     uint32_t PickTexture(const std::vector<File>& files, int32_t race, int32_t sex, int32_t classId,
-                         const std::vector<int32_t>& fallbackRaces);
+                         const std::vector<Fallback>& fallbacks);
 }
 
 #endif

@@ -82,10 +82,38 @@ namespace
         "helmetgeosetdata", "DBFilesClient\\helmetgeosetdata.db2", 0x103B3B37u, kHelmetGeosetDataFields,
     };
 
+    // ChrRaces (12.x layout): only the fallbacks are read. Not required: without it the ChrModel fallbacks still apply.
+    constexpr Field kChrRacesFields[] = {
+        { "ClientPrefix", 1, true }, { "ClientFileString", 1, true }, { "Name_lang", 1, true },
+        { "Name_female_lang", 1, true }, { "Name_lowercase_lang", 1, true }, { "Name_female_lowercase_lang", 1, true },
+        { "Lore_name_lang", 1, true }, { "Lore_name_female_lang", 1, true }, { "Lore_name_lower_lang", 1, true },
+        { "Lore_name_lower_female_lang", 1, true }, { "LoreDescription_lang", 1, true }, { "Short_name_lang", 1, true },
+        { "Short_name_female_lang", 1, true }, { "Short_name_lower_lang", 1, true }, { "Short_name_lower_female_lang", 1, true },
+        { "Flags" }, { "FactionID" }, { "CinematicSequenceID" }, { "ResSicknessSpellID" }, { "SplashSoundID" },
+        { "CreateScreenFileDataID" }, { "SelectScreenFileDataID" }, { "LowResScreenFileDataID" },
+        { "AlteredFormStartVisualKitID", 3 }, { "AlteredFormFinishVisualKitID", 3 }, { "HeritageArmorAchievementID" },
+        { "StartingLevel" }, { "UiDisplayOrder" }, { "PlayableRaceBit" }, { "TransmogrifyDisabledSlotMask" },
+        { "AlteredFormCustomizeOffsetFallback", 3 }, { "AlteredFormCustomizeRotationFallback" },
+        { "Field_9_1_0_38312_030", 3 }, { "Field_9_1_0_38312_031", 3 }, { "BaseLanguage" }, { "CreatureType" },
+        { "Alliance" }, { "Race_related" }, { "UnalteredVisualRaceID" }, { "DefaultClassID" }, { "NeutralRaceID" },
+        { "MaleModelFallbackRaceID" }, { "MaleModelFallbackSex" }, { "FemaleModelFallbackRaceID" },
+        { "FemaleModelFallbackSex" }, { "MaleTextureFallbackRaceID" }, { "MaleTextureFallbackSex" },
+        { "FemaleTextureFallbackRaceID" }, { "FemaleTextureFallbackSex" }, { "HelmetAnimScalingRaceID" },
+        { "UnalteredVisualCustomizationRaceID" },
+    };
+    constexpr Definition kChrRaces{
+        "chrraces", "DBFilesClient\\chrraces.db2", 0x4F44C796u, kChrRacesFields,
+    };
+
+    struct RaceFallbacks {
+        Fallback model[2], texture[2];    // by sex
+    };
+
     struct Store {
         Status status;
         bool tried = false;
         std::unordered_map<uint32_t, Display> displays;
+        std::unordered_map<int32_t, RaceFallbacks> races;
     };
 
     Store& State() {
@@ -302,6 +330,26 @@ namespace
                 }
         }
 
+        // ChrRaces: each race's fallbacks (small; kept whole).
+        {
+            Table table;
+            Status ignored;
+            if (LoadTable(table, kChrRaces, ignored)) {
+                for (const auto& row : table.Rows()) {
+                    RaceFallbacks f;
+                    const auto Pair = [&](const char* race, const char* sex) {
+                        return Fallback{ static_cast<int32_t>(static_cast<int8_t>(table.Value(row, race))),
+                                         static_cast<int32_t>(static_cast<int8_t>(table.Value(row, sex))) };
+                    };
+                    f.model[0] = Pair("MaleModelFallbackRaceID", "MaleModelFallbackSex");
+                    f.model[1] = Pair("FemaleModelFallbackRaceID", "FemaleModelFallbackSex");
+                    f.texture[0] = Pair("MaleTextureFallbackRaceID", "MaleTextureFallbackSex");
+                    f.texture[1] = Pair("FemaleTextureFallbackRaceID", "FemaleTextureFallbackSex");
+                    s.races[static_cast<int32_t>(row.id)] = f;
+                }
+            }
+        }
+
         status.displays = static_cast<uint32_t>(s.displays.size());
         status.loaded = status.error.empty();
         status.milliseconds = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -345,8 +393,16 @@ const Display* Find(uint32_t displayId) {
     return found == s.displays.end() ? nullptr : &found->second;
 }
 
+bool RaceFallback(int32_t race, int32_t sex, bool texture, Fallback& fallback) {
+    const Store& s = State();
+    const auto found = s.races.find(race);
+    if (found == s.races.end() || sex < 0 || sex > 1) return false;
+    fallback = texture ? found->second.texture[sex] : found->second.model[sex];
+    return fallback.race > 0;
+}
+
 uint32_t PickModel(const std::vector<File>& files, int32_t race, int32_t sex, int32_t classId, int32_t position,
-                   const std::vector<int32_t>& fallbackRaces) {
+                   const std::vector<Fallback>& fallbacks) {
     std::vector<const File*> candidates;
     for (const File& f : files) {
         if (position >= 0 && f.described && f.position >= 0 && f.position != position) continue;
@@ -355,21 +411,21 @@ uint32_t PickModel(const std::vector<File>& files, int32_t race, int32_t sex, in
     }
     if (candidates.empty()) return 0;
     if (candidates.size() == 1) return candidates.front()->fileDataId;
-    const auto ForRace = [&](int32_t wantedRace) -> uint32_t {
-        for (const File* f : candidates) if (f->described && f->race == wantedRace && f->sex == sex) return f->fileDataId;
-        for (const File* f : candidates) if (f->described && f->race == wantedRace && SexFits(*f, sex, 2)) return f->fileDataId;
+    const auto ForRace = [&](int32_t wantedRace, int32_t wantedSex) -> uint32_t {
+        for (const File* f : candidates) if (f->described && f->race == wantedRace && f->sex == wantedSex) return f->fileDataId;
+        for (const File* f : candidates) if (f->described && f->race == wantedRace && SexFits(*f, wantedSex, 2)) return f->fileDataId;
         return 0;
     };
-    if (const uint32_t id = ForRace(race)) return id;
-    for (const int32_t fallback : fallbackRaces)
-        if (const uint32_t id = ForRace(fallback)) return id;
-    if (const uint32_t id = ForRace(0)) return id;
+    if (const uint32_t id = ForRace(race, sex)) return id;
+    for (const Fallback& fallback : fallbacks)
+        if (const uint32_t id = ForRace(fallback.race, fallback.sex)) return id;
+    if (const uint32_t id = ForRace(0, sex)) return id;
     for (const File* f : candidates) if (!f->described) return f->fileDataId;
     return candidates.front()->fileDataId;
 }
 
 uint32_t PickTexture(const std::vector<File>& files, int32_t race, int32_t sex, int32_t classId,
-                     const std::vector<int32_t>& fallbackRaces) {
+                     const std::vector<Fallback>& fallbacks) {
     if (files.empty()) return 0;
     if (files.size() == 1) return files.front().fileDataId;
     std::vector<const File*> tagged;
@@ -381,7 +437,7 @@ uint32_t PickTexture(const std::vector<File>& files, int32_t race, int32_t sex, 
     }
     const auto RaceRank = [&](int32_t r) {
         if (r == race) return 0;
-        for (size_t i = 0; i < fallbackRaces.size(); ++i) if (fallbackRaces[i] == r) return 1 + static_cast<int>(i);
+        for (size_t i = 0; i < fallbacks.size(); ++i) if (fallbacks[i].race == r) return 1 + static_cast<int>(i);
         return r == 0 ? 100 : 1000;
     };
     std::stable_sort(tagged.begin(), tagged.end(), [&](const File* a, const File* b) {

@@ -1394,17 +1394,18 @@ const Retail::Items::Display* RetailItemDisplay(uint32_t displayId) {
     return link == links.end() ? nullptr : Retail::Items::Find(link->second);
 }
 
-// Who wears it, for picking a display's files: the Retail race and sex, the class, and the races whose pieces it
-// falls back to (ChrModel.ModelFallbackChrModelID, followed: a Void Elf wears the Blood Elf piece, a Lightforged
-// the Draenei one), and for textures and helmet hides their own fallbacks.
+// Who wears it, for picking a display's files: the Retail race and sex, the class, and the races and sexes whose
+// pieces it falls back to. First ChrRaces' own fallback (a female Void Elf wears the female Blood Elf's pieces), then
+// the races sharing its body (Pandaren 25 and 26 wear race 24's pieces, the Alliance Earthen 85 race 84's), then the
+// ChrModel fallbacks followed (models, textures, helmets: each kind its own first, then the other two).
 struct Wearer {
     uint32_t chrModel = 0;
     int32_t race = 0, sex = 0, classId = 0;
-    std::vector<int32_t> modelFallback, textureFallback, helmetFallback;
+    std::vector<Retail::Items::Fallback> modelFallback, textureFallback, helmetFallback;
 };
 
-std::vector<int32_t> FallbackRaces(uint32_t chrModel, const char* field) {
-    std::vector<int32_t> races;
+std::vector<Retail::Items::Fallback> FallbackRaces(uint32_t chrModel, const char* field) {
+    std::vector<Retail::Items::Fallback> races;
     const auto* table = Retail::Db2::tables::Get("chrmodel");
     std::set<uint32_t> seen{chrModel};
     for (uint32_t model = chrModel; table && races.size() < 4;) {
@@ -1412,7 +1413,9 @@ std::vector<int32_t> FallbackRaces(uint32_t chrModel, const char* field) {
         const uint32_t next = row ? table->Value(*row, field) : 0;
         if (!next || seen.count(next)) break;
         seen.insert(next);
-        if (const uint32_t race = Retail::Appearance::RaceFor(next)) races.push_back(static_cast<int32_t>(race));
+        const auto* nextRow = table->Find(next);
+        const int32_t sex = nextRow ? static_cast<int32_t>(table->Value(*nextRow, "Sex")) : 0;
+        if (const uint32_t race = Retail::Appearance::RaceFor(next)) races.push_back({static_cast<int32_t>(race), sex});
         model = next;
     }
     return races;
@@ -1426,27 +1429,38 @@ bool WearerOf(const CCharacterComponent* character, Wearer& wearer) {
     wearer.race = static_cast<int32_t>(retailRace);
     wearer.sex = static_cast<int32_t>(prefs.m_sexID);
     wearer.classId = static_cast<int32_t>(prefs.m_classId);
-    // Each list: first the races sharing the wearer's body (Pandaren 25 and 26 wear race 24's pieces, the Alliance
-    // Earthen 85 race 84's), then its own kind of fallback, then the other two (a female Mag'har has no model fallback,
-    // only a helmet one, to the Orc female).
-    static std::map<uint32_t, std::array<std::vector<int32_t>, 3>> fallbacks;
-    const uint32_t key = wearer.chrModel * 1000u + static_cast<uint32_t>(wearer.race);
+    RetailDisplayLinks();   // the Retail tables (ChrRaces' fallbacks among them) before the fallbacks are kept
+    using Fallbacks = std::vector<Retail::Items::Fallback>;
+    static std::map<uint64_t, std::array<Fallbacks, 3>> fallbacks;
+    const uint64_t key = (static_cast<uint64_t>(wearer.chrModel) << 32) | (static_cast<uint32_t>(wearer.race) << 1) |
+        static_cast<uint32_t>(wearer.sex & 1);
     auto found = fallbacks.find(key);
     if (found == fallbacks.end()) {
-        const auto model = FallbackRaces(wearer.chrModel, "ModelFallbackChrModelID");
-        const auto texture = FallbackRaces(wearer.chrModel, "TextureFallbackChrModelID");
-        const auto helmet = FallbackRaces(wearer.chrModel, "HelmVisFallbackChrModelID");
+        const Fallbacks model = FallbackRaces(wearer.chrModel, "ModelFallbackChrModelID");
+        const Fallbacks texture = FallbackRaces(wearer.chrModel, "TextureFallbackChrModelID");
+        const Fallbacks helmet = FallbackRaces(wearer.chrModel, "HelmVisFallbackChrModelID");
         const auto shared = static_cast<int32_t>(Retail::Appearance::RaceFor(wearer.chrModel));
-        const auto Join = [&](std::initializer_list<const std::vector<int32_t>*> parts) {
-            std::vector<int32_t> out;
-            if (shared && shared != wearer.race) out.push_back(shared);
-            for (const auto* part : parts)
-                for (const int32_t race : *part)
-                    if (race != wearer.race && std::find(out.begin(), out.end(), race) == out.end()) out.push_back(race);
+        const auto Join = [&](bool textures, std::initializer_list<const Fallbacks*> parts) {
+            Fallbacks out;
+            const auto Add = [&](Retail::Items::Fallback f) {
+                if (f.race <= 0 || (f.race == wearer.race && f.sex == wearer.sex)) return;
+                for (const auto& o : out) if (o.race == f.race && o.sex == f.sex) return;
+                out.push_back(f);
+            };
+            Retail::Items::Fallback own;
+            if (Retail::Items::RaceFallback(wearer.race, wearer.sex, textures, own)) Add(own);
+            if (Retail::Items::RaceFallback(wearer.race, wearer.sex, !textures, own)) Add(own);
+            Add({shared, wearer.sex});
+            for (const auto* part : parts) for (const auto& f : *part) Add(f);
             return out;
         };
-        found = fallbacks.emplace(key, std::array<std::vector<int32_t>, 3>{
-            Join({&model, &helmet, &texture}), Join({&texture, &model, &helmet}), Join({&helmet, &model, &texture})}).first;
+        found = fallbacks.emplace(key, std::array<Fallbacks, 3>{
+            Join(false, {&model, &helmet, &texture}), Join(true, {&texture, &model, &helmet}),
+            Join(false, {&helmet, &model, &texture})}).first;
+        std::string text;
+        for (const auto& f : found->second[0]) text += " " + std::to_string(f.race) + (f.sex ? "f" : "m");
+        Blizzard::Log::Printf(1, kLog, "Item fallbacks for race %d %s (ChrModel %u):%s\n", wearer.race,
+            wearer.sex ? "female" : "male", static_cast<unsigned>(wearer.chrModel), text.empty() ? " none" : text.c_str());
     }
     wearer.modelFallback = found->second[0];
     wearer.textureFallback = found->second[1];
@@ -1694,6 +1708,8 @@ void SyncItemModels(CCharacterComponent* character) {
             parent->DetachAllChildrenById(want.socket);
             child->AttachToParent(parent, want.socket, nullptr, 0);
         }
+        Blizzard::Log::Printf(1, kLog, "Item model %s on %s, socket %u\n", file.c_str(), parent->m_shared->m_fileName,
+            static_cast<unsigned>(want.socket));
         ItemModel& state = s_itemModels[child];
         state.parent = parent;
         state.key = key;
@@ -1841,7 +1857,7 @@ bool RetailHelmetHides(const CCharacterComponent* character, std::vector<int32_t
     if (!WearerOf(character, wearer) || wearer.sex > 1) return true;
     const auto& hides = display->helmetHides[wearer.sex];
     std::vector<int32_t> races{wearer.race};
-    races.insert(races.end(), wearer.helmetFallback.begin(), wearer.helmetFallback.end());
+    for (const auto& f : wearer.helmetFallback) races.push_back(f.race);
     for (const int32_t race : races) {
         for (const auto& hide : hides) if (hide.race == race) groups.push_back(hide.group);
         if (!groups.empty()) break;
