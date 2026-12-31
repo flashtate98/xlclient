@@ -10,6 +10,9 @@
 #include "Engine/Source/Base/Handle.h"
 #include "Engine/Source/Gx/CGxTexFlags.h"
 #include "Engine/Source/Retail/Appearance.h"
+#include "Engine/Source/Retail/Items.h"
+#include "Engine/Source/Retail/Tables.h"
+#include "Engine/Source/Retail/Db2.h"
 #include "Engine/Source/Retail/Compose.h"
 #include "Engine/Source/Retail/LocalSource.h"
 #include "Engine/Source/Retail/RetailModel.h"
@@ -28,6 +31,7 @@
 #include "WoW/Source/Object/WGUID.h"
 
 void UpdateModelForUI(const WOWGUID& guid, uint32_t flags);    // GameUI.h
+#include <array>
 #include <deque>
 #include <list>
 #include <cstdio>
@@ -1078,6 +1082,7 @@ std::shared_ptr<Look> RetailLook(CCharacterComponent* character) {
 struct EquipmentLayer {
     uint32_t section, layer, displayId;
     void* texture;
+    uint32_t fileDataId = 0;    // FlashWOW: a Retail display's texture (RetailItemLayers), read by FileDataID
 };
 
 // Retail bodies that show no item textures (ChrModel 89: the Dracthyr dragon).
@@ -1090,11 +1095,18 @@ bool RetailCharacterWearsNoHelmet(const CCharacterComponent* character) {
     return RetailModelOf(character, retailRace) == 89;
 }
 
+// FlashWOW: Retail item displays (below).
+bool RetailChestIsRobe(const CCharacterComponent* character, bool& robe);
+void AddRetailLayers(const CCharacterComponent* character, std::vector<EquipmentLayer>& layers);
+
 namespace {
+
 
 std::vector<EquipmentLayer> CollectEquipmentLayers(const CCharacterComponent* character, bool robe) {
     constexpr uint32_t counts[] = {2, 7, 1, 5, 7, 3, 6, 1};
     std::vector<EquipmentLayer> layers;
+    // FlashWOW: a Retail chest decides the robe by its own trousers group.
+    RetailChestIsRobe(character, robe);
     for (uint32_t section = 0; section < 8; ++section) {
         const uint32_t first = robe && (section == 5 || section == 6) ? 1 : 0;
         const uint32_t last = robe && section == 5 ? 2 : robe && section == 6 ? 4 : counts[section];
@@ -1103,6 +1115,7 @@ std::vector<EquipmentLayer> CollectEquipmentLayers(const CCharacterComponent* ch
             if ((data.m_layerMask & (1u << layer)) && (data.m_layerItemDisplayId[layer] || data.m_layerTex[layer]))
                 layers.push_back({section, layer, data.m_layerItemDisplayId[layer], data.m_layerTex[layer]});
     }
+    AddRetailLayers(character, layers);
     return layers;
 }
 
@@ -1279,9 +1292,12 @@ void ApplyCollection(CM2Model* child) {
     }
 }
 
+void ApplyItemModels(CM2Model* parent);
+
 void ApplyCollections(CM2Model* parent) {
     for (CM2Model* child = parent ? parent->m_attachList : nullptr; child; child = child->m_attachNext)
         if (child->m_attachmentId == kCollectionSocket) ApplyCollection(child);
+    ApplyItemModels(parent);    // FlashWOW: Retail item models bind the same way
 }
 
 // Makes the body's collection models match the look: drops models no choice wants, creates the missing
@@ -1325,6 +1341,476 @@ void SyncCollections(CCharacterComponent* character, const Look& look) {
         child->SetLoadedCallback(OnCollectionLoadedThunk, nullptr);
         child->Release();   // the attachment holds the body's reference
     }
+}
+
+// FlashWOW: Retail item displays. A 3.3.5 display linked to a Retail one (DBFilesClient\ItemDisplayInfoRetail.dbc:
+// ID, the 3.3.5 ItemDisplayInfo; RetailDisplayInfoID, the Retail ItemDisplayInfo) is worn on Retail bodies as
+// Retail draws it (Engine/Source/Retail/Items.h): its models (helmet and shoulders on their sockets, the rest
+// skinned to the body's skeleton like the customization collections), the body geosets its geoset groups pick,
+// its own models' geosets (AttachmentGeosetGroup), the textures it paints on the body and its helmet hides. The
+// 3.3.5 row stays for the old bodies (Naga, Broken), which keep wearing it as before.
+class ItemDisplayInfoRetailRec {
+public:
+    static const int32_t s_numColumns = 2;
+    static const int32_t s_rowSize = s_numColumns * 4;
+    static const bool s_generatedID = false;
+
+    /* 0000 */ int32_t m_id;                  // the 3.3.5 ItemDisplayInfo
+    /* 0004 */ int32_t m_retailDisplayId;     // the Retail ItemDisplayInfo
+
+    static const char* GetFilename() { return "DBFilesClient\\ItemDisplayInfoRetail.dbc"; }
+    bool Read(SFileImpl* file, const char*) { return SFileReadFile(file, &this->m_id, s_rowSize, nullptr, nullptr, 0) != 0; }
+};
+
+const std::unordered_map<uint32_t, uint32_t>& RetailDisplayLinks() {
+    static std::unordered_map<uint32_t, uint32_t> links;
+    static bool read = false;
+    if (read) return links;
+    read = true;
+    static WowClientDB<ItemDisplayInfoRetailRec> db;
+    SFileImpl* file = nullptr;
+    if (SFile::OpenEx(nullptr, ItemDisplayInfoRetailRec::GetFilename(), 0x20000, &file)) {
+        SFileCloseFile(file);
+        db.Load(__FILE__, __LINE__);
+    }
+    std::vector<uint32_t> retail;
+    for (int32_t i = 0; i < db.m_numRecords; ++i) {
+        const auto& rec = db.m_records[i];
+        if (rec.m_id <= 0 || rec.m_retailDisplayId <= 0) continue;
+        links[static_cast<uint32_t>(rec.m_id)] = static_cast<uint32_t>(rec.m_retailDisplayId);
+        retail.push_back(static_cast<uint32_t>(rec.m_retailDisplayId));
+    }
+    Blizzard::Log::Printf(1, kLog, "Retail item displays: %u links in %s\n", static_cast<unsigned>(links.size()),
+        ItemDisplayInfoRetailRec::GetFilename());
+    if (!retail.empty()) Retail::Items::Load(retail);
+    return links;
+}
+
+// The Retail display a 3.3.5 display is worn as, or null.
+const Retail::Items::Display* RetailItemDisplay(uint32_t displayId) {
+    if (!displayId) return nullptr;
+    const auto& links = RetailDisplayLinks();
+    const auto link = links.find(displayId);
+    return link == links.end() ? nullptr : Retail::Items::Find(link->second);
+}
+
+// Who wears it, for picking a display's files: the Retail race and sex, the class, and the races whose pieces it
+// falls back to (ChrModel.ModelFallbackChrModelID, followed: a Void Elf wears the Blood Elf piece, a Lightforged
+// the Draenei one), and for textures and helmet hides their own fallbacks.
+struct Wearer {
+    uint32_t chrModel = 0;
+    int32_t race = 0, sex = 0, classId = 0;
+    std::vector<int32_t> modelFallback, textureFallback, helmetFallback;
+};
+
+std::vector<int32_t> FallbackRaces(uint32_t chrModel, const char* field) {
+    std::vector<int32_t> races;
+    const auto* table = Retail::Db2::tables::Get("chrmodel");
+    std::set<uint32_t> seen{chrModel};
+    for (uint32_t model = chrModel; table && races.size() < 4;) {
+        const auto* row = table->Find(model);
+        const uint32_t next = row ? table->Value(*row, field) : 0;
+        if (!next || seen.count(next)) break;
+        seen.insert(next);
+        if (const uint32_t race = Retail::Appearance::RaceFor(next)) races.push_back(static_cast<int32_t>(race));
+        model = next;
+    }
+    return races;
+}
+
+bool WearerOf(const CCharacterComponent* character, Wearer& wearer) {
+    uint32_t retailRace = 0;
+    wearer.chrModel = RetailModelOf(character, retailRace);
+    if (!wearer.chrModel) return false;
+    const auto& prefs = character->m_data.m_preferences;
+    wearer.race = static_cast<int32_t>(retailRace);
+    wearer.sex = static_cast<int32_t>(prefs.m_sexID);
+    wearer.classId = static_cast<int32_t>(prefs.m_classId);
+    static std::map<uint32_t, std::array<std::vector<int32_t>, 3>> fallbacks;
+    auto found = fallbacks.find(wearer.chrModel);
+    if (found == fallbacks.end())
+        found = fallbacks.emplace(wearer.chrModel, std::array<std::vector<int32_t>, 3>{
+            FallbackRaces(wearer.chrModel, "ModelFallbackChrModelID"),
+            FallbackRaces(wearer.chrModel, "TextureFallbackChrModelID"),
+            FallbackRaces(wearer.chrModel, "HelmVisFallbackChrModelID")}).first;
+    wearer.modelFallback = found->second[0];
+    wearer.textureFallback = found->second[1];
+    wearer.helmetFallback = found->second[2];
+    return true;
+}
+
+// The Retail display worn in a slot of a Retail body, or null (nothing there, not linked, or a stock body).
+const Retail::Items::Display* WornRetailDisplay(const CCharacterComponent* character, uint32_t slot) {
+    if (slot >= NUM_ITEM_SLOTS || !character->m_itemDisplayID[slot]) return nullptr;
+    uint32_t retailRace = 0;
+    if (!RetailModelOf(character, retailRace)) return nullptr;
+    return RetailItemDisplay(character->m_itemDisplayID[slot]);
+}
+
+// Which body geoset group each of a slot's geoset groups drives (Retail's, as wow.export and WMV read them):
+// the value shown is group * 100 + 1 + the item's value (the feet: 2002 for 0, else the value).
+struct SlotGroup { uint32_t slot; uint32_t index; uint32_t group; };
+constexpr SlotGroup kSlotGroups[] = {
+    { ITEMSLOT_HEAD, 0, 27 }, { ITEMSLOT_HEAD, 1, 21 },
+    { ITEMSLOT_SHOULDER, 0, 26 },
+    { ITEMSLOT_SHIRT, 0, 8 }, { ITEMSLOT_SHIRT, 1, 10 },
+    { ITEMSLOT_CHEST, 0, 8 }, { ITEMSLOT_CHEST, 1, 10 }, { ITEMSLOT_CHEST, 2, 13 }, { ITEMSLOT_CHEST, 3, 22 }, { ITEMSLOT_CHEST, 4, 28 },
+    { ITEMSLOT_BELT, 0, 18 },
+    { ITEMSLOT_PANTS, 0, 11 }, { ITEMSLOT_PANTS, 1, 9 }, { ITEMSLOT_PANTS, 2, 13 },
+    { ITEMSLOT_BOOTS, 0, 5 }, { ITEMSLOT_BOOTS, 1, 20 },
+    { ITEMSLOT_GLOVES, 0, 4 }, { ITEMSLOT_GLOVES, 1, 23 },
+    { ITEMSLOT_TABARD, 0, 12 },
+    { ITEMSLOT_CAPE, 0, 15 },
+};
+// Where two slots drive one group, the first that sets it wins.
+const std::vector<uint32_t>& GroupPriority(uint32_t group) {
+    static const std::vector<uint32_t> sleeves{ITEMSLOT_GLOVES, ITEMSLOT_CHEST, ITEMSLOT_SHIRT};
+    static const std::vector<uint32_t> chest{ITEMSLOT_CHEST, ITEMSLOT_SHIRT};
+    static const std::vector<uint32_t> trousers{ITEMSLOT_CHEST, ITEMSLOT_PANTS};
+    static const std::vector<uint32_t> none;
+    return group == 8 ? sleeves : group == 10 ? chest : group == 13 ? trousers : none;
+}
+
+uint16_t GroupGeoset(uint32_t group, int32_t value, bool collection) {
+    if (group == 20 && !collection) return static_cast<uint16_t>(2000 + (value ? value : 2));
+    return static_cast<uint16_t>(group * 100 + 1 + std::max(0, value));
+}
+
+// The texture of a Retail file for a replaceable slot, decoded and made once (models and the body share it).
+std::map<uint32_t, std::shared_ptr<OwnedTexture>> s_itemTextures;
+CTexture* RetailItemTexture(uint32_t fileDataId) {
+    if (!fileDataId) return nullptr;
+    const auto cached = s_itemTextures.find(fileDataId);
+    if (cached != s_itemTextures.end()) return cached->second ? cached->second->texture : nullptr;
+    std::shared_ptr<OwnedTexture>& slot = s_itemTextures[fileDataId];
+    std::vector<uint8_t> bytes;
+    if (!FetchBlp(fileDataId, bytes, nullptr)) return nullptr;
+    Retail::Image image;
+    std::string error;
+    if (!Retail::DecodeBlp(bytes, image, error)) {
+        Blizzard::Log::Printf(1, kLog, "Item texture %u: %s\n", static_cast<unsigned>(fileDataId), error.c_str());
+        return nullptr;
+    }
+    std::vector<uint8_t> blp;
+    Retail::BuildBlp(image, blp);
+    const std::string name = "Retail\\Item\\" + std::to_string(fileDataId) + ".blp";
+    CGxTexFlags flags(GxTex_LinearMipLinear, 1, 1);
+    CTexture* texture = TextureCreateFromBlpData(name.c_str(), flags, blp.data(), 1);
+    if (texture) slot = std::make_shared<OwnedTexture>(texture);
+    return texture;
+}
+
+// The models a Retail display puts on a body, made in the geometry pass (SyncItemModels). Helmets and shoulders hang
+// on their sockets; the rest follow the body's skeleton (kItemCollectionSocket) and show the geosets their slots
+// pick. One model per file and textures: the chest, legs, gloves and boots of a set share one model, each slot
+// showing its part of it.
+constexpr uint32_t kItemCollectionSocket = 0xFFFFFFFDu;
+struct ItemModel {
+    CM2Model* parent = nullptr;
+    std::string key;                          // file and textures: what SyncItemModels matches
+    std::string file;                         // NameKey of the model's file: a freed model's address reused by
+                                              // another model (a weapon) is not taken for ours
+    uint32_t socket = 0;
+    std::vector<uint16_t> geosets;            // collections: what their slots show
+    std::map<uint32_t, uint32_t> textures;    // replaceable texture type -> FileDataID
+    bool reported = false;
+};
+std::unordered_map<CM2Model*, ItemModel> s_itemModels;
+
+// The state of one of our models, or null (dropping a stale entry whose model is gone and whose address another took).
+ItemModel* ItemModelOf(CM2Model* child) {
+    const auto found = child ? s_itemModels.find(child) : s_itemModels.end();
+    if (found == s_itemModels.end()) return nullptr;
+    if (!child->m_shared || NameKey(child->m_shared->m_fileName) != found->second.file) {
+        s_itemModels.erase(found);
+        return nullptr;
+    }
+    return &found->second;
+}
+
+bool IsRetailItemModel(const CM2Model* child) {
+    return ItemModelOf(const_cast<CM2Model*>(child)) != nullptr;
+}
+
+void ApplyItemModel(CM2Model* child);
+void OnItemModelLoadedThunk(CM2Model* child, void*) { ApplyItemModel(child); }
+
+void ApplyItemModel(CM2Model* child) {
+    ItemModel* mine = ItemModelOf(child);
+    if (!mine) return;
+    ItemModel& state = *mine;
+    // A body swapped for another (SyncBodyModel) hands its attachments over: the model follows its new parent.
+    if (!child->m_attachParent) { s_itemModels.erase(child); return; }
+    state.parent = child->m_attachParent;
+    CM2Model* parent = state.parent;
+    if (!(child->m_fFlags & 1) || !(parent->m_fFlags & 1)) {
+        if (!child->m_loadedCallback) {
+            child->m_loadedCallback = OnItemModelLoadedThunk;
+            child->m_loadedArg = nullptr;
+        }
+        return;
+    }
+    for (const auto& [type, fileDataId] : state.textures)
+        if (CTexture* texture = RetailItemTexture(fileDataId)) child->ReplaceTexture(type, texture);
+    if (state.socket != kItemCollectionSocket) return;
+    if (!child->HasSkinParent(parent) && !child->SetSkinParent(parent)) {
+        child->SetGeometryVisible(0, 65535, 0);
+        if (!state.reported) {
+            state.reported = true;
+            Blizzard::Log::Printf(1, kLog, "Item model %s does not match the skeleton of %s; not shown\n",
+                child->m_shared->m_fileName, parent->m_shared->m_fileName);
+        }
+        return;
+    }
+    child->SetGeometryVisible(0, 65535, 0);
+    for (const uint16_t geoset : state.geosets) child->SetGeometryVisible(geoset, geoset, 1);
+    // The body's own textures by type for the rest (a piece with skin on it takes the body's sheet).
+    const auto& wants = child->m_shared->m_data->m_textures;
+    const auto& has = parent->m_shared->m_data->m_textures;
+    for (uint32_t i = 0; i < wants.m_count; ++i) {
+        const uint32_t type = wants[i].m_type;
+        if (!type || state.textures.count(type)) continue;
+        for (uint32_t j = 0; parent->m_textures && j < has.m_count; ++j)
+            if (has[j].m_type == type && parent->m_textures[j]) { child->ReplaceTexture(type, parent->m_textures[j]); break; }
+    }
+    if (!state.reported) {
+        state.reported = true;
+        Blizzard::Log::Printf(1, kLog, "Item model %s bound to %s, %u geosets\n", child->m_shared->m_fileName,
+            parent->m_shared->m_fileName, static_cast<unsigned>(state.geosets.size()));
+    }
+}
+
+void ApplyItemModels(CM2Model* parent) {
+    for (CM2Model* child = parent ? parent->m_attachList : nullptr; child; child = child->m_attachNext)
+        if (ItemModelOf(child)) ApplyItemModel(child);
+}
+
+// The models the character's Retail displays want: drops the rest, makes the missing ones, updates the others.
+void SyncItemModels(CCharacterComponent* character) {
+    CM2Model* parent = character->m_data.m_model;
+    if (!parent || !parent->m_scene) return;
+    struct Want {
+        uint32_t fileDataId = 0, socket = 0;
+        std::set<uint16_t> geosets;
+        std::map<uint32_t, uint32_t> textures;
+    };
+    std::map<std::string, Want> wanted;
+    Wearer wearer;
+    const bool retail = WearerOf(character, wearer);
+    const bool dragon = wearer.chrModel == 89;    // the Dracthyr dragon: shoulders only, as on Retail
+    for (uint32_t slot = 0; retail && slot < NUM_ITEM_SLOTS; ++slot) {
+        const auto* display = WornRetailDisplay(character, slot);
+        if (!display || (dragon && slot != ITEMSLOT_SHOULDER)) continue;
+        if (slot == ITEMSLOT_CAPE) continue;    // a cape is the body's cape geoset with its texture (below)
+        const auto TexturesFor = [&](uint32_t index) {
+            std::map<uint32_t, uint32_t> textures;
+            for (const auto& t : display->textures)
+                if (t.modelIndex == index)
+                    if (const uint32_t id = Retail::Items::PickTexture(t.files, wearer.race, wearer.sex, wearer.classId, wearer.textureFallback))
+                        textures[t.textureType] = id;
+            return textures;
+        };
+        const auto Add = [&](uint32_t fileDataId, uint32_t socket, std::map<uint32_t, uint32_t> textures) {
+            if (!fileDataId) return;
+            std::string key = std::to_string(fileDataId) + "@" + std::to_string(socket);
+            for (const auto& [type, id] : textures) key += ":" + std::to_string(type) + "=" + std::to_string(id);
+            Want& want = wanted[key];
+            want.fileDataId = fileDataId;
+            want.socket = socket;
+            want.textures = std::move(textures);
+            if (socket != kItemCollectionSocket) return;
+            for (const auto& sg : kSlotGroups)
+                if (sg.slot == slot) want.geosets.insert(GroupGeoset(sg.group, display->attachmentGeosetGroup[sg.index], true));
+        };
+        if (slot == ITEMSLOT_HEAD) {
+            Add(Retail::Items::PickModel(display->models[0], wearer.race, wearer.sex, wearer.classId, -1, wearer.modelFallback),
+                ATTACH_HELM, TexturesFor(0));
+        } else if (slot == ITEMSLOT_SHOULDER) {
+            // ModelResourcesID 0 the left shoulder (socket 6), 1 the right (5); both may name the same resource,
+            // whose files ComponentModelFileData tells apart by side.
+            for (uint32_t index = 0; index < 2; ++index) {
+                const auto& files = display->models[index].empty() ? display->models[0] : display->models[index];
+                Add(Retail::Items::PickModel(files, wearer.race, wearer.sex, wearer.classId, static_cast<int32_t>(index), wearer.modelFallback),
+                    index == 0 ? 6u : 5u, TexturesFor(index));
+            }
+        } else {
+            for (uint32_t index = 0; index < 2; ++index)
+                Add(Retail::Items::PickModel(display->models[index], wearer.race, wearer.sex, wearer.classId, -1, wearer.modelFallback),
+                    kItemCollectionSocket, TexturesFor(index));
+        }
+    }
+
+    for (CM2Model* child = parent->m_attachList; child;) {
+        CM2Model* next = child->m_attachNext;
+        if (ItemModel* mine = ItemModelOf(child)) {
+            const auto want = wanted.find(mine->key);
+            if (want == wanted.end()) {
+                s_itemModels.erase(child);
+                child->DetachFromParent();
+            } else {
+                mine->parent = parent;
+                mine->geosets.assign(want->second.geosets.begin(), want->second.geosets.end());
+                ApplyItemModel(child);
+                wanted.erase(want);
+            }
+        }
+        child = next;
+    }
+    for (auto& [key, want] : wanted) {
+        const std::string file = Retail::FileName(want.fileDataId, ".m2");
+        CM2Model* child = parent->m_scene->CreateModel(file.c_str(), 0);
+        if (!child) {
+            Blizzard::Log::Printf(1, kLog, "Item model %s could not be created\n", file.c_str());
+            continue;
+        }
+        if (want.socket == kItemCollectionSocket) {
+            child->SetGeometryVisible(0, 65535, 0);   // nothing shows until it follows the body's skeleton
+            child->AttachToParent(parent, kItemCollectionSocket, nullptr, 1);
+        } else {
+            parent->DetachAllChildrenById(want.socket);
+            child->AttachToParent(parent, want.socket, nullptr, 0);
+        }
+        ItemModel& state = s_itemModels[child];
+        state.parent = parent;
+        state.key = key;
+        state.file = NameKey(child->m_shared ? child->m_shared->m_fileName : file.c_str());
+        state.socket = want.socket;
+        state.geosets.assign(want.geosets.begin(), want.geosets.end());
+        state.textures = want.textures;
+        for (const auto& [type, id] : state.textures)
+            if (CTexture* texture = RetailItemTexture(id)) child->ReplaceTexture(type, texture);
+        child->SetLoadedCallback(OnItemModelLoadedThunk, nullptr);
+        child->Release();   // the attachment holds the body's reference
+    }
+
+    // A Retail cape: the body's cape texture (type 2), its geoset in the geometry pass.
+    if (const auto* cape = retail && !dragon ? WornRetailDisplay(character, ITEMSLOT_CAPE) : nullptr) {
+        for (const auto& t : cape->textures)
+            if (t.modelIndex == 0)
+                if (CTexture* texture = RetailItemTexture(Retail::Items::PickTexture(t.files, wearer.race, wearer.sex,
+                        wearer.classId, wearer.textureFallback)))
+                    parent->ReplaceTexture(2, texture);
+    }
+}
+
+// The body's geosets for the groups a worn Retail display drives (the stock pass saw no groups for it: the 3.3.5 row's
+// are for the old bodies). A group a 3.3.5 item sets first (by GroupPriority) stays the stock pass's.
+void ApplyRetailItemGeosets(CCharacterComponent* character) {
+    CM2Model* model = character->m_data.m_model;
+    if (!model) return;
+    std::set<uint32_t> groups;
+    for (const auto& sg : kSlotGroups)
+        if (WornRetailDisplay(character, sg.slot)) groups.insert(sg.group);
+    for (const uint32_t group : groups) {
+        std::vector<uint32_t> order = GroupPriority(group);
+        if (order.empty())
+            for (const auto& sg : kSlotGroups) if (sg.group == group) order.push_back(sg.slot);
+        bool decided = false, anyRetail = false;
+        for (const uint32_t slot : order) {
+            const uint32_t displayId = character->m_itemDisplayID[slot];
+            if (!displayId) continue;
+            const SlotGroup* entry = nullptr;
+            for (const auto& sg : kSlotGroups) if (sg.slot == slot && sg.group == group) entry = &sg;
+            if (!entry) continue;
+            if (const auto* display = RetailItemDisplay(displayId)) {
+                anyRetail = true;
+                const int32_t value = display->geosetGroup[entry->index];
+                if (value <= 0 && group != 20) continue;
+                model->SetGeometryVisible(group * 100, group * 100 + 99, 0);
+                const uint16_t geoset = GroupGeoset(group, value, false);
+                model->SetGeometryVisible(geoset, geoset, 1);
+                decided = true;
+                break;
+            }
+            ItemDisplayInfoRec rec;
+            if (entry->index < 3 && g_itemDisplayInfoDB.GetRecord(displayId, &rec) && rec.m_geosetGroup[entry->index]) {
+                decided = true;    // a 3.3.5 item's own pick, made by the stock pass
+                break;
+            }
+        }
+        if (!decided && anyRetail) {
+            model->SetGeometryVisible(group * 100, group * 100 + 99, 0);
+            model->SetGeometryVisible(group * 100 + 1, group * 100 + 1, 1);
+        }
+    }
+}
+
+// The section textures a worn Retail display paints, in place of its 3.3.5 row's.
+struct RetailLayer { uint32_t section, layer, slot, displayId, fileDataId; };
+void RetailItemLayers(const CCharacterComponent* character, std::vector<RetailLayer>& layers, std::set<uint32_t>& replaced) {
+    Wearer wearer;
+    if (!WearerOf(character, wearer)) return;
+    // The stock compositor's layer per slot and section (CharacterComponent.cpp s_itemPriority); a section the 3.3.5
+    // slot never painted goes on top of that slot's others.
+    static const int32_t kLayers[NUM_ITEM_SLOTS][8] = {
+        { -1, -1, -1, -1, -1, -1, -1, -1 },
+        { -1, -1, -1, -1, -1, -1, -1, -1 },
+        { 0, 0, -1, 0, 0, -1, -1, -1 },
+        { 1, 1, -1, 1, 1, 1, 1, -1 },
+        { -1, -1, -1, -1, 5, 2, -1, -1 },
+        { -1, -1, -1, -1, -1, 0, 0, -1 },
+        { -1, -1, -1, -1, -1, -1, 2, 0 },
+        { -1, 2, -1, -1, -1, -1, -1, -1 },
+        { -1, 3, 0, -1, -1, -1, -1, -1 },
+        { -1, -1, -1, 4, 4, -1, -1, -1 },
+        { -1, -1, -1, -1, -1, -1, -1, -1 },
+        { -1, -1, -1, -1, -1, -1, -1, -1 },
+    };
+    for (uint32_t slot = 0; slot < NUM_ITEM_SLOTS; ++slot) {
+        const auto* display = WornRetailDisplay(character, slot);
+        if (!display) continue;
+        replaced.insert(character->m_itemDisplayID[slot]);
+        for (const auto& section : display->sections) {
+            if (section.section >= 8) continue;
+            const uint32_t id = Retail::Items::PickTexture(section.files, wearer.race, wearer.sex, wearer.classId, wearer.textureFallback);
+            if (!id) continue;
+            const int32_t layer = kLayers[slot][section.section];
+            layers.push_back({section.section, static_cast<uint32_t>(layer >= 0 ? layer : 6), slot, character->m_itemDisplayID[slot], id});
+        }
+    }
+}
+
+// A Retail chest is a robe when it sets the trousers group (13): the legs' lower layers then go, as for a 3.3.5 robe.
+bool RetailChestIsRobe(const CCharacterComponent* character, bool& robe) {
+    const auto* chest = WornRetailDisplay(character, ITEMSLOT_CHEST);
+    if (!chest) return false;
+    robe = chest->geosetGroup[2] > 0;
+    return true;
+}
+
+// The equipped layers with each worn Retail display's 3.3.5 textures swapped for its Retail ones.
+void AddRetailLayers(const CCharacterComponent* character, std::vector<EquipmentLayer>& layers) {
+    std::vector<RetailLayer> retail;
+    std::set<uint32_t> replaced;
+    RetailItemLayers(character, retail, replaced);
+    if (replaced.empty()) return;
+    layers.erase(std::remove_if(layers.begin(), layers.end(),
+        [&](const EquipmentLayer& layer) { return layer.displayId && replaced.count(layer.displayId); }), layers.end());
+    for (const auto& r : retail) {
+        EquipmentLayer layer{r.section, r.layer, r.displayId, nullptr};
+        layer.fileDataId = r.fileDataId;
+        layers.push_back(layer);
+    }
+    // The stock order: by section, then layer (later layers paint over earlier ones).
+    std::stable_sort(layers.begin(), layers.end(), [](const EquipmentLayer& a, const EquipmentLayer& b) {
+        return a.section != b.section ? a.section < b.section : a.layer < b.layer;
+    });
+}
+
+// The groups a worn Retail helmet hides on this body (HelmetGeosetData for its race, else its helmet fallback races).
+bool RetailHelmetHides(const CCharacterComponent* character, std::vector<int32_t>& groups) {
+    const auto* display = WornRetailDisplay(character, ITEMSLOT_HEAD);
+    if (!display) return false;
+    Wearer wearer;
+    if (!WearerOf(character, wearer) || wearer.sex > 1) return true;
+    const auto& hides = display->helmetHides[wearer.sex];
+    std::vector<int32_t> races{wearer.race};
+    races.insert(races.end(), wearer.helmetFallback.begin(), wearer.helmetFallback.end());
+    for (const int32_t race : races) {
+        for (const auto& hide : hides) if (hide.race == race) groups.push_back(hide.group);
+        if (!groups.empty()) break;
+    }
+    return true;
 }
 
 // A .bone file: version, then chunks BIDA (uint16 bone indices) and BOMT (one 4x4 matrix per bone, the
@@ -1712,6 +2198,7 @@ bool RetailCharacterGeometry(CCharacterComponent* character) {
     ApplyBoneShape(model, look, BodyIs(model, WantedBody(character, look)));
     SyncCollections(character, look);
     ApplyCollections(model);
+    SyncItemModels(character);
     return true;
 }
 
@@ -2469,6 +2956,7 @@ void RetailCharacterBody(CCharacterComponent* character) {
         name += "/" + std::to_string(layer.section) + "." + std::to_string(layer.layer) + "." + std::to_string(layer.displayId);
         // Guild tabard layers have display ID zero; their file names tell the emblems and colours apart.
         if (!layer.displayId && layer.texture) name += ":" + std::string(static_cast<const CACHEENTRY*>(layer.texture)->m_fileName);
+        if (layer.fileDataId) name += "#" + std::to_string(layer.fileDataId);
     }
 
     const auto cached = s_bodies.find(name);
@@ -2498,6 +2986,19 @@ void RetailCharacterBody(CCharacterComponent* character) {
         item.section = layer.section;
         item.layer = layer.layer;
         item.displayId = layer.displayId;
+        // FlashWOW: a Retail display's texture, by its file (kept decoded like the others).
+        if (layer.fileDataId) {
+            item.key = "retail/" + std::to_string(layer.fileDataId);
+            const auto kept = s_itemImages.find(item.key);
+            if (kept != s_itemImages.end()) {
+                item.decoded = kept->second;
+                ++job->reused;
+            } else {
+                FetchBlp(layer.fileDataId, item.bytes, nullptr);
+            }
+            job->items.push_back(std::move(item));
+            continue;
+        }
         HTEXTURECACHE handle = static_cast<HTEXTURECACHE>(layer.texture);
         // Only dirty sections reload their item textures; the others were released by the last pass.
         const bool reload = !handle;
@@ -2905,6 +3406,18 @@ void RetailCharacterAfterStockGeometry(CCharacterComponent* character) {
     } rebind{model, hidden};
     const auto& prefs = character->m_data.m_preferences;
     const uint32_t displayId = character->m_itemDisplayID[ITEMSLOT_HEAD];
+    // FlashWOW: a Retail helmet hides what HelmetGeosetData names for the wearer's race (its hair 1-99, ears 7, ...),
+    // once its model hangs on the head.
+    std::vector<int32_t> retailHides;
+    if (RetailHelmetHides(character, retailHides)) {
+        bool worn = false;
+        for (CM2Model* child = model->m_attachList; child && !worn; child = child->m_attachNext)
+            worn = child->m_attachmentId == ATTACH_HELM && IsRetailItemModel(child);
+        if (worn)
+            for (const int32_t group : retailHides)
+                if (group >= 0) hide(group ? static_cast<uint32_t>(group) * 100 : 1, static_cast<uint32_t>(group) * 100 + 99);
+        return;
+    }
     // The race whose HelmetGeosetVisData bit applies: a new race's stock race, an NPC copy's stock race (34-43),
     // a moved NPC race's old bit. A race past the 32-bit masks with none of those hides nothing.
     const uint32_t hideRace = RetailCharacterHelmetRace(character);
@@ -2950,6 +3463,26 @@ void RetailCharacterAfterStockGeometry(CCharacterComponent* character) {
     // The Pandaren Eyebrows (group 34) are tufts standing off the brow, above the head's front; hat brims
     // and helmet rims cut through them, so they go with the hair.
     if (hides(0) && retailRace >= 24 && retailRace <= 26) hide(3401, 3499);
+}
+
+
+// FlashWOW: Retail item displays (above). The body's geosets for them, after the stock pass placed the 3.3.5 items'.
+void RetailCharacterAfterItemGeometry(CCharacterComponent* character) {
+    if (!character || !character->m_data.m_model) return;
+    uint32_t retailRace = 0;
+    if (!RetailModelOf(character, retailRace)) return;
+    ApplyRetailItemGeosets(character);
+    ApplyItemModels(character->m_data.m_model);
+}
+
+bool RetailCharacterWearsRetailItem(const CCharacterComponent* character, uint32_t slot) {
+    return character && WornRetailDisplay(character, slot) != nullptr;
+}
+
+bool RetailCharacterIgnoresItemGeosets(const CCharacterComponent* character, uint32_t displayId) {
+    if (!character || !displayId || !RetailItemDisplay(displayId)) return false;
+    uint32_t retailRace = 0;
+    return RetailModelOf(character, retailRace) != 0;
 }
 
 #endif

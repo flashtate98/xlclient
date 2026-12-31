@@ -48,6 +48,15 @@ void RetailCharacterFitHelmet(CCharacterComponent* character);
 // Bodies that wear no helmet model (the Dracthyr dragon, as on Retail; its Visage wears them).
 bool RetailCharacterWearsNoHelmet(const CCharacterComponent* character);
 
+// FlashWOW: 3.3.5 item displays worn on Retail bodies as the Retail displays DBFilesClient\ItemDisplayInfoRetail.dbc links
+// them to (Engine/Source/Retail/Items.h): their models, geosets, body textures and helmet hides.
+// The body's geosets for the worn Retail displays: at the end of the geometry pass, after the stock item geosets.
+void RetailCharacterAfterItemGeometry(CCharacterComponent* character);
+// Whether the slot's item is worn as a Retail display (the stock helmet and shoulder models are then not made).
+bool RetailCharacterWearsRetailItem(const CCharacterComponent* character, uint32_t slot);
+// Whether the stock geoset pass is to read no geoset groups from this display (a Retail display on a Retail body).
+bool RetailCharacterIgnoresItemGeosets(const CCharacterComponent* character, uint32_t displayId);
+
 // Live helmet tuning: replaces the helmets.csv row for the character's race and sex for this session and
 // refits its helmet now. Returns the row ("race;sex;scale;x;y;z") to paste into helmets.csv to keep it.
 std::string RetailCharacterTuneHelmet(CCharacterComponent* character, float scale, float x, float y, float z);

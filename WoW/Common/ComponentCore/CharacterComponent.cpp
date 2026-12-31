@@ -3588,6 +3588,29 @@ static bool __stdcall ItemDisplayHasGeosetGroup(uint32_t displayID, int32_t grou
     return g_itemDisplayInfoDB.GetRecord(displayID, &rec) && rec.m_geosetGroup[group];
 }
 
+
+#if defined(WOWDECOMP_RETAIL_MODELS)
+// FlashWOW: the record the geoset pass reads. A display worn as a Retail one on a Retail body has no 3.3.5 groups
+// here: RetailCharacterAfterItemGeometry sets its groups the Retail way (its 3.3.5 row stays for the old bodies).
+static bool ItemGeosetRecord(const CCharacterComponent* character, int32_t displayID, ItemDisplayInfoRec* rec) {
+    if (!g_itemDisplayInfoDB.GetRecord(displayID, rec)) {
+        return false;
+    }
+
+    if (RetailCharacterIgnoresItemGeosets(character, static_cast<uint32_t>(displayID))) {
+        rec->m_geosetGroup[0] = rec->m_geosetGroup[1] = rec->m_geosetGroup[2] = 0;
+    }
+
+    return true;
+}
+#endif
+
+#if defined(WOWDECOMP_RETAIL_MODELS)
+#define ITEM_GEOSET_RECORD(id, rec) ItemGeosetRecord(this, (id), (rec))
+#else
+#define ITEM_GEOSET_RECORD(id, rec) g_itemDisplayInfoDB.GetRecord((id), (rec))
+#endif
+
 // VERIFY: 197cf0f7 manual
 // OFFSET: 0x004ED900
 void CCharacterComponent::GeosRenderPrep() {
@@ -3685,10 +3708,10 @@ void CCharacterComponent::GeosRenderPrep() {
 
     ItemDisplayInfoRec rec;
 
-    if (this->m_itemDisplayID[ITEMSLOT_GLOVES] && g_itemDisplayInfoDB.GetRecord(this->m_itemDisplayID[ITEMSLOT_GLOVES], &rec) && rec.m_geosetGroup[0]) {
+    if (this->m_itemDisplayID[ITEMSLOT_GLOVES] && ITEM_GEOSET_RECORD(this->m_itemDisplayID[ITEMSLOT_GLOVES], &rec) && rec.m_geosetGroup[0]) {
         this->m_data.m_model->SetGeometryVisible(401, 499, 0);
         this->m_data.m_model->SetGeometryVisible(rec.m_geosetGroup[0] + 401, rec.m_geosetGroup[0] + 401, 1);
-    } else if (this->m_itemDisplayID[ITEMSLOT_CHEST] && g_itemDisplayInfoDB.GetRecord(this->m_itemDisplayID[ITEMSLOT_CHEST], &rec) && rec.m_geosetGroup[0]) {
+    } else if (this->m_itemDisplayID[ITEMSLOT_CHEST] && ITEM_GEOSET_RECORD(this->m_itemDisplayID[ITEMSLOT_CHEST], &rec) && rec.m_geosetGroup[0]) {
         this->m_data.m_model->SetGeometryVisible(rec.m_geosetGroup[0] + 801, rec.m_geosetGroup[0] + 801, 1);
     }
 
@@ -3700,7 +3723,7 @@ void CCharacterComponent::GeosRenderPrep() {
         }
     }
 
-    if (layer >= 7 && this->m_itemDisplayID[ITEMSLOT_SHIRT] && g_itemDisplayInfoDB.GetRecord(this->m_itemDisplayID[ITEMSLOT_SHIRT], &rec) && rec.m_geosetGroup[0]) {
+    if (layer >= 7 && this->m_itemDisplayID[ITEMSLOT_SHIRT] && ITEM_GEOSET_RECORD(this->m_itemDisplayID[ITEMSLOT_SHIRT], &rec) && rec.m_geosetGroup[0]) {
         this->m_data.m_model->SetGeometryVisible(rec.m_geosetGroup[0] + 801, rec.m_geosetGroup[0] + 801, 1);
     }
 
@@ -3708,14 +3731,14 @@ void CCharacterComponent::GeosRenderPrep() {
     bool dress = false;
     bool tabard = false;
 
-    if (this->m_itemDisplayID[ITEMSLOT_CHEST] && g_itemDisplayInfoDB.GetRecord(this->m_itemDisplayID[ITEMSLOT_CHEST], &rec) && rec.m_geosetGroup[2]) {
+    if (this->m_itemDisplayID[ITEMSLOT_CHEST] && ITEM_GEOSET_RECORD(this->m_itemDisplayID[ITEMSLOT_CHEST], &rec) && rec.m_geosetGroup[2]) {
         this->m_data.m_model->SetGeometryVisible(501, 599, 0);
         this->m_data.m_model->SetGeometryVisible(902, 999, 0);
         this->m_data.m_model->SetGeometryVisible(1100, 1199, 0);
         this->m_data.m_model->SetGeometryVisible(1300, 1399, 0);
         this->m_data.m_model->SetGeometryVisible(rec.m_geosetGroup[2] + 1301, rec.m_geosetGroup[2] + 1301, 1);
         robe = true;
-    } else if (this->m_itemDisplayID[ITEMSLOT_PANTS] && g_itemDisplayInfoDB.GetRecord(this->m_itemDisplayID[ITEMSLOT_PANTS], &rec) && rec.m_geosetGroup[2] && !(this->m_flags & 0x20)) {
+    } else if (this->m_itemDisplayID[ITEMSLOT_PANTS] && ITEM_GEOSET_RECORD(this->m_itemDisplayID[ITEMSLOT_PANTS], &rec) && rec.m_geosetGroup[2] && !(this->m_flags & 0x20)) {
         this->m_data.m_model->SetGeometryVisible(501, 599, 0);
         this->m_data.m_model->SetGeometryVisible(902, 999, 0);
         this->m_data.m_model->SetGeometryVisible(1100, 1199, 0);
@@ -3723,17 +3746,17 @@ void CCharacterComponent::GeosRenderPrep() {
         this->m_data.m_model->SetGeometryVisible(rec.m_geosetGroup[2] + 1301, rec.m_geosetGroup[2] + 1301, 1);
         dress = true;
     } else {
-        if (this->m_itemDisplayID[ITEMSLOT_BOOTS] && g_itemDisplayInfoDB.GetRecord(this->m_itemDisplayID[ITEMSLOT_BOOTS], &rec) && rec.m_geosetGroup[0]) {
+        if (this->m_itemDisplayID[ITEMSLOT_BOOTS] && ITEM_GEOSET_RECORD(this->m_itemDisplayID[ITEMSLOT_BOOTS], &rec) && rec.m_geosetGroup[0]) {
             this->m_data.m_model->SetGeometryVisible(501, 599, 0);
             this->m_data.m_model->SetGeometryVisible(901, 901, 1);
             this->m_data.m_model->SetGeometryVisible(rec.m_geosetGroup[0] + 501, rec.m_geosetGroup[0] + 501, 1);
-        } else if (this->m_itemDisplayID[ITEMSLOT_PANTS] && g_itemDisplayInfoDB.GetRecord(this->m_itemDisplayID[ITEMSLOT_PANTS], &rec) && rec.m_geosetGroup[1] && !(this->m_flags & 0x20)) {
+        } else if (this->m_itemDisplayID[ITEMSLOT_PANTS] && ITEM_GEOSET_RECORD(this->m_itemDisplayID[ITEMSLOT_PANTS], &rec) && rec.m_geosetGroup[1] && !(this->m_flags & 0x20)) {
             this->m_data.m_model->SetGeometryVisible(rec.m_geosetGroup[1] + 901, rec.m_geosetGroup[1] + 901, 1);
         } else {
             this->m_data.m_model->SetGeometryVisible(901, 901, 1);
         }
 
-        if (this->m_itemDisplayID[ITEMSLOT_TABARD] && g_itemDisplayInfoDB.GetRecord(this->m_itemDisplayID[ITEMSLOT_TABARD], &rec) && rec.m_geosetGroup[0]) {
+        if (this->m_itemDisplayID[ITEMSLOT_TABARD] && ITEM_GEOSET_RECORD(this->m_itemDisplayID[ITEMSLOT_TABARD], &rec) && rec.m_geosetGroup[0]) {
             this->m_data.m_model->SetGeometryVisible(rec.m_geosetGroup[0] + 1201, rec.m_geosetGroup[0] + 1201, 1);
             tabard = true;
         }
@@ -3748,11 +3771,11 @@ void CCharacterComponent::GeosRenderPrep() {
     }
 
     if (!robe) {
-        if (!tabard && this->m_itemDisplayID[ITEMSLOT_SHIRT] && g_itemDisplayInfoDB.GetRecord(this->m_itemDisplayID[ITEMSLOT_SHIRT], &rec) && rec.m_geosetGroup[1]) {
+        if (!tabard && this->m_itemDisplayID[ITEMSLOT_SHIRT] && ITEM_GEOSET_RECORD(this->m_itemDisplayID[ITEMSLOT_SHIRT], &rec) && rec.m_geosetGroup[1]) {
             this->m_data.m_model->SetGeometryVisible(rec.m_geosetGroup[1] + 1001, rec.m_geosetGroup[1] + 1001, 1);
         }
 
-        if (!(this->m_flags & 0x20) && this->m_itemDisplayID[ITEMSLOT_PANTS] && g_itemDisplayInfoDB.GetRecord(this->m_itemDisplayID[ITEMSLOT_PANTS], &rec) && rec.m_geosetGroup[0]) {
+        if (!(this->m_flags & 0x20) && this->m_itemDisplayID[ITEMSLOT_PANTS] && ITEM_GEOSET_RECORD(this->m_itemDisplayID[ITEMSLOT_PANTS], &rec) && rec.m_geosetGroup[0]) {
             if (rec.m_geosetGroup[0] > 2) {
                 this->m_data.m_model->SetGeometryVisible(1300, 1399, 0);
                 this->m_data.m_model->SetGeometryVisible(rec.m_geosetGroup[0] + 1101, rec.m_geosetGroup[0] + 1101, 1);
@@ -3762,15 +3785,20 @@ void CCharacterComponent::GeosRenderPrep() {
         }
     }
 
-    if (this->m_itemDisplayID[ITEMSLOT_CAPE] && g_itemDisplayInfoDB.GetRecord(this->m_itemDisplayID[ITEMSLOT_CAPE], &rec) && rec.m_geosetGroup[0]) {
+    if (this->m_itemDisplayID[ITEMSLOT_CAPE] && ITEM_GEOSET_RECORD(this->m_itemDisplayID[ITEMSLOT_CAPE], &rec) && rec.m_geosetGroup[0]) {
         this->m_data.m_model->SetGeometryVisible(1500, 1599, 0);
         this->m_data.m_model->SetGeometryVisible(rec.m_geosetGroup[0] + 1501, rec.m_geosetGroup[0] + 1501, 1);
     }
 
-    if (this->m_itemDisplayID[ITEMSLOT_BELT] && g_itemDisplayInfoDB.GetRecord(this->m_itemDisplayID[ITEMSLOT_BELT], &rec) && rec.m_geosetGroup[0]) {
+    if (this->m_itemDisplayID[ITEMSLOT_BELT] && ITEM_GEOSET_RECORD(this->m_itemDisplayID[ITEMSLOT_BELT], &rec) && rec.m_geosetGroup[0]) {
         this->m_data.m_model->SetGeometryVisible(1800, 1899, 0);
         this->m_data.m_model->SetGeometryVisible(rec.m_geosetGroup[0] + 1801, rec.m_geosetGroup[0] + 1801, 1);
     }
+
+    #if defined(WOWDECOMP_RETAIL_MODELS)
+    // Not in the original: the geosets of the items worn as Retail displays.
+    if (retailBody) RetailCharacterAfterItemGeometry(this);
+#endif
 
     SXC::Geosets::ApplyOverrides(this->m_data.m_model);  // SXC: the Geosets panel's overrides
     this->m_data.m_model->OptimizeVisibleGeometry();
@@ -4103,6 +4131,11 @@ void CCharacterComponent::AddHelm(int32_t itemVisual) {
     if (RetailCharacterWearsNoHelmet(this)) {
         return;
     }
+
+    // Not in the original (FlashWOW): a helmet worn as a Retail display brings its own model (RetailCharacter.cpp).
+    if (RetailCharacterWearsRetailItem(this, ITEMSLOT_HEAD)) {
+        return;
+    }
 #endif
 
     if (!this->GetHelmModelFilePath(rec, displayRec)) {
@@ -4326,6 +4359,13 @@ void CCharacterComponent::AddShoulders(int32_t itemVisual) {
     char rightModel[260];
     char leftTexture[260];
     char rightTexture[260];
+
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    // Not in the original (FlashWOW): shoulders worn as a Retail display bring their own models (RetailCharacter.cpp).
+    if (RetailCharacterWearsRetailItem(this, ITEMSLOT_SHOULDER)) {
+        return;
+    }
+#endif
 
     if (!this->BuildShoulderItemPaths(rec, displayRec, leftModel, rightModel, leftTexture, rightTexture)) {
         return;
