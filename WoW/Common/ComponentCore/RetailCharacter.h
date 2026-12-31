@@ -107,6 +107,9 @@ void RetailCustomizationGiveExtras(const CCharacterComponent* character, const R
 // which suited the 3.3.5 bodies; some Retail bodies are modelled larger (Tauren male 1.35x) and are sized
 // down through those scales, so the screens follow them. 1.0 for stock bodies.
 float RetailCharacterGlueScale(const CCharacterComponent* character);
+// FlashWOW: Retail's character-screen size for a client race and sex (ChrModel.CustomizeScale of its Retail body),
+// used where every race shares one scene (the Death Knight's). 1 for races without a Retail body.
+float RetailCustomizeScale(uint32_t raceId, uint32_t sexId);
 
 using RetailBodyOwner = void (*)(void* owner, CM2Model* replacement);
 void RetailCharacterSetBodyOwner(const CCharacterComponent* character, RetailBodyOwner swap, void* owner);

@@ -633,6 +633,14 @@ static int32_t Script_GetCharacterCreateZoom(lua_State* L) {
     return 1;
 }
 
+// FlashWOW: GetCharacterCreateCustomizeScale() -> Retail's character-screen size for the race and sex shown
+// (ChrModel.CustomizeScale; 1 without a Retail body), for scenes every race shares.
+static int32_t Script_GetCharacterCreateCustomizeScale(lua_State* L) {
+    const CCharacterComponent* character = CCharacterCreation::m_character;
+    lua_pushnumber(L, character ? RetailCustomizeScale(character->m_data.m_preferences.m_raceID, character->m_data.m_preferences.m_sexID) : 1.0);
+    return 1;
+}
+
 static int32_t Script_SetCharacterCreateZoom(lua_State* L) {
     if (!lua_isnumber(L, 1)) {
         luaL_error(L, "Usage: SetCharacterCreateZoom(zoom [, instant])");
@@ -778,6 +786,7 @@ static FrameScript_Method s_retailScriptFunctions[] = {
     { "SetCharacterCreateZoom", &Script_SetCharacterCreateZoom },
     { "ZoomCharacterCreateCamera", &Script_ZoomCharacterCreateCamera },
     { "SetCharacterCreateZoomTuning", &Script_SetCharacterCreateZoomTuning },
+    { "GetCharacterCreateCustomizeScale", &Script_GetCharacterCreateCustomizeScale },
     { "SetCharacterCreateFormSpacing", &Script_SetCharacterCreateFormSpacing },
     { "SetCharacterCreatePreviewGear", &Script_SetCharacterCreatePreviewGear },
     { "IsCharacterClothingHidden", &Script_IsCharacterClothingHidden },

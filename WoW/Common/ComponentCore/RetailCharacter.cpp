@@ -1573,6 +1573,13 @@ const Retail::HelmetAnchor* StockAnchor(uint32_t raceId, uint32_t sexId);
 // The glue screens' cameras were placed for the 3.3.5 bodies. A Retail body modelled much larger than its
 // 3.3.5 body (the Tauren: heads 1.35x and 1.25x as high) is drawn at the 3.3.5 body's height, measured by the
 // head bone. Bodies within 20% of it (every race but the Tauren; Gnomes are 15% taller) keep scale 1.
+float RetailCustomizeScale(uint32_t raceId, uint32_t sexId) {
+    const auto& map = RaceMap();
+    const auto race = map.find(raceId);
+    if (race == map.end()) return 1.0f;
+    return Retail::Appearance::CustomizeScale(Retail::Appearance::ChrModelFor(race->second, sexId));
+}
+
 float RetailCharacterGlueScale(const CCharacterComponent* character) {
     if (!character) return 1.0f;
     const CM2Model* model = character->m_data.m_model;

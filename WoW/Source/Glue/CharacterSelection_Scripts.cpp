@@ -16,6 +16,9 @@
 #include "WoW/Source/DB/Rec/ChrRacesRec.h"
 #include "WoW/Source/Glue/CGlueMgr.h"
 #include "WoW/Source/Glue/CharacterCreation.h"
+#if defined(WOWDECOMP_RETAIL_MODELS)
+#include "WoW/Common/ComponentCore/RetailCharacter.h"
+#endif
 #include "WoW/Source/Glue/CSimpleModelFFX.h"
 #include "WoW/Source/Glue/CharacterSelectionDisplay.h"
 #include "WoW/Source/Glue/Types.h"
@@ -345,6 +348,19 @@ static int32_t Script_SetCharacterSelectSceneSize(lua_State* L) {
 
 // STATIC: 0x00AC4378
 #if defined(WOWDECOMP_RETAIL_MODELS)
+// FlashWOW: GetCharacterSelectCustomizeScale(index) -> Retail's character-screen size for that character's race and
+// sex (ChrModel.CustomizeScale; 1 without a Retail body), for scenes every race shares (the Death Knight's).
+static int32_t Script_GetCharacterSelectCustomizeScale(lua_State* L) {
+    const int32_t index = lua_isnumber(L, 1) ? static_cast<int32_t>(lua_tonumber(L, 1)) - 1 : -1;
+    if (index < 0 || index >= static_cast<int32_t>(CCharacterSelection::s_characterList.Count())) {
+        lua_pushnumber(L, 1.0);
+        return 1;
+    }
+    const CharacterSelectionDisplay* display = CCharacterSelection::GetCharacterDisplay(index);
+    lua_pushnumber(L, RetailCustomizeScale(display->m_characterInfo.m_raceID, display->m_characterInfo.m_sexID));
+    return 1;
+}
+
 // SetCharacterSelectFormSpacing(x, y): Two Forms side by side; where the selected character's other form stands.
 static int32_t Script_SetCharacterSelectFormSpacing(lua_State* L) {
     CharacterSelectionSetFormSpacing(static_cast<float>(lua_tonumber(L, 1)), static_cast<float>(lua_tonumber(L, 2)));
@@ -369,6 +385,7 @@ static FrameScript_Method s_scriptFunctions[] = {
     { "SetCharacterSelectSceneSize", &Script_SetCharacterSelectSceneSize },
 #if defined(WOWDECOMP_RETAIL_MODELS)
     { "SetCharacterSelectFormSpacing", &Script_SetCharacterSelectFormSpacing },
+    { "GetCharacterSelectCustomizeScale", &Script_GetCharacterSelectCustomizeScale },
 #endif
 };
 

@@ -15,6 +15,9 @@ namespace Retail::Appearance
     uint32_t ChrModelFor(uint32_t retailRace, uint32_t sex);
     // The lowest Retail ChrRaces ID that uses the ChrModel (ChrRaceXChrModel), or 0.
     uint32_t RaceFor(uint32_t chrModel);
+    // FlashWOW: the size Retail's character screens draw a ChrModel at (ChrModel.CustomizeScale: small races
+    // drawn larger, large ones smaller, so every race fills a shared scene alike), or 1.
+    float CustomizeScale(uint32_t chrModel);
 
     // A customization option of a model and the choices a new character of the class may take, in
     // OrderIndex order: NPC-only choices, Transmog placeholders and choices whose ChrCustomizationReq

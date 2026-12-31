@@ -2,6 +2,8 @@
 #include "Engine/Source/Retail/Db2.h"
 #include "Engine/Source/Retail/Tables.h"
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <mutex>
 #include <unordered_map>
 
@@ -546,6 +548,16 @@ uint32_t BodyModel(uint32_t chrModel, const std::vector<uint32_t>& choices, uint
         }
     }
     return 0;
+}
+
+float CustomizeScale(uint32_t chrModel) {
+    Index& x = Ready();
+    const Row* row = x.ready && x.chrModel && chrModel ? x.chrModel->Find(chrModel) : nullptr;
+    if (!row) return 1.0f;
+    const uint32_t bits = x.chrModel->Value(*row, "CustomizeScale");
+    float scale = 0.0f;
+    std::memcpy(&scale, &bits, sizeof(scale));
+    return std::isfinite(scale) && scale > 0.1f && scale < 10.0f ? scale : 1.0f;
 }
 
 uint32_t LayoutFor(uint32_t chrModel) {
