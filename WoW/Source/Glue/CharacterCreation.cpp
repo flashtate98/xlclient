@@ -772,6 +772,15 @@ void CCharacterCreation::SetCharCustomizeModel(const char* modelName) {
     if (CCharacterCreation::m_charCustomizeFrame->m_model && CCharacterCreation::m_character->m_data.m_model) {
         CCharacterCreation::m_character->m_data.m_model->AttachToParent(CCharacterCreation::m_charCustomizeFrame->m_model, 0, nullptr, 0);
     }
+#if defined(WOWDECOMP_RETAIL_MODELS)
+    // Not in the original: FlashWOW Two Forms. The other form goes into the new scene too. It was attached only when
+    // built, so the Death Knight scene (set after the race's own) left it on the race scene, out of sight, until
+    // the race changed and it was built again.
+    if (CCharacterCreation::m_charCustomizeFrame->m_model && s_companion && s_companion->m_data.m_model) {
+        s_companion->m_data.m_model->AttachToParent(CCharacterCreation::m_charCustomizeFrame->m_model, 0, nullptr, 0);
+        CCharacterCreation::SetCharacterFacing(CCharacterCreation::m_charFacing);
+    }
+#endif
 }
 
 // VERIFY: 218e9a92 auto
