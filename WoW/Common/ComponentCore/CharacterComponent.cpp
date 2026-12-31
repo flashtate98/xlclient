@@ -528,11 +528,27 @@ int32_t CCharacterComponent::ComposeHelmModelFilePath(const ChrRacesRec* raceRec
     }
 
     const char* chosen = candidates[0];
+    bool found = false;
 
     for (uint32_t i = 0; i < count; i++) {
         if (RetailCharacterHelmFileExists(candidates[i])) {
             chosen = candidates[i];
+            found = true;
             break;
+        }
+    }
+
+    // FlashWOW: Blizzard's own files ("Original\\") have no helmet for a race of ours (the Naga helmets live in the patch
+    // folders): then the helmet is looked up as before, and its texture follows it (AddHelm).
+    constexpr size_t kOriginal = sizeof("Original\\") - 1;
+    if (!found && !_strnicmp(path, "Original\\", kOriginal)) {
+        chosen = candidates[0] + kOriginal;
+
+        for (uint32_t i = 0; i < count; i++) {
+            if (RetailCharacterHelmFileExists(candidates[i] + kOriginal)) {
+                chosen = candidates[i] + kOriginal;
+                break;
+            }
         }
     }
 
@@ -4153,7 +4169,9 @@ void CCharacterComponent::AddHelm(int32_t itemVisual) {
         return;
     }
 
-    strcpy(s_buffer, ITEM_FOLDER(this, displayRec->m_id, "Item\\ObjectComponents\\Head\\"));
+    // FlashWOW: the texture comes from where the helmet model did (Blizzard's own files, or the patch folders).
+    strcpy(s_buffer, _strnicmp(s_path, "Original\\", sizeof("Original\\") - 1) ? "Item\\ObjectComponents\\Head\\"
+        : "Original\\Item\\ObjectComponents\\Head\\");
     strcat(s_buffer, displayRec->m_modelTexture[0]);
     strcat(s_buffer, ".blp");
     strcpy(s_pathEnd2, s_buffer);
