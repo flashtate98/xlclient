@@ -8,6 +8,7 @@
 #include "Engine/Source/BlizzardCore/Source/Packages/iounit/IOUnitContainer.h"
 #include "Engine/Source/BlizzardCore/Source/Packages/Mopaq/IOMpqUnit.h"
 #include "Engine/Source/BlizzardCore/Source/Packages/Mopaq/MPQEncrypt.h"
+#include "SXC/Profiler/Profiler.h"  // FlashWOW: the MPQ open's profiler rows
 #include "Engine/Source/BlizzardCore/Source/Packages/Mopaq/MPQGlobals.h"
 #include "Engine/Source/BlizzardCore/Source/Packages/Mopaq/SFile.h"
 #include "Engine/Source/BlizzardCore/Source/Packages/Mopaq/SFileArchives.h"
@@ -102,9 +103,21 @@ int32_t Blizzard::Mopaq::SFileOpenFileEx(System_SFile::ARCHIVEREC* handle, const
     uint32_t error = 104;
     uint32_t blockIndex;
     char path[260];
-    int32_t found = GetFileBlockEntry(handle, name, md5, flags, nullptr, &archive, &blockIndex, nullptr, path);
+    // FlashWOW: profiler rows for the open's two shared steps (Dec 31: 140 us an MPQ open with no disk read in it):
+    // the entry looked up (the archive list's lock, the hash tables) and the stock debug line, which takes the log
+    // system's lock even though its log is off.
+    static const int s_rowLookup = SXC::Profiler::Register("loading: files opened: in MPQs: entry looked up", SXC::Profiler::kCpuOnly);
+    static const int s_rowLog = SXC::Profiler::Register("loading: files opened: in MPQs: debug log line", SXC::Profiler::kCpuOnly);
+    int32_t found;
+    {
+        SXC::Profiler::Scope sxcLookup(s_rowLookup);
+        found = GetFileBlockEntry(handle, name, md5, flags, nullptr, &archive, &blockIndex, nullptr, path);
+    }
 
-    Blizzard::Log::Printf(3, "Logs/Profiling_File_SFileOpenFileEx.log", "%s\n", name);
+    {
+        SXC::Profiler::Scope sxcLog(s_rowLog);
+        Blizzard::Log::Printf(3, "Logs/Profiling_File_SFileOpenFileEx.log", "%s\n", name);
+    }
 
     switch (found) {
         case 0:
