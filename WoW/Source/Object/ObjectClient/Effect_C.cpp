@@ -1,6 +1,7 @@
 #include "Effect_C.h"
 #include <cstring>
 #include <memory>
+#include <random>
 #include <unordered_map>
 #include <vector>
 #include "Engine/Source/Storm/H/storm.h"
@@ -1409,7 +1410,10 @@ static int32_t KitSoundFor(const CEffect* effect) {
 //
 // DBFilesClient\SpellVisualKitSounds.dbc: ID, Name (a string, for people: what the row is), SpellVisualKitID,
 // SoundEntriesID, Flags (0 for now), DelayMs (after the kit starts: a footfall in its animation), FadeInMs, FadeOutMs (a
-// looping sound's, as the kit ends; else the kits' 150), Reserved1, Reserved2 (for the caster's race and sex, later: 0). Optional, and not one of the
+// looping sound's, as the kit ends; else the kits' 150), Voice, ChancePercent. Voice (FlashWOW race shouts): instead of
+// SoundEntriesID (0), the line of the casting player's own voice (RaceVoiceSounds.dbc, by the race shown and the voice's
+// sex): 1 battle shout, 2 charge, 3 melee wind-up, 4 caster wind-up, 5 caster release, 6 taunt; only players voice
+// them. ChancePercent: how often the row plays, 1-99 (0 or 100: always), each client rolling its own. Optional, and not one of the
 // client's own tables (DBClient.cpp's list is the original client's, which WarcraftXL core binds by address): read
 // here, once, the first time a kit plays its sounds. Without the file, kits play only their own sound.
 class SpellVisualKitSoundsRec {
@@ -1426,7 +1430,8 @@ class SpellVisualKitSoundsRec {
     /* 0014 */ int32_t m_delayMs;
     /* 0018 */ int32_t m_fadeInMs;
     /* 001C */ int32_t m_fadeOutMs;
-    /* 0020 */ int32_t m_reserved [2];
+    /* 0020 */ int32_t m_voice;
+    /* 0024 */ int32_t m_chancePercent;
 
     static const char* GetFilename() {
         return "DBFilesClient\\SpellVisualKitSounds.dbc";
@@ -1438,7 +1443,7 @@ class SpellVisualKitSoundsRec {
         read &= SFileReadFile(file, &nameOfs, sizeof(nameOfs), nullptr, nullptr, 0) ? 1 : 0;
 
         for (int32_t* field : { &this->m_spellVisualKitID, &this->m_soundEntriesID, &this->m_flags, &this->m_delayMs,
-            &this->m_fadeInMs, &this->m_fadeOutMs, &this->m_reserved[0], &this->m_reserved[1] }) {
+            &this->m_fadeInMs, &this->m_fadeOutMs, &this->m_voice, &this->m_chancePercent }) {
             read &= SFileReadFile(file, field, sizeof(*field), nullptr, nullptr, 0) ? 1 : 0;
         }
 
@@ -1447,11 +1452,68 @@ class SpellVisualKitSoundsRec {
     }
 };
 
+// Not in the original: FlashWOW race shouts. Each race's voice lines, by the voice's sex (the battle shout, charge and
+// wind-ups a kit asks for: SpellVisualKitSounds.dbc's Voice). DBFilesClient\RaceVoiceSounds.dbc: ID, RaceID, then a male
+// and a female SoundEntriesID for each line in Voice order: BattleShout, Charge, MeleeWindup, CasterWindup, CasterRelease,
+// Taunt (0: none). Optional, read like SpellVisualKitSounds.dbc. Retail keeps these with each body's CreatureSoundData
+// (WindupSoundID, WindupCriticalSoundID for the caster's, ChargeSoundID, BattleShoutSoundID, TauntSoundID).
+static constexpr int32_t kVoiceLines = 6;
+
+class RaceVoiceSoundsRec {
+    public:
+    static const int32_t s_numColumns = 2 + kVoiceLines * 2;
+    static const int32_t s_rowSize = s_numColumns * 4;
+    static const bool s_generatedID = false;
+
+    /* 0000 */ int32_t m_id;
+    /* 0004 */ int32_t m_raceID;
+    /* 0008 */ int32_t m_soundID[kVoiceLines][2];  // [line][sex]
+
+    static const char* GetFilename() {
+        return "DBFilesClient\\RaceVoiceSounds.dbc";
+    }
+
+    bool Read(SFileImpl* file, const char*) {
+        return SFileReadFile(file, &this->m_id, s_rowSize, nullptr, nullptr, 0) != 0;
+    }
+};
+
+// The voice line's sound for a race and sex, or 0.
+static int32_t RaceVoiceSound(uint32_t race, uint32_t sex, int32_t voice) {
+    static std::unordered_map<uint32_t, const RaceVoiceSoundsRec*> s_byRace;
+    static bool s_built = false;
+
+    if (!s_built) {
+        s_built = true;
+        static WowClientDB<RaceVoiceSoundsRec> s_db;
+        SFileImpl* file = nullptr;
+
+        if (SFile::OpenEx(nullptr, RaceVoiceSoundsRec::GetFilename(), 0x20000, &file)) {
+            SFileCloseFile(file);
+            s_db.Load(__FILE__, __LINE__);
+        }
+
+        for (int32_t i = 0; i < s_db.m_numRecords; i++) {
+            s_byRace[static_cast<uint32_t>(s_db.m_records[i].m_raceID)] = &s_db.m_records[i];
+        }
+    }
+
+    const auto found = s_byRace.find(race);
+
+    if (found == s_byRace.end() || voice < 1 || voice > kVoiceLines || sex > 1) {
+        return 0;
+    }
+
+    return found->second->m_soundID[voice - 1][sex];
+}
+
 struct KitExtraSound {
-    int32_t soundId;
+    int32_t soundId;        // 0 for a voice line
     uint32_t delayMs;
     float fadeIn;           // seconds
     float fadeOut;
+    int32_t voice;          // FlashWOW race shouts: the line of the caster's voice (RaceVoiceSound), 0 for soundId
+    int32_t chancePercent;  // 1-99, else always
 };
 
 struct KitExtraSoundObject {
@@ -1486,11 +1548,14 @@ static const std::vector<KitExtraSound>* KitExtraSounds(int32_t kitId) {
         for (int32_t i = 0; i < s_db.m_numRecords; i++) {
             const SpellVisualKitSoundsRec* rec = &s_db.m_records[i];
 
-            if (rec->m_spellVisualKitID > 0 && rec->m_soundEntriesID > 0) {
-                s_kitExtraSounds[rec->m_spellVisualKitID].push_back({ rec->m_soundEntriesID,
+            const bool voice = rec->m_voice >= 1 && rec->m_voice <= kVoiceLines;
+
+            if (rec->m_spellVisualKitID > 0 && (rec->m_soundEntriesID > 0 || voice)) {
+                s_kitExtraSounds[rec->m_spellVisualKitID].push_back({ voice ? 0 : rec->m_soundEntriesID,
                     static_cast<uint32_t>(rec->m_delayMs > 0 ? rec->m_delayMs : 0),
                     rec->m_fadeInMs > 0 ? rec->m_fadeInMs / 1000.0f : 0.0f,
-                    rec->m_fadeOutMs > 0 ? rec->m_fadeOutMs / 1000.0f : kKitSoundStopFade });
+                    rec->m_fadeOutMs > 0 ? rec->m_fadeOutMs / 1000.0f : kKitSoundStopFade,
+                    voice ? rec->m_voice : 0, rec->m_chancePercent });
             }
         }
     }
@@ -1499,10 +1564,35 @@ static const std::vector<KitExtraSound>* KitExtraSounds(int32_t kitId) {
     return found != s_kitExtraSounds.end() ? &found->second : nullptr;
 }
 
+// FlashWOW race shouts: the voice line's sound for the player the kit plays on (the caster, for its precast and cast kits),
+// by the race shown (a Gilnean or Visage its own, a disguise its look's: GetDisplayRace) and the voice's sex. 0 for
+// anyone else, or a race without that line.
+static int32_t VoiceSoundFor(const CEffect* effect, int32_t voice) {
+    const WOWGUID guid = effect->m_targetGuid ? effect->m_targetGuid : effect->m_sourceGuid;
+    CGUnit_C* unit = guid ? static_cast<CGUnit_C*>(ClntObjMgrObjectPtr(guid, TYPE_PLAYER, __FILE__, __LINE__)) : nullptr;
+    return unit ? RaceVoiceSound(unit->GetDisplayRace(), unit->GetVoiceSex(), voice) : 0;
+}
+
 static void StartExtraKitSound(CEffect* effect, const KitExtraSound& sound) {
+    const int32_t soundId = sound.voice ? VoiceSoundFor(effect, sound.voice) : sound.soundId;
+
+    if (soundId <= 0) {
+        return;
+    }
+
     KitExtraSoundObject played { std::make_unique<SE2SoundKitObject>(), sound.fadeOut };
-    effect->PlayKitSound(sound.soundId, played.object.get(), sound.fadeIn, true);
+    effect->PlayKitSound(soundId, played.object.get(), sound.fadeIn, true);
     s_kitExtraSoundObjects[effect].push_back(std::move(played));
+}
+
+// A row with a chance plays that often (FlashWOW: a caster's occasional wind-up).
+static bool RollKitSoundChance(int32_t percent) {
+    if (percent <= 0 || percent >= 100) {
+        return true;
+    }
+
+    static std::mt19937 s_random(std::random_device {}());
+    return static_cast<int32_t>(s_random() % 100) < percent;
 }
 
 static void PlayExtraKitSounds(CEffect* effect) {
@@ -1513,6 +1603,10 @@ static void PlayExtraKitSounds(CEffect* effect) {
     }
 
     for (const KitExtraSound& sound : *sounds) {
+        if (!RollKitSoundChance(sound.chancePercent)) {
+            continue;
+        }
+
         if (sound.delayMs) {
             s_kitExtraSoundsPending[effect].push_back({ sound, FrameTime::s_curTimeMs + sound.delayMs });
         } else {
