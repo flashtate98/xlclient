@@ -1426,13 +1426,28 @@ bool WearerOf(const CCharacterComponent* character, Wearer& wearer) {
     wearer.race = static_cast<int32_t>(retailRace);
     wearer.sex = static_cast<int32_t>(prefs.m_sexID);
     wearer.classId = static_cast<int32_t>(prefs.m_classId);
+    // Each list: first the races sharing the wearer's body (Pandaren 25 and 26 wear race 24's pieces, the Alliance
+    // Earthen 85 race 84's), then its own kind of fallback, then the other two (a female Mag'har has no model fallback,
+    // only a helmet one, to the Orc female).
     static std::map<uint32_t, std::array<std::vector<int32_t>, 3>> fallbacks;
-    auto found = fallbacks.find(wearer.chrModel);
-    if (found == fallbacks.end())
-        found = fallbacks.emplace(wearer.chrModel, std::array<std::vector<int32_t>, 3>{
-            FallbackRaces(wearer.chrModel, "ModelFallbackChrModelID"),
-            FallbackRaces(wearer.chrModel, "TextureFallbackChrModelID"),
-            FallbackRaces(wearer.chrModel, "HelmVisFallbackChrModelID")}).first;
+    const uint32_t key = wearer.chrModel * 1000u + static_cast<uint32_t>(wearer.race);
+    auto found = fallbacks.find(key);
+    if (found == fallbacks.end()) {
+        const auto model = FallbackRaces(wearer.chrModel, "ModelFallbackChrModelID");
+        const auto texture = FallbackRaces(wearer.chrModel, "TextureFallbackChrModelID");
+        const auto helmet = FallbackRaces(wearer.chrModel, "HelmVisFallbackChrModelID");
+        const auto shared = static_cast<int32_t>(Retail::Appearance::RaceFor(wearer.chrModel));
+        const auto Join = [&](std::initializer_list<const std::vector<int32_t>*> parts) {
+            std::vector<int32_t> out;
+            if (shared && shared != wearer.race) out.push_back(shared);
+            for (const auto* part : parts)
+                for (const int32_t race : *part)
+                    if (race != wearer.race && std::find(out.begin(), out.end(), race) == out.end()) out.push_back(race);
+            return out;
+        };
+        found = fallbacks.emplace(key, std::array<std::vector<int32_t>, 3>{
+            Join({&model, &helmet, &texture}), Join({&texture, &model, &helmet}), Join({&helmet, &model, &texture})}).first;
+    }
     wearer.modelFallback = found->second[0];
     wearer.textureFallback = found->second[1];
     wearer.helmetFallback = found->second[2];
