@@ -39,6 +39,7 @@
 #include "WoW/Source/DB/DBClient/DBClient.h"
 #include "WoW/Source/Object/ObjectClient/Types.h"
 #if defined(WOWDECOMP_RETAIL_MODELS)
+#include "Engine/Source/BlizzardCore/Source/System/Log/Log.h"  // FlashWOW: Logs\SkinParents.log
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -61,15 +62,34 @@ std::atomic<size_t> s_skinParentCount{0};   // lets every other model skip the l
 // The socket Retail customization collections hang on (RetailCharacter.cpp's kCollectionSocket): no
 // model has an attachment with this ID, so they attach to the root.
 constexpr uint32_t kCollectionSocket = 0xFFFFFFFEu;
+// FlashWOW: and the one Retail item models skinned to the body hang on (RetailCharacter.cpp's kItemCollectionSocket).
+constexpr uint32_t kItemCollectionSocket = 0xFFFFFFFDu;
+
+bool FollowsBodySkeleton(const CM2Model* child) {
+    return child->m_attachmentId == kCollectionSocket || child->m_attachmentId == kItemCollectionSocket;
+}
+
+// FlashWOW: a piece whose bones did not match its body's, by the two models' data: not tried again every frame until
+// one of them changes (under s_skinParentMutex).
+std::map<const CM2Model*, std::pair<const M2Data*, const M2Data*>> s_failedSkinParents;
 
 void ClearSkinParents(CM2Model* model) {
-    if (!s_skinParentCount.load(std::memory_order_relaxed)) return;
+    if (!s_skinParentCount.load(std::memory_order_relaxed) && s_failedSkinParents.empty()) return;
     std::lock_guard<std::mutex> lock(s_skinParentMutex);
     for (auto it = s_skinParents.begin(); it != s_skinParents.end();) {
         if (it->first == model || it->second.parent == model) it = s_skinParents.erase(it);
         else ++it;
     }
     s_skinParentCount = s_skinParents.size();
+    s_failedSkinParents.erase(model);
+}
+
+// FlashWOW: why a binding was let go (Logs\SkinParents.log, at most 300 lines a session), to find what drops them.
+void LogSkinParentDropped(const CM2Model* child, const CM2Model* parent, const char* why) {
+    static std::atomic<int> s_lines{0};
+    if (s_lines.fetch_add(1) >= 300) return;
+    Blizzard::Log::Printf(1, "Logs/SkinParents.log", "dropped %s from %s: %s\n",
+        child->m_shared ? child->m_shared->m_fileName : "?", parent && parent->m_shared ? parent->m_shared->m_fileName : "?", why);
 }
 
 bool SameSkinPivot(const C3Vector& a, const C3Vector& b) {
@@ -103,12 +123,29 @@ void ClearBoneAdjustments(CM2Model* model) {
 void CopySkinParentPose(CM2Model* child) {
     // A collection that is not following its body yet (a copy made for a model frame such as the
     // character pane, or one whose body finished loading after it) binds as soon as both are ready.
-    if (child->m_attachmentId == kCollectionSocket && child->m_attachParent && (child->m_fFlags & 0x40000) &&
-        !child->HasSkinParent(child->m_attachParent)) {
-        // Mid-animation: keep the frame stamp SetSkinParent would rewind; the pose is copied below.
-        const uint32_t stamp = child->m_frameStamp;
-        child->SetSkinParent(child->m_attachParent);
-        child->m_frameStamp = stamp;
+    // FlashWOW: Retail item models too. A binding let go below (its body reloaded, swapped or not ready that frame)
+    // was only made again when the character's gear was next applied: until then the pieces stood in their own
+    // rest pose beside the body (Dec 31, a Tauren in Orgrimmar).
+    CM2Model* const attached = child->m_attachParent;
+    if (FollowsBodySkeleton(child) && attached && (child->m_fFlags & 0x40000) && (child->m_fFlags & 1) &&
+        (attached->m_fFlags & 1) && child->m_shared && attached->m_shared && child->m_boneMatrices &&
+        attached->m_boneMatrices && !child->HasSkinParent(attached)) {
+        const std::pair<const M2Data*, const M2Data*> datas(child->m_shared->m_data, attached->m_shared->m_data);
+        bool failedBefore;
+        {
+            std::lock_guard<std::mutex> lock(s_skinParentMutex);
+            const auto failed = s_failedSkinParents.find(child);
+            failedBefore = failed != s_failedSkinParents.end() && failed->second == datas;
+        }
+        if (!failedBefore) {
+            // Mid-animation: keep the frame stamp SetSkinParent would rewind; the pose is copied below.
+            const uint32_t stamp = child->m_frameStamp;
+            const bool bound = child->SetSkinParent(attached);
+            child->m_frameStamp = stamp;
+            std::lock_guard<std::mutex> lock(s_skinParentMutex);
+            if (bound) s_failedSkinParents.erase(child);
+            else s_failedSkinParents[child] = datas;
+        }
     }
     if (!s_skinParentCount.load(std::memory_order_relaxed)) return;
     std::lock_guard<std::mutex> lock(s_skinParentMutex);
@@ -120,6 +157,15 @@ void CopySkinParentPose(CM2Model* child) {
         !(child->m_fFlags & 0x40000) || !(parent->m_fFlags & 1) ||
         !child->m_shared || !parent->m_shared || child->m_shared->m_data != binding.childData ||
         parent->m_shared->m_data != binding.parentData || !child->m_boneMatrices || !parent->m_boneMatrices) {
+        LogSkinParentDropped(child, parent,
+            child->m_attachParent != parent ? "attached elsewhere (body swapped?)" :
+            child->m_attachmentIndex != 0xFFFF ? "attachment index changed" :
+            !(child->m_fFlags & 0x40000) ? "no longer attached" :
+            !(parent->m_fFlags & 1) ? "body not loaded" :
+            !child->m_shared || !parent->m_shared ? "a model without its file" :
+            child->m_shared->m_data != binding.childData ? "piece's model data changed" :
+            parent->m_shared->m_data != binding.parentData ? "body's model data changed" :
+            !child->m_boneMatrices ? "piece's bones not ready" : "body's bones not ready");
         s_skinParents.erase(found);
         s_skinParentCount = s_skinParents.size();
         return;
