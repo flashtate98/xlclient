@@ -2929,6 +2929,10 @@ void RetailCharacterShutdown() {
     s_composedTextureOrder.clear();
     s_tintedTextures.clear();
     s_tintedTextureOrder.clear();
+    // FlashWOW: the Retail item textures and models, while the graphics device is still up (freed at exit, after
+    // it, they crashed in TextureFreeGxTex).
+    s_itemTextures.clear();
+    s_itemModels.clear();
     s_armsSkins.clear();
     s_armsSkinOrder.clear();
     s_armsStarted.clear();
