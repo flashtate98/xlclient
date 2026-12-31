@@ -1004,7 +1004,18 @@ void System_SFile2::BuildFileSystemHash() {
 
 // VERIFY: f3281a6b manual
 // OFFSET: 0x00424780
+// FlashWOW: "Original\\<path>": <path> as the base MPQs hold it (Blizzard::Mopaq::ArchivesOnlyScope), or null.
+static const char* OriginalFileName(const char* name) {
+    constexpr char kPrefix[] = "Original\\";
+    return name && !_strnicmp(name, kPrefix, sizeof(kPrefix) - 1) ? name + sizeof(kPrefix) - 1 : nullptr;
+}
+
 bool System_SFile2::FindFile(const char* name, char* path, uint32_t size, uint32_t flags, SFILE_TYPE* type, System_SFile::ARCHIVEREC** archive) {
+    if (const char* original = OriginalFileName(name)) {
+        Blizzard::Mopaq::ArchivesOnlyScope scope;
+        return FindFile(original, path, size, flags & ~3u, type, archive);
+    }
+
 #if defined(WOWDECOMP_RETAIL_MODELS)
     // Not in the original: Retail model files are served from memory (SFILE_RETAIL) by OpenEx.
     if (Retail::Source().Handles(name)) {
@@ -1033,11 +1044,16 @@ bool System_SFile2::FindFile(const char* name, char* path, uint32_t size, uint32
 
     flags |= s_directAccess;
 
+    // FlashWOW: Blizzard's own file: no loose copies on disk (the file hash), only the archives.
+    if (Blizzard::Mopaq::ArchivesOnly()) {
+        flags &= ~3u;
+    }
+
     if (archive) {
         *archive = nullptr;
     }
 
-    if (s_useOldFindFile || (name[0] == '\\' && name[1] == '\\') || name[1] == ':') {
+    if (!Blizzard::Mopaq::ArchivesOnly() && (s_useOldFindFile || (name[0] == '\\' && name[1] == '\\') || name[1] == ':')) {
         return OldFindFile(name, path, size, flags, type);
     }
 
@@ -1170,6 +1186,14 @@ int32_t STORMAPI SFile::OpenEx(SArchive* archive, const char* name, uint32_t fla
     }
 
     Blizzard::File::SetLastErrorStack(nullptr);
+
+    // FlashWOW: "Original\\<path>" opens <path> from the base MPQs only (FindFile above).
+    if (!archive) {
+        if (const char* original = OriginalFileName(name)) {
+            Blizzard::Mopaq::ArchivesOnlyScope scope;
+            return SFile::OpenEx(nullptr, original, flags & ~3u, result);
+        }
+    }
 
 #if defined(WOWDECOMP_RETAIL_MODELS)
     // Not in the original: a Retail model, or a file it references, is read from the archives and

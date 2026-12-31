@@ -1792,10 +1792,23 @@ namespace {
     }
 }
 
+namespace {
+    thread_local int t_archivesOnly = 0;
+}
+
+Blizzard::Mopaq::ArchivesOnlyScope::ArchivesOnlyScope() { ++t_archivesOnly; }
+Blizzard::Mopaq::ArchivesOnlyScope::~ArchivesOnlyScope() { --t_archivesOnly; }
+bool Blizzard::Mopaq::ArchivesOnly() { return t_archivesOnly > 0; }
+
 // VERIFY: 962c3879 manual
 // OFFSET: 0x0045F7D0
 int32_t FindFileInOneArchive(System_SFile::ARCHIVEREC* archive, const char* name, const uint64_t& hash, const Blizzard::Util::Digest<16>& md5, uint32_t flags, System_SFile::FileLookup* lookup) {
     if (!(flags & 0x10) && (archive->m_externalRefs.m_value <= 0 || archive->unk_0200 > 0)) {
+        return 0;
+    }
+
+    // FlashWOW: a lookup for Blizzard's own file (ArchivesOnlyScope) passes over the folder patches (no archive file).
+    if (t_archivesOnly > 0 && !archive->m_file) {
         return 0;
     }
 

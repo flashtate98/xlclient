@@ -273,6 +273,18 @@ struct ArchiveOptions {
     /* 0009 */ uint8_t unused_0009[3];
 };
 
+// FlashWOW: while one of these is alive on a thread, file lookups on that thread search only the real archives (the
+// base MPQs), passing over loose files and folder patches. "Original\\<path>" opens <path> this way (SFile2-Core.cpp):
+// the bodies that keep a 3.3.5 item's look (Naga, Broken) read Blizzard's own files, not the copies retroported for the
+// Retail bodies in the patch folders.
+struct ArchivesOnlyScope {
+    ArchivesOnlyScope();
+    ~ArchivesOnlyScope();
+    ArchivesOnlyScope(const ArchivesOnlyScope&) = delete;
+    ArchivesOnlyScope& operator=(const ArchivesOnlyScope&) = delete;
+};
+bool ArchivesOnly();
+
 bool SFileCloseArchive(System_SFile::ARCHIVEREC* handle);
 bool SFileCreateArchive(const char* path, int32_t priority, uint32_t userDataSize, System_SFile::ARCHIVEREC** result, const ArchiveOptions* options);
 bool SFileEnableDirectAccess(uint32_t enable);

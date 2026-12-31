@@ -56,6 +56,9 @@ void RetailCharacterAfterItemGeometry(CCharacterComponent* character);
 bool RetailCharacterWearsRetailItem(const CCharacterComponent* character, uint32_t slot);
 // Whether the stock geoset pass is to read no geoset groups from this display (a Retail display on a Retail body).
 bool RetailCharacterIgnoresItemGeosets(const CCharacterComponent* character, uint32_t displayId);
+// Whether a linked display's 3.3.5 files are read from the base MPQs for this character ("Original\\" paths): a race with
+// no Retail body (Naga, Broken) keeps the 3.3.5 look, in Blizzard's own files rather than the patch folders' retroports.
+bool RetailCharacterReadsOriginalFiles(const CCharacterComponent* character, uint32_t displayId);
 
 // Live helmet tuning: replaces the helmets.csv row for the character's race and sex for this session and
 // refits its helmet now. Returns the row ("race;sex;scale;x;y;z") to paste into helmets.csv to keep it.

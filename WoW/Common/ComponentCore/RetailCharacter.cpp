@@ -3541,4 +3541,12 @@ bool RetailCharacterIgnoresItemGeosets(const CCharacterComponent* character, uin
     return RetailModelOf(character, retailRace) != 0;
 }
 
+bool RetailCharacterReadsOriginalFiles(const CCharacterComponent* character, uint32_t displayId) {
+    if (!character || !displayId) return false;
+    const auto& links = RetailDisplayLinks();
+    if (!links.count(displayId)) return false;
+    // A race with no Retail body (not in Data\\Retail\\races.csv): Naga, Broken.
+    return !RaceMap().count(character->m_data.m_preferences.m_raceID);
+}
+
 #endif

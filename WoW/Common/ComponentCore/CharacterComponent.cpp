@@ -254,10 +254,21 @@ static int32_t CopyStringToBuffer(const char* src, char* dst) {
     return 1;
 }
 
+#if defined(WOWDECOMP_RETAIL_MODELS)
+// FlashWOW: a 3.3.5 display linked to a Retail one (ItemDisplayInfoRetail.dbc), on a body that keeps the 3.3.5 look
+// (Naga, Broken), reads Blizzard's own files from the base MPQs ("Original\\", SFile2-Core.cpp): the patch folders' copies
+// of them were retroported for the Retail bodies and sit wrong on the old ones.
+#define ITEM_FOLDER(character, displayId, folder) \
+    (RetailCharacterReadsOriginalFiles((character), (displayId)) ? "Original\\" folder : folder)
+#else
+#define ITEM_FOLDER(character, displayId, folder) folder
+#endif
+
 // VERIFY: 576ded8c auto
 // OFFSET: 0x004E6FB0
 HTEXTURECACHE CCharacterComponent::LoadItemComponentTexture(const ItemDisplayInfoRec* displayRec, COMPONENT_SECTIONS section) {
-    SStrPrintf(s_path, sizeof(s_path), "Item\\TextureComponents\\%s\\%s_%s.blp", s_componentSections[section], displayRec->m_texture[section], s_fileDecorations[2]);
+    SStrPrintf(s_path, sizeof(s_path), "%s%s\\%s_%s.blp", ITEM_FOLDER(this, displayRec->m_id, "Item\\TextureComponents\\"),
+        s_componentSections[section], displayRec->m_texture[section], s_fileDecorations[2]);
 
     if (!SFile::FileExists(s_path)) {
         s_path[strlen(s_path) - 5] = s_fileDecorations[this->m_data.m_preferences.m_sexID][0];
@@ -476,7 +487,7 @@ void CCharacterComponent::ApplyMonsterGeosets(CM2Model* model, const CreatureDis
 // OFFSET: 0x004E7800
 int32_t CCharacterComponent::ComposeHelmModelFilePath(const ChrRacesRec* raceRec, const ItemDisplayInfoRec* displayRec, char* buffer, uint32_t size) {
     char path[260];
-    strcpy(path, "Item\\ObjectComponents\\Head\\");
+    strcpy(path, ITEM_FOLDER(this, displayRec->m_id, "Item\\ObjectComponents\\Head\\"));
     strcat(path, displayRec->m_modelName[0]);
 
     char* ext = &path[strlen(path)];
@@ -4142,7 +4153,7 @@ void CCharacterComponent::AddHelm(int32_t itemVisual) {
         return;
     }
 
-    strcpy(s_buffer, "Item\\ObjectComponents\\Head\\");
+    strcpy(s_buffer, ITEM_FOLDER(this, displayRec->m_id, "Item\\ObjectComponents\\Head\\"));
     strcat(s_buffer, displayRec->m_modelTexture[0]);
     strcat(s_buffer, ".blp");
     strcpy(s_pathEnd2, s_buffer);
@@ -4282,12 +4293,12 @@ int32_t CCharacterComponent::BuildShoulderItemPaths(ItemDisplayInfoRec& rec, con
     displayRec = &rec;
 
     if (*rec.m_modelName[0]) {
-        strcpy(s_buffer, "Item\\ObjectComponents\\Shoulder\\");
+        strcpy(s_buffer, ITEM_FOLDER(this, displayRec->m_id, "Item\\ObjectComponents\\Shoulder\\"));
         strcat(s_buffer, displayRec->m_modelName[0]);
         strcpy(leftModel, s_buffer);
 
         if (leftTexture) {
-            strcpy(s_buffer, "Item\\ObjectComponents\\Shoulder\\");
+            strcpy(s_buffer, ITEM_FOLDER(this, displayRec->m_id, "Item\\ObjectComponents\\Shoulder\\"));
             strcat(s_buffer, displayRec->m_modelTexture[0]);
             strcat(s_buffer, ".blp");
             strcpy(leftTexture, s_buffer);
@@ -4295,12 +4306,12 @@ int32_t CCharacterComponent::BuildShoulderItemPaths(ItemDisplayInfoRec& rec, con
     }
 
     if (*displayRec->m_modelName[1]) {
-        strcpy(s_buffer, "Item\\ObjectComponents\\Shoulder\\");
+        strcpy(s_buffer, ITEM_FOLDER(this, displayRec->m_id, "Item\\ObjectComponents\\Shoulder\\"));
         strcat(s_buffer, displayRec->m_modelName[1]);
         strcpy(rightModel, s_buffer);
 
         if (rightTexture) {
-            strcpy(s_buffer, "Item\\ObjectComponents\\Shoulder\\");
+            strcpy(s_buffer, ITEM_FOLDER(this, displayRec->m_id, "Item\\ObjectComponents\\Shoulder\\"));
             strcat(s_buffer, displayRec->m_modelTexture[1]);
             strcat(s_buffer, ".blp");
             strcpy(rightTexture, s_buffer);
@@ -5828,7 +5839,7 @@ void CCharacterComponent::AddCape() {
         return;
     }
 
-    strcpy(s_buffer, "Item\\ObjectComponents\\Cape\\");
+    strcpy(s_buffer, ITEM_FOLDER(this, rec.m_id, "Item\\ObjectComponents\\Cape\\"));
     strcat(s_buffer, rec.m_modelTexture[0]);
     strcat(s_buffer, ".blp");
     strcpy(s_pathEnd, s_buffer);
