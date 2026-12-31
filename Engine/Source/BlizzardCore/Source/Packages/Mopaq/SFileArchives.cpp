@@ -28,7 +28,8 @@
 #include "Engine/Source/BlizzardCore/Source/Packages/Util/SBig.h"
 #include "Engine/Source/BlizzardCore/Source/System/Debug/Debug.h"
 #include "Engine/Source/BlizzardCore/Source/System/Debug/ErrorStack.h"
-#include "SXC/Profiler/Profiler.h"  // FlashWOW: the loose-file checks' profiler row
+#include "SXC/Profiler/Profiler.h"  // FlashWOW: the loose-file checks' profiler rows
+#include "Engine/Source/BlizzardCore/Source/Packages/Mopaq/SFileKinds.h"
 #include "Engine/Source/BlizzardCore/Source/System/File/File.h"
 #include "Engine/Source/BlizzardCore/Source/System/Memory/MemoryStorm.h"
 #include "Engine/Source/BlizzardCore/Source/System/Process/Process.h"
@@ -1537,10 +1538,10 @@ bool System_SFile::CheckFileExistsOnDisk(const char* name, uint32_t flags, char*
         return false;
     }
 
-    // FlashWOW: a profiler row (main thread only; nothing while the profiler is off): the loose-file checks an open makes
-    // on disk, its "draws" counting them.
-    static const int s_row = SXC::Profiler::Register("loading: files opened: loose-file checks on disk", SXC::Profiler::kCpuOnly);
-    SXC::Profiler::Scope sxcRow(s_row);
+    // FlashWOW: profiler rows (main thread only; nothing while the profiler is off): the loose-file checks an open makes
+    // on disk, their "draws" counting them, by kind of file (SFileKinds.h).
+    static const Blizzard::Mopaq::Kinds::Rows s_rows("loading: files opened: loose-file checks on disk");
+    SXC::Profiler::Scope sxcRow(s_rows.For(name));
     SXC::Profiler::CountDraw(0);
 
     if (!result) {

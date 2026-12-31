@@ -7,6 +7,7 @@
 #include "Engine/Source/BlizzardCore/Source/Packages/Mopaq/IOMpqUnit.h"
 #include "Engine/Source/BlizzardCore/Source/Packages/Mopaq/SFile.h"
 #include "Engine/Source/BlizzardCore/Source/Packages/Mopaq/SFileArchives.h"
+#include "Engine/Source/BlizzardCore/Source/Packages/Mopaq/SFileKinds.h"
 #include "Engine/Source/BlizzardCore/Source/System/Debug/Debug.h"
 #include "Engine/Source/BlizzardCore/Source/Packages/Streaming/Streaming.h"
 #include "Engine/Source/BlizzardCore/Source/System/Debug/ErrorStack.h"
@@ -1166,8 +1167,10 @@ struct SxcSlowOpen {
 int32_t STORMAPI SFile::OpenEx(SArchive* archive, const char* name, uint32_t flags, SFileImpl** result) {
     // SXC: profiler rows (main thread only; nothing while the profiler is off). FlashWOW: split by who opens: the game's own
     // files, retail files served (their own time: kind checks, direct opens and reads have rows of their own), and the
-    // retail loader's own lookups in the archives (skeletons, parents, first sight).
-    static const int s_row = SXC::Profiler::Register("loading: files opened (archives, disk)", SXC::Profiler::kCpuOnly);
+    // retail loader's own lookups in the archives (skeletons, parents, first sight). The game's own files are split again
+    // by kind (models, textures, maps, sounds, interface, databases, other: SFileKinds.h).
+    static const Blizzard::Mopaq::Kinds::Rows s_rows("loading: files opened");
+    const int s_row = s_rows.For(name);
 #if defined(WOWDECOMP_RETAIL_MODELS)
     static const int s_rowRetail = SXC::Profiler::Register("loading: files opened: retail files served", SXC::Profiler::kCpuOnly);
     static const int s_rowLookup = SXC::Profiler::Register("loading: files opened: the retail loader's lookups", SXC::Profiler::kCpuOnly);
