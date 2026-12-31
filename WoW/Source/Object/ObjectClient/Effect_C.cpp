@@ -1412,8 +1412,9 @@ static int32_t KitSoundFor(const CEffect* effect) {
 // SoundEntriesID, Flags (0 for now), DelayMs (after the kit starts: a footfall in its animation), FadeInMs, FadeOutMs (a
 // looping sound's, as the kit ends; else the kits' 150), Voice, ChancePercent. Voice (FlashWOW race shouts): instead of
 // SoundEntriesID (0), the line of the casting player's own voice (RaceVoiceSounds.dbc, by the race shown and the voice's
-// sex): 1 battle shout, 2 charge, 3 melee wind-up, 4 caster wind-up, 5 caster release, 6 taunt; only players voice
-// them. ChancePercent: how often the row plays, 1-99 (0 or 100: always), each client rolling its own. Optional, and not one of the
+// sex): 1 battle shout, 2 charge, 3 melee wind-up, 4 caster wind-up, 5 caster release, 6 taunt; or from the caster's
+// own CreatureSoundData (the grunts its melee swings make): 7 exertion, 8 critical exertion, Retail's voice for a spell
+// going off. Only players voice them. ChancePercent: how often the row plays, 1-99 (0 or 100: always), each client rolling its own. Optional, and not one of the
 // client's own tables (DBClient.cpp's list is the original client's, which WarcraftXL core binds by address): read
 // here, once, the first time a kit plays its sounds. Without the file, kits play only their own sound.
 class SpellVisualKitSoundsRec {
@@ -1458,6 +1459,10 @@ class SpellVisualKitSoundsRec {
 // Taunt (0: none). Optional, read like SpellVisualKitSounds.dbc. Retail keeps these with each body's CreatureSoundData
 // (WindupSoundID, WindupCriticalSoundID for the caster's, ChargeSoundID, BattleShoutSoundID, TauntSoundID).
 static constexpr int32_t kVoiceLines = 6;
+// Lines past RaceVoiceSounds.dbc's, from the caster's CreatureSoundData: 7 its exertion, 8 its critical exertion.
+static constexpr int32_t kVoiceExertion = 7;
+static constexpr int32_t kVoiceExertionCritical = 8;
+static constexpr int32_t kVoiceLast = kVoiceExertionCritical;
 
 class RaceVoiceSoundsRec {
     public:
@@ -1548,7 +1553,7 @@ static const std::vector<KitExtraSound>* KitExtraSounds(int32_t kitId) {
         for (int32_t i = 0; i < s_db.m_numRecords; i++) {
             const SpellVisualKitSoundsRec* rec = &s_db.m_records[i];
 
-            const bool voice = rec->m_voice >= 1 && rec->m_voice <= kVoiceLines;
+            const bool voice = rec->m_voice >= 1 && rec->m_voice <= kVoiceLast;
 
             if (rec->m_spellVisualKitID > 0 && (rec->m_soundEntriesID > 0 || voice)) {
                 s_kitExtraSounds[rec->m_spellVisualKitID].push_back({ voice ? 0 : rec->m_soundEntriesID,
@@ -1570,7 +1575,18 @@ static const std::vector<KitExtraSound>* KitExtraSounds(int32_t kitId) {
 static int32_t VoiceSoundFor(const CEffect* effect, int32_t voice) {
     const WOWGUID guid = effect->m_targetGuid ? effect->m_targetGuid : effect->m_sourceGuid;
     CGUnit_C* unit = guid ? static_cast<CGUnit_C*>(ClntObjMgrObjectPtr(guid, TYPE_PLAYER, __FILE__, __LINE__)) : nullptr;
-    return unit ? RaceVoiceSound(unit->GetDisplayRace(), unit->GetVoiceSex(), voice) : 0;
+
+    if (!unit) {
+        return 0;
+    }
+
+    // The grunts: the same CreatureSoundData its melee swings use, so they match whatever the body shown sounds like.
+    if (voice == kVoiceExertion || voice == kVoiceExertionCritical) {
+        const CreatureSoundDataRec* soundData = unit->GetSoundData();
+        return !soundData ? 0 : voice == kVoiceExertion ? soundData->m_soundExertionID : soundData->m_soundExertionCriticalID;
+    }
+
+    return RaceVoiceSound(unit->GetDisplayRace(), unit->GetVoiceSex(), voice);
 }
 
 static void StartExtraKitSound(CEffect* effect, const KitExtraSound& sound) {
