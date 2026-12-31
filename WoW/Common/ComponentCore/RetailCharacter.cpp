@@ -1500,8 +1500,8 @@ CTexture* RetailItemTexture(uint32_t fileDataId) {
     return texture;
 }
 
-// The models a Retail display puts on a body, made in the geometry pass (SyncItemModels). Helmets and shoulders hang
-// on their sockets; the rest follow the body's skeleton (kItemCollectionSocket) and show the geosets their slots
+// The models a Retail display puts on a body, made in the geometry pass (SyncItemModels). Helmets, shoulders and belts
+// hang on their sockets; the rest follow the body's skeleton (kItemCollectionSocket) and show the geosets their slots
 // pick. One model per file and textures: the chest, legs, gloves and boots of a set share one model, each slot
 // showing its part of it.
 constexpr uint32_t kItemCollectionSocket = 0xFFFFFFFDu;
@@ -1619,8 +1619,13 @@ void SyncItemModels(CCharacterComponent* character) {
             want.socket = socket;
             want.textures = std::move(textures);
             if (socket != kItemCollectionSocket) return;
-            for (const auto& sg : kSlotGroups)
-                if (sg.slot == slot) want.geosets.insert(GroupGeoset(sg.group, display->attachmentGeosetGroup[sg.index], true));
+            for (const auto& sg : kSlotGroups) {
+                if (sg.slot != slot) continue;
+                // A chest shows the trousers part (13) of a set's shared model only as a robe (its own trousers group
+                // set): otherwise 1301 is the legs' (Judgement's legplates and the Ten Storms kilt share the chest's model).
+                if (slot == ITEMSLOT_CHEST && sg.group == 13 && display->geosetGroup[2] <= 0) continue;
+                want.geosets.insert(GroupGeoset(sg.group, display->attachmentGeosetGroup[sg.index], true));
+            }
         };
         if (slot == ITEMSLOT_HEAD) {
             Add(Retail::Items::PickModel(display->models[0], wearer.race, wearer.sex, wearer.classId, -1, wearer.modelFallback),
@@ -1634,9 +1639,13 @@ void SyncItemModels(CCharacterComponent* character) {
                     index == 0 ? 6u : 5u, TexturesFor(index));
             }
         } else {
-            for (uint32_t index = 0; index < 2; ++index)
+            // ModelType 1: skinned to the body (a few dozen bones named as the body's). Anything else is a rigid piece on
+            // its socket: the belts (a handful of bones of their own, for their physics) hang on the buckle (53).
+            for (uint32_t index = 0; index < 2; ++index) {
+                const bool rigid = display->modelType[index] != 1 && slot == ITEMSLOT_BELT;
                 Add(Retail::Items::PickModel(display->models[index], wearer.race, wearer.sex, wearer.classId, -1, wearer.modelFallback),
-                    kItemCollectionSocket, TexturesFor(index));
+                    rigid ? 53u : kItemCollectionSocket, TexturesFor(index));
+            }
         }
     }
 
