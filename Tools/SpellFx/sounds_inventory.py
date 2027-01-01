@@ -25,8 +25,9 @@ OLD_PHASE = {1: 'Precast', 2: 'Cast', 3: 'Impact', 4: 'State', 5: 'State done', 
 VOICE = {1: 'battle shout', 2: 'charge', 3: 'melee wind-up', 4: 'caster wind-up', 5: 'caster release', 6: 'taunt',
          7: 'exertion', 8: 'critical exertion'}
 # Retail's unit sound types (SpellVisualKitEffect type 10: a line of the caster's own voice) that match one of our
-# voice lines on the same spells (Jan 1: 38 on seven warrior shouts, 36 on Charge). The rest are shown by number.
-UNIT_SOUND = {38: 'battle shout', 36: 'charge'}
+# voice lines on the same spells (Jan 1: 38 on seven warrior shouts, 36 on Charge), in CreatureSoundData's order of its
+# voice slots (34 the wind-up: Hamstring, Thunder Clap, Colossus Smash). The rest are shown by number.
+UNIT_SOUND = {38: 'battle shout', 36: 'charge', 34: 'melee wind-up'}
 # Spells whose sounds have been ported, by class|name: what was done.
 SFXDONE = {
     'Warrior|Bladestorm': 'Retail sounds, Jan 1',
@@ -51,6 +52,8 @@ SFXDONE = {
     'Warrior|Disarm': 'Retail sounds, Jan 1',
     'Warrior|Revenge': 'Retail sounds, Jan 1',
     'Warrior|Shockwave': 'Retail sounds, Jan 1',
+    'Warrior|Intercept': 'Retail sounds, Jan 1',
+    'Warrior|Thunder Clap': 'Retail timing and voice, Jan 1',
 }
 MAX_FILES = 3
 

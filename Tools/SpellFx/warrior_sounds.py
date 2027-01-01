@@ -2,8 +2,8 @@
 """FlashWOW Warrior sound pass: Retail 12.1.5's spell sounds on our Warrior kits (Jan 1, 2027).
 
 Usage: python3 warrior_sounds.py <DBFilesClient dir in> <out dir>
-  Reads SoundEntries, SpellVisual, SpellVisualKit, SpellVisualKitSounds (.dbc, patch-z's) and writes the changed ones.
-  Spell.dbc is not touched.
+  Reads Spell, SoundEntries, SpellVisual, SpellVisualKit, SpellVisualKitSounds (.dbc, patch-z's) and writes them.
+  Spell.dbc changes only where a spell gets a visual of its own (Intercept, from Charge's).
 
 How Retail's sounds land on ours (see sounds_inventory.py for the two sides):
 - Each Retail SoundKit is one SoundEntries row with its files (new ones from 999819), or an existing row with the
@@ -13,8 +13,10 @@ How Retail's sounds land on ours (see sounds_inventory.py for the two sides):
   kit's. A SoundKitAdvanced delay, or a second sound on the same event, is an extra row (SpellVisualKitSounds.dbc).
 - A state kit's own sound loops while the aura lasts (CEffect: effect flag 1), so a one-shot sound on an aura's start
   is an extra row there; a loop (SoundEntries flag 0x200) goes in its own slot.
-- The caster's voice (Retail unit sound type 38) is an extra row with Voice 1, the battle shout.
-- A kit other spells use too is copied, and only this spell's visual is pointed at the copy.
+- The caster's voice is an extra row with Voice: Retail's unit sound types follow CreatureSoundData's voice slots, so
+  34 is the melee wind-up (our Voice 3), 36 the charge (2), 38 the battle shout (1).
+- A kit other spells use too is copied, and only this spell's visual is pointed at the copy; a visual other spells use
+  too (Charge's, 29) is copied with it, and only this spell's ranks are pointed at the copy.
 - Where Retail plays nothing on a phase that has a sound of ours, ours stays.
 """
 import os, struct, sys
@@ -66,6 +68,9 @@ OLD = {
     'slam_impact': 990127,     # Warrior_SlamImpact (Overpower, Pummel)
     'whirlwind': 990129,       # Warrior_WhirlwindImpact: spell_wr_whirlwind_44 (Whirlwind's cast)
     'battleroar': 990649,      # spell_wa_revamp_battleroar (Battle Shout)
+    'thunderclap': 3090,       # ThunderClap: spell_wr_thunderclap_impact_revamp
+    'leap': 3330,              # HeroricLeap (Intercept)
+    'none': 0,
 }
 
 # Kit sound slots: kit -> (spell, sound key)
@@ -95,6 +100,7 @@ KIT_SOUNDS = {
     20516: ('Disarm', 'whoosh_melee'),
     990612: ('Revenge', 'revenge_cast'),   # Mongoose Bite shares it until its own visual (Hunter pass)
     990521: ('Shockwave', 'shockwave_hit'),
+    990500: ('Thunder Clap', 'none'),      # its slam, 230 ms in: an extra row below
 }
 
 # Impact kits other spells share: copied, with this sound, for this visual only. visual -> (spell, kit, sound key)
@@ -109,7 +115,17 @@ EXTRAS = [
     ('Recklessness stance roar', 991010, 'gladiator', 250, 0),
     ('Voice shout: Recklessness', 991010, None, 0, 1),
     ('Voice shout: Enraged Regeneration', 991110, None, 0, 1),
+    ('Thunder Clap slam, as the weapon lands', 990500, 'thunderclap', 230, 0),
+    ('Voice melee wind-up: Thunder Clap', 990500, None, 0, 3),
+    ('Voice melee wind-up: Hamstring', 990633, None, 0, 3),
 ]
+
+# Spells given a visual of their own: spell -> (ranks, shared visual, its cast kit, sound key for the copy's cast kit)
+VISUAL_COPIES = {
+    'Intercept': ([20252, 20616, 20617, 25272, 25275], 29, 20003, 'leap'),
+}
+SPELL_VISUAL = 131    # Spell.dbc: SpellVisualID[0]
+VIS_CAST = 2          # SpellVisual.dbc: CastKit
 
 
 def fbits(x):
@@ -153,8 +169,8 @@ class Dbc:
 
 def main(src, out):
     t = lambda n: Dbc(os.path.join(src, n + '.dbc'))
-    se, vis, kits, extra = t('SoundEntries'), t('SpellVisual'), t('SpellVisualKit'), t('SpellVisualKitSounds')
-    assert se.fc == 30 and kits.fc == 38 and extra.fc == 10
+    spells, se, vis, kits, extra = t('Spell'), t('SoundEntries'), t('SpellVisual'), t('SpellVisualKit'), t('SpellVisualKitSounds')
+    assert spells.fc == 234 and se.fc == 30 and vis.fc == 32 and kits.fc == 38 and extra.fc == 10
 
     ids = dict(OLD)
     sid = FIRST_SOUND
@@ -173,7 +189,7 @@ def main(src, out):
         ids[key] = sid
         sid += 1
     for key, sound in OLD.items():
-        assert sound in se.byid, (key, sound)
+        assert sound == 0 or sound in se.byid, (key, sound)
 
     log = []
     for kid, (spell, key) in KIT_SOUNDS.items():
@@ -192,6 +208,24 @@ def main(src, out):
         log.append(f'{spell}: visual {vid} impact kit {old_kit} -> copy {next_kit} with sound {ids[key]}')
         next_kit += 1
 
+    next_vis = max(i for i in vis.byid if i < 999000) + 1
+    for spell, (ranks, old_vis, old_kit, key) in VISUAL_COPIES.items():
+        v = list(vis.byid[old_vis])
+        assert v[VIS_CAST] == old_kit, (spell, v[VIS_CAST])
+        kit = list(kits.byid[old_kit])
+        kit[0], kit[KIT_SOUND] = next_kit, ids[key]
+        kits.add(kit)
+        v[0], v[VIS_CAST] = next_vis, next_kit
+        vis.add(v)
+        for sid in ranks:
+            row = spells.byid[sid]
+            assert row[SPELL_VISUAL] == old_vis, (spell, sid, row[SPELL_VISUAL])
+            row[SPELL_VISUAL] = next_vis
+        log.append(f'{spell}: visual {old_vis} -> copy {next_vis} (cast kit {old_kit} -> copy {next_kit} with sound '
+                   f'{ids[key]}) for spells {ranks}')
+        next_kit += 1
+        next_vis += 1
+
     next_extra = max(extra.byid) + 1
     for name, kid, key, delay, voice in EXTRAS:
         assert kid in kits.byid, kid
@@ -201,7 +235,7 @@ def main(src, out):
         next_extra += 1
 
     os.makedirs(out, exist_ok=True)
-    for name, d in (('SoundEntries', se), ('SpellVisual', vis), ('SpellVisualKit', kits), ('SpellVisualKitSounds', extra)):
+    for name, d in (('Spell', spells), ('SoundEntries', se), ('SpellVisual', vis), ('SpellVisualKit', kits), ('SpellVisualKitSounds', extra)):
         d.write(os.path.join(out, name + '.dbc'))
     for key in NEW_SOUNDS:
         log.append(f'new sound {ids[key]}: {NEW_SOUNDS[key][0]}')
