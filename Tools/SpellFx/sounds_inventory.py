@@ -28,7 +28,30 @@ VOICE = {1: 'battle shout', 2: 'charge', 3: 'melee wind-up', 4: 'caster wind-up'
 # voice lines on the same spells (Jan 1: 38 on seven warrior shouts, 36 on Charge). The rest are shown by number.
 UNIT_SOUND = {38: 'battle shout', 36: 'charge'}
 # Spells whose sounds have been ported, by class|name: what was done.
-SFXDONE = {}
+SFXDONE = {
+    'Warrior|Bladestorm': 'Retail sounds, Jan 1',
+    'Warrior|Hamstring': 'Retail sounds, Jan 1',
+    'Warrior|Heroic Strike': 'Retail sounds, Jan 1',
+    'Warrior|Heroic Throw': 'Retail sounds, Jan 1',
+    'Warrior|Overpower': 'Retail sounds, Jan 1',
+    'Warrior|Rend': 'Retail sounds, Jan 1',
+    'Warrior|Sweeping Strikes': 'Retail sounds, Jan 1',
+    'Warrior|Battle Shout': 'Retail sounds, Jan 1',
+    'Warrior|Berserker Rage': 'Retail sounds, Jan 1',
+    'Warrior|Challenging Shout': 'Retail sounds, Jan 1',
+    'Warrior|Cleave': 'Retail sounds, Jan 1',
+    'Warrior|Death Wish': 'Retail sounds, Jan 1',
+    'Warrior|Enraged Regeneration': 'Retail sounds, Jan 1',
+    'Warrior|Pummel': 'Retail sounds, Jan 1',
+    'Warrior|Recklessness': 'Retail sounds, Jan 1',
+    'Warrior|Slam': 'Retail sounds, Jan 1',
+    'Warrior|Victory Rush': 'Retail sounds, Jan 1',
+    'Warrior|Whirlwind': 'Retail sounds, Jan 1',
+    'Warrior|Devastate': 'Retail sounds, Jan 1',
+    'Warrior|Disarm': 'Retail sounds, Jan 1',
+    'Warrior|Revenge': 'Retail sounds, Jan 1',
+    'Warrior|Shockwave': 'Retail sounds, Jan 1',
+}
 MAX_FILES = 3
 
 

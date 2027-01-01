@@ -15,3 +15,6 @@ Run with the five DBCs from patch-z in one folder: `python3 warrior_trace.py pat
   event and target (SoundKits with their SoundKitEntry files, SoundKitAdvanced delay and chance, the caster's voice by
   unit sound type), and whether ours match. Needs fx-tools' retail_fx.pickle, Retail's SoundKit, SoundKitEntry and
   SoundKitAdvanced with their WoWDBDefs definitions, and a listfile pickle.
+- `warrior_sounds.py <DBFilesClient dir> <out dir>`: the Warrior sound pass (Jan 1, 2027). Retail's SoundKits on our
+  Warrior kits: new SoundEntries rows (from 999819), kit sound slots, two copied impact kits (Challenging Shout, Cleave)
+  and four SpellVisualKitSounds rows. Writes SoundEntries, SpellVisual, SpellVisualKit and SpellVisualKitSounds.
