@@ -40,6 +40,11 @@ def short(p):
     return p.replace('\\', '/').rsplit('/', 1)[-1]
 
 
+def stem(name):
+    """A file's name without folder or extension: Retail's .ogg of a sound is our .wav of the same name."""
+    return short(name).lower().rsplit('.', 1)[0]
+
+
 def files_text(names):
     names = [n for n in names if n]
     if not names:
@@ -71,7 +76,7 @@ class Ours:
             return f'sound {sid} (not in SoundEntries)'
         name = self.sounds.s(r[2]) or f'sound {sid}'
         names = [short(self.sounds.s(r[i])) for i in range(3, 13)]
-        self.files.update(n.lower() for n in names if n)
+        self.files.update(stem(n) for n in names if n)
         return f'{name} ({sid}): ' + files_text(names)
 
     def kit(self, kid):
@@ -122,7 +127,7 @@ class Retail:
     def sound(self, kid):
         k = self.kits.get(kid)
         names = [short(self.listfile.get(f, f'file {f}')) for f in self.entries.get(kid, [])]
-        self.kit_files.append({n.lower() for n in names})
+        self.kit_files.append({stem(n) for n in names})
         text = f'SoundKit {kid}: ' + files_text(names)
         notes = []
         if k:
