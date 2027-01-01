@@ -19,3 +19,6 @@ Run with the five DBCs from patch-z in one folder: `python3 warrior_trace.py pat
   Warrior kits: new SoundEntries rows (from 999819), kit sound slots, two copied impact kits (Challenging Shout, Cleave),
   Intercept's own copy of Charge's visual, and SpellVisualKitSounds rows for delays and voice lines. Writes Spell,
   SoundEntries, SpellVisual, SpellVisualKit and SpellVisualKitSounds.
+- `class_retail_fx.py <page.html> <class> <retail_fx.pickle> <listfile.pkl> <out dir>`: what Retail plays for every
+  ability of a class (each visual and the caster conditions that pick it, events, models with their files, animations,
+  missiles), with the matches for spells Retail renamed or removed (MATCH), and every model to export.
