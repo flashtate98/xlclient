@@ -22,3 +22,7 @@ Run with the five DBCs from patch-z in one folder: `python3 warrior_trace.py pat
 - `class_retail_fx.py <page.html> <class> <retail_fx.pickle> <listfile.pkl> <out dir>`: what Retail plays for every
   ability of a class (each visual and the caster conditions that pick it, events, models with their files, animations,
   missiles), with the matches for spells Retail renamed or removed (MATCH), and every model to export.
+- `class_fx_pass.py <page.html> <class> <DBFilesClient dir> <out dir> <retail_fx.pickle> <listfile.pkl>`: Retail's
+  models on a class's spells, read natively (Druid, Jan 1, 2027). Each spell gets its own visual and kits (its ranks
+  repointed, NPC spells untouched); each Retail model one SpellVisualKitModelAttach row at Retail's attachment. Writes
+  Spell, SpellVisual, SpellVisualKit, SpellVisualKitModelAttach and SpellVisualEffectName.
