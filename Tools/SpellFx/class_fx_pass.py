@@ -2,6 +2,7 @@
 """FlashWOW class effects pass: Retail's models on one class's spells, read natively (Jan 1, 2027; Druid first).
 
 Usage: python3 class_fx_pass.py <inventory page.html> <class> <DBFilesClient dir in> <out dir> <retail_fx.pickle> <listfile.pkl>
+                                 [<retail dir: wdc5.py, Positioner, PositionerState, PositionerStateEntry .db2, dbd/>]
   Reads Spell, SpellVisual, SpellVisualKit, SpellVisualKitModelAttach, SpellVisualEffectName (.dbc) and writes them.
 
 For each ability on the inventory page (Retail's match, or class_retail_fx.MATCH for the renamed and removed):
@@ -18,7 +19,11 @@ For each ability on the inventory page (Retail's match, or class_retail_fx.MATCH
   Barkskin's bark).
 - The same Retail kit on the target and on the caster (Retail's way for spells that can hit yourself) plays on the
   target only: on the caster it would put a melee hit's blood on the druid. A kit on both ends of an aura plays once.
-- Retail's attachment -1 is a positioner that usually follows a body part; ours stays in the world. A name that
+- Retail's attachment -1 is placed by a positioner (Positioner.db2: its first state's position entry). Its source is
+  read (decoded Jan 1, 2027, checked on Wrath's hand glows, 22 and 21): source type 0 is the unit the kit plays on, value
+  type 1 an attachment, the value which one. Between two attachments (Lacerate: 16 to 15, the chest's back and front)
+  is the chest, 34; 37 and 38 (Retail's omni and directed spell hands) the right spell hand, 22, 3.3.5's directed hand.
+  Without a positioner (or one we can't read), ours stays in the world, so: a name that
   says world, area or hand decides; else where Retail attaches the same model elsewhere (Rejuvenation's cast glow:
   the hands, as Regrowth's); else the rest of its name says where (casthand: both hands, statechest: chest, castbase: feet; castworld and area models stay put, an
   aura's model goes to the feet and an impact's to the chest).
@@ -67,7 +72,20 @@ def text(d, off):
     return bytes(d.strings[off:d.strings.index(0, off)]).decode('latin1')
 
 
-def main(page, cls, src, out, pickle_path, listfile_path):
+POS = None
+
+
+def load_positioners(folder):
+    sys.path.insert(0, folder)
+    from wdc5 import Wdc5
+    t = lambda n: {r['ID']: r for r in Wdc5(os.path.join(folder, n + '.db2'), os.path.join(folder, 'dbd', n + '.dbd')).rows}
+    return t('Positioner'), t('PositionerState'), t('PositionerStateEntry')
+
+
+def main(page, cls, src, out, pickle_path, listfile_path, retail_dir=None):
+    global POS
+    if retail_dir:
+        POS = load_positioners(retail_dir)
     h = open(page, encoding='utf8').read()
     D = json.loads(re.search(r'const D=(\[.*?\]);\n', h).group(1))
     R = pickle.load(open(pickle_path, 'rb'))
@@ -114,9 +132,22 @@ def main(page, cls, src, out, pickle_path, listfile_path):
         if a.get('AttachmentID', -1) != -1:
             usual.setdefault(a.get('SpellVisualEffectNameID'), Counter())[a['AttachmentID']] += 1
 
-    def where(att, en, col, hands, renid=None):
+    def positioned(pid):
+        p = POS[0].get(pid) if POS else None
+        s = POS[1].get(p['FirstStateID']) if p else None
+        e = POS[2].get(s['PosEntryID']) if s else None
+        if not e or e['SrcType'] != 0 or e['SrcValType'] != 1 or e['SrcVal'] < 0:
+            return None
+        if e['DstType'] == 0 and e['DstValType'] == 1 and {e['SrcVal'], e['DstVal']} == {15, 16}:
+            return 34
+        return 22 if e['SrcVal'] in (37, 38) else e['SrcVal']
+
+    def where(att, en, col, hands, renid=None, pid=0):
         if att != -1:
             return att
+        exact = positioned(pid)
+        if exact is not None:
+            return exact
         n = stem(text(names, names.byid[en][2]))
         if 'world' in n or 'area' in n:
             return -1
@@ -189,7 +220,7 @@ def main(page, cls, src, out, pickle_path, listfile_path):
                     en = effect_name(a.get('SpellVisualEffectNameID'), fl(a.get('Scale')) if a.get('Scale') else 1.0)
                     if not en:
                         continue
-                    at = where(a.get('AttachmentID', 19), en, col, hands, a.get('SpellVisualEffectNameID'))
+                    at = where(a.get('AttachmentID', 19), en, col, hands, a.get('SpellVisualEffectNameID'), a.get('PositionerID'))
                     if (en, at) in placed:
                         continue
                     placed.add((en, at))
@@ -231,7 +262,7 @@ def main(page, cls, src, out, pickle_path, listfile_path):
 
 
 if __name__ == '__main__':
-    log, conditional, done, made = main(*sys.argv[1:7])
+    log, conditional, done, made = main(*sys.argv[1:8])
     print('\n'.join(log))
     print(f'\n{len(done)} spells done, {made} new effect names; waiting on conditions:')
     print('\n'.join('  ' + c for c in conditional))
