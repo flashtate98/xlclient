@@ -9978,6 +9978,13 @@ static const uint32_t kShortestChargeMs = 150;
 // is on the unit until it arrives.
 static const int32_t kBullRushRushSpell = 901021;
 
+// Not in the original: FlashWOW. Intervene rushes to a party member like a charge, but to stand guard by them: no
+// CombatChargeEnd slam into an ally. Its cast is noted by guid (when its visual kit plays on the caster) for long
+// enough to cover the rush.
+static const int32_t kNoChargeEndSpells[] = { 3411 };   // Intervene
+static const uint32_t kNoChargeEndMs = 3000;
+static std::unordered_map<uint64_t, uint32_t> s_noChargeEndUntil;
+
 // The unit whose animation just played to its end, while AnimEndHandler picks what follows. The stance asked
 // for then must not be held: the model has nothing else to play and stands frozen on the ended animation's
 // last frame until something else is asked for (seen as the warrior freezing for a second or two: an ability
@@ -10052,6 +10059,16 @@ static bool ChooseChargeEndAnim(CGUnit_C* unit, uint32_t* anim) {
     if (unit->HasAuraBySpellId(kBullRushRushSpell)) {
         ChargeLog(unit, "Bull Rush arrived: no CombatChargeEnd");
         return false;
+    }
+
+    if (auto guard = s_noChargeEndUntil.find(unit->m_obj->m_guid.m_guid); guard != s_noChargeEndUntil.end()) {
+        const bool recent = static_cast<int32_t>(guard->second - OsGetAsyncTimeMs()) > 0;
+        s_noChargeEndUntil.erase(guard);
+
+        if (recent) {
+            ChargeLog(unit, "Intervene arrived: no CombatChargeEnd");
+            return false;
+        }
     }
 
     CM2Model* model = unit->GetObjectModel();
@@ -19829,6 +19846,13 @@ void CGUnit_C::PlaySpellVisualKit_PlayAnims(const SpellRec* spell, const SpellVi
 
     if (spell) {
         spellId = spell->m_id;
+
+        // FlashWOW: a rush that must not end in CombatChargeEnd (Intervene), noted for ChooseChargeEndAnim.
+        for (int32_t noEnd : kNoChargeEndSpells) {
+            if (spellId == noEnd) {
+                s_noChargeEndUntil[this->m_obj->m_guid.m_guid] = OsGetAsyncTimeMs() + kNoChargeEndMs;
+            }
+        }
     }
 
     this->m_animationState &= ~0x4000;
