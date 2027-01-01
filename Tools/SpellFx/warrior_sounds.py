@@ -115,7 +115,8 @@ EXTRAS = [
     ('Recklessness stance roar', 991010, 'gladiator', 250, 0),
     ('Voice shout: Recklessness', 991010, None, 0, 1),
     ('Voice shout: Enraged Regeneration', 991110, None, 0, 1),
-    ('Thunder Clap slam, as the weapon lands', 990500, 'thunderclap', 230, 0),
+    # Retail's 230 ms, over 3: our Thunder Clap (an instant cast) plays its animation at 3x speed, so the weapon lands sooner
+    ('Thunder Clap slam, as the weapon lands', 990500, 'thunderclap', 77, 0),
     ('Voice melee wind-up: Thunder Clap', 990500, None, 0, 3),
     ('Voice melee wind-up: Hamstring', 990633, None, 0, 3),
 ]
