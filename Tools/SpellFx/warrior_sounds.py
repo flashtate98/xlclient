@@ -101,6 +101,7 @@ KIT_SOUNDS = {
     990612: ('Revenge', 'revenge_cast'),   # Mongoose Bite shares it until its own visual (Hunter pass)
     990521: ('Shockwave', 'shockwave_hit'),
     990500: ('Thunder Clap', 'none'),      # its slam, 230 ms in: an extra row below
+    990800: ('Thunder Blast', 'none'),     # Thunder Clap's Mountain Thane look (Unit_C.cpp, conditional visuals): the same
 }
 
 # Impact kits other spells share: copied, with this sound, for this visual only. visual -> (spell, kit, sound key)
@@ -119,6 +120,10 @@ EXTRAS = [
     ('Thunder Clap slam, as the weapon lands', 990500, 'thunderclap', 77, 0),
     ('Voice melee wind-up: Thunder Clap', 990500, None, 0, 3),
     ('Voice melee wind-up: Hamstring', 990633, None, 0, 3),
+    # The conditional looks (Unit_C.cpp s_conditionalVisuals) have cast kits of their own: the same as their spell's
+    ('Thunder Blast slam, as the weapon lands', 990800, 'thunderclap', 77, 0),
+    ('Voice melee wind-up: Thunder Blast', 990800, None, 0, 3),
+    ('Voice melee wind-up: Slayer Execute', 990810, None, 0, 3),
 ]
 
 # Spells given a visual of their own: spell -> (ranks, shared visual, its cast kit, sound key for the copy's cast kit)
