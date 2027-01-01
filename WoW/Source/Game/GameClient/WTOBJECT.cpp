@@ -132,8 +132,8 @@ static CTexture* WeaponTrailTexture(uint32_t fileDataId) {
 // When it records, how long an edge lives and how long the trail fades come from Retail's WeaponTrailParam for the
 // swing (SetDrawTrailTimed); a swing Retail has no timing for records from its start for the kit's duration, with
 // Retail's usual edge life and fade (kDefaultEdgeLifeMs, kDefaultFadeMs).
-static const uint32_t kDefaultEdgeLifeMs = 200;
-static const uint32_t kDefaultFadeMs = 150;
+static const uint32_t kDefaultEdgeLifeMs = 200;   // as Retail::WeaponTrails::kDefaultEdgeLifeMs
+static const uint32_t kDefaultFadeMs = 150;       // as Retail::WeaponTrails::kDefaultFadeMs
 static const uint32_t kSteps = 8;
 static const uint32_t kSmoothPasses = 2;
 

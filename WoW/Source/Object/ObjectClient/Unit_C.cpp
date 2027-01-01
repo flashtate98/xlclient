@@ -4900,8 +4900,8 @@ void CGUnit_C::UpdateWeaponTrails(const uint32_t* a2, uint32_t a3, uint32_t anim
 
 #if defined(WOWDECOMP_RETAIL_MODELS)
     // FlashWOW: a Retail textured trail records when Retail's WeaponTrailParam says for this swing on this body: after
-    // a delay, for a short window, on the hand it names (a flurry records several times). Without Retail timing for the
-    // swing it records from now for the kit's duration, as before.
+    // a delay, for a short window, on the hand it names (a flurry records several times); Data\Retail\trails.csv can
+    // change the hand or the timing per animation. Without either it records from now for the kit's duration.
     if (texture && animId) {
         std::vector<Retail::WeaponTrails::Window> windows;
         const CM2Model* body = this->GetObjectModel();
@@ -4914,10 +4914,11 @@ void CGUnit_C::UpdateWeaponTrails(const uint32_t* a2, uint32_t a3, uint32_t anim
 
                 for (const auto& window : windows) {
                     if (count < SWING::kMaxWindows && (window.hand == Retail::WeaponTrails::kBoth || window.hand == hand)) {
+                        // Zeros (a trails.csv row with a hand only): the kit's duration and the usual edge life and fade.
                         timed[count][0] = window.delayMs;
-                        timed[count][1] = window.durationMs;
-                        timed[count][2] = window.edgeLifeMs;
-                        timed[count][3] = window.fadeMs;
+                        timed[count][1] = window.durationMs ? window.durationMs : a3;
+                        timed[count][2] = window.edgeLifeMs ? window.edgeLifeMs : Retail::WeaponTrails::kDefaultEdgeLifeMs;
+                        timed[count][3] = window.fadeMs ? window.fadeMs : Retail::WeaponTrails::kDefaultFadeMs;
                         count++;
                     }
                 }
