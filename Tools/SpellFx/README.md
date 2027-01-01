@@ -10,3 +10,8 @@ Nov 2026 fx-tools scripts, which were never committed.
   and animation. Prints the list and writes `warrior_trace.json`.
 
 Run with the five DBCs from patch-z in one folder: `python3 warrior_trace.py path/to/dbc`.
+- `sounds_inventory.py <page.html> <our dbc folder> <retail folder>`: the inventory page's Sounds view. For every row,
+  our sounds by phase (SoundEntries, SpellVisualKitSounds' extra rows and voice lines, missile sounds) and Retail's by
+  event and target (SoundKits with their SoundKitEntry files, SoundKitAdvanced delay and chance, the caster's voice by
+  unit sound type), and whether ours match. Needs fx-tools' retail_fx.pickle, Retail's SoundKit, SoundKitEntry and
+  SoundKitAdvanced with their WoWDBDefs definitions, and a listfile pickle.
