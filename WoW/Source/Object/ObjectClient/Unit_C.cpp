@@ -5631,6 +5631,22 @@ static const uint32_t s_offHandAnims[][2] = {
 
 static const uint32_t kCombatWhirlwind = 814;      // Retail's CombatWhirlwind: a full spin with both weapons
 
+// FlashWOW: abilities a dual wielder plays as another animation, when her model has it (the 2H version's ID -> hers).
+static const uint32_t s_dualWieldAnims[][2] = {
+    { 1488, 1064 },   // Execute (CombatAbility2HBig02): CombatExecute, a strike with both weapons
+};
+
+static uint32_t DualWieldAnim(const CGUnit_C* unit, uint32_t twoHandAnim) {
+    for (const auto& pair : s_dualWieldAnims) {
+        if (pair[0] == twoHandAnim) {
+            CM2Model* model = unit->GetObjectModel();
+            return model && model->IsLoaded(0, 0) && model->HasSequence(pair[1]) ? pair[1] : 0;
+        }
+    }
+
+    return 0;
+}
+
 static bool IsDualWielding(const CGUnit_C* unit) {
     const CGUnitVirtualItem* offHand = unit->GetVirtualItem(VIRTUAL_MONSTER_SLOT_OFFHAND, false);
     return offHand && offHand->m_classID == 2;
@@ -5716,7 +5732,12 @@ uint32_t ChooseWeaponVariantAnim(const CGUnit_C* unit, uint32_t animId) {
                     return (model && model->IsLoaded(0, 0) && !model->HasSequence(row[1])) ? row[0] : row[1];
                 }
                 case ANIM_READY_1H:
-                    return IsDualWielding(unit) ? ChooseOffHandAnim(unit, row[2], namedOff) : row[2];
+                    if (IsDualWielding(unit)) {
+                        const uint32_t dual = DualWieldAnim(unit, row[0]);    // FlashWOW
+                        return dual ? dual : ChooseOffHandAnim(unit, row[2], namedOff);
+                    }
+
+                    return row[2];
                 default:
                     return row[3];
             }
