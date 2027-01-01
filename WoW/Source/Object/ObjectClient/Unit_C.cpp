@@ -6036,7 +6036,21 @@ static uint32_t CastBlendTime(const CGUnit_C* unit, uint32_t previous, uint32_t 
 
 // VERIFY: 4d39ab41 manual
 // OFFSET: 0x007385C0
+// Not in the original: FlashWOW weapon trails. The animation a request last played, by guid: a kit plays its animation
+// (which may become a weapon version, an off-hand strike or a flourish) before its char proc sets the trail, so the trail
+// asks here which swing it is for.
+struct PlayedForRequest { uint32_t requested; uint32_t played; uint32_t at; };
+static std::unordered_map<uint64_t, PlayedForRequest> s_playedForRequest;
+
+static uint32_t PlayedAnimFor(const CGUnit_C* unit, uint32_t requested) {
+    const auto found = s_playedForRequest.find(unit->m_obj->m_guid.m_guid);
+    return found != s_playedForRequest.end() && found->second.requested == requested && OsGetAsyncTimeMs() - found->second.at < 250
+        ? found->second.played : requested;
+}
+
 void CGUnit_C::PlayBaseAnimation(uint32_t animId, int32_t flags) {
+    const uint32_t requestedAnim = animId;   // FlashWOW: for s_playedForRequest
+
     if (!(this->m_modelFlags & 0x40000) || (this->m_modelFlags & 0x20000) || !this->GetObjectModel() || !this->m_worldModel) {
         return;
     }
@@ -6120,6 +6134,7 @@ void CGUnit_C::PlayBaseAnimation(uint32_t animId, int32_t flags) {
     anim = ReplaceAnim(this, AnimReplaceModel::Body, this->m_worldModel, anim);    // Not in the original: FlashWOW (kAnimReplacements)
 
     NoteAbilityAnim(this, animId, anim);    // Not in the original: FlashWOW Retail animations
+    s_playedForRequest[this->m_obj->m_guid.m_guid] = { requestedAnim, anim, OsGetAsyncTimeMs() };   // FlashWOW: weapon trails
 
     M2BoneSequenceInfo mount;
     M2BoneSequenceInfo base;
@@ -19887,7 +19902,9 @@ void CGUnit_C::PlaySpellVisualKit_PlayAnims(const SpellRec* spell, const SpellVi
     this->CreateProceduralEffect(spell, visual, kit, 0, a10, guid);
 
     if (this->m_pendingWeaponTrail[1]) {
-        this->UpdateWeaponTrails(&this->m_pendingWeaponTrail[0], this->m_pendingWeaponTrail[1], kit->m_animID > 0 ? kit->m_animID : 0);
+        // FlashWOW: the swing the kit's animation became (its weapon version, an off-hand strike: Retail times each).
+        this->UpdateWeaponTrails(&this->m_pendingWeaponTrail[0], this->m_pendingWeaponTrail[1],
+            kit->m_animID > 0 ? PlayedAnimFor(this, static_cast<uint32_t>(kit->m_animID)) : 0);
         this->m_pendingWeaponTrail[1] = 0;
     }
 
