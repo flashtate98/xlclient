@@ -5,8 +5,8 @@ Usage: python3 class_fx_pass.py <inventory page.html> <class> <DBFilesClient dir
   Reads Spell, SpellVisual, SpellVisualKit, SpellVisualKitModelAttach, SpellVisualEffectName (.dbc) and writes them.
 
 For each ability on the inventory page (Retail's match, or class_retail_fx.MATCH for the renamed and removed):
-- Retail's visual: the one no caster condition picks. Spells whose every Retail visual waits on a condition (druid forms,
-  specs) are left for the conditional looks (CONDITIONAL below, once PlayerCondition is read) and listed as such.
+- Retail's visual: the one no caster condition picks, or DEFAULT_LOOK's for spells whose every Retail look waits on a
+  condition (PlayerCondition decoded for them). Any others are listed.
 - Our spell gets a visual of its own, a copy of the one its ranks use now, and those ranks are pointed at it: no other
   spell (NPCs share many of these visuals) changes.
 - Each Retail event lands on our phase: precast -> precast kit, cast -> cast kit, impact on the target (or missile
@@ -18,8 +18,9 @@ For each ability on the inventory page (Retail's match, or class_retail_fx.MATCH
   Barkskin's bark).
 - The same Retail kit on the target and on the caster (Retail's way for spells that can hit yourself) plays on the
   target only: on the caster it would put a melee hit's blood on the druid. A kit on both ends of an aura plays once.
-- Retail's attachment -1 is a positioner that usually follows a body part; ours stays in the world. The model's own
-  name says where (casthand: both hands, statechest: chest, castbase: feet; castworld and area models stay put, an
+- Retail's attachment -1 is a positioner that usually follows a body part; ours stays in the world. A name that
+  says world, area or hand decides; else where Retail attaches the same model elsewhere (Rejuvenation's cast glow:
+  the hands, as Regrowth's); else the rest of its name says where (casthand: both hands, statechest: chest, castbase: feet; castworld and area models stay put, an
   aura's model goes to the feet and an impact's to the chest).
 - Retail's missile model replaces ours.
 - A model 3.3.5 already has at the same scale reuses its SpellVisualEffectName row; the rest get new rows.
@@ -35,6 +36,16 @@ FIRST = {'visual': 991179, 'kit': 991210, 'effect': 991177, 'attach': 991819}
 SKIP = {'Druid': {
     'Faerie Fire', 'Faerie Fire (Feral)', 'Insect Swarm',   # removed: their NPC namesakes show the 3.3.5 models we have
     'Pounce Bleed', 'Abolish Poison Effect',                 # a debuff or a tick, nothing of their own
+}}
+# Spells whose every Retail look waits on a condition: the one that fits us (PlayerCondition read Jan 1, 2027). 3.3.5
+# casts none of these in Cat or Bear Form, so the forms' looks are not needed; combo point looks (Shred, Swipe) grow with
+# the points, which other players' clients don't know, so the 0-point look.
+DEFAULT_LOOK = {'Druid': {
+    'Entangling Roots': 189136,     # not in Bear Form (38043 is Bear Form, 135575 Ancient of Lore)
+    'Hurricane': 29875,             # without Glyph of the Storm
+    'Moonfire': 32478,              # neither Cat nor Bear Form (others: Cat, Bear, Moonkin with Glyph of Stars)
+    'Rejuvenation': 189317,         # with or without Soul of the Forest: the same visual
+    'Shred': 52241, 'Mangle (Cat)': 52241, 'Swipe (Cat)': 189307,   # 0 combo points
 }}
 # Retail event -> our SpellVisual column, by target: caster (1) or not
 PHASE = {(1, True): 1, (1, False): 1, (3, True): 2, (3, False): 2, (6, False): 3, (6, True): 14,
@@ -97,7 +108,13 @@ def main(page, cls, src, out, pickle_path, listfile_path):
             made_names[key] = nid
         return made_names[key]
 
-    def where(att, en, col, hands):
+    from collections import Counter
+    usual = {}
+    for a in R['SpellVisualKitModelAttach'].values():
+        if a.get('AttachmentID', -1) != -1:
+            usual.setdefault(a.get('SpellVisualEffectNameID'), Counter())[a['AttachmentID']] += 1
+
+    def where(att, en, col, hands, renid=None):
         if att != -1:
             return att
         n = stem(text(names, names.byid[en][2]))
@@ -106,6 +123,13 @@ def main(page, cls, src, out, pickle_path, listfile_path):
         if 'hand' in n:
             hands[0] += 1
             return 22 if hands[0] % 2 else 21
+        seen = usual.get(renid)
+        if seen:
+            best = seen.most_common(1)[0][0]
+            if best in (21, 22):
+                hands[0] += 1
+                return 22 if hands[0] % 2 else 21
+            return best
         for key, a in (('chest', 34), ('head', 20), ('base', 19)):
             if key in n:
                 return a
@@ -121,6 +145,10 @@ def main(page, cls, src, out, pickle_path, listfile_path):
         if not xs:
             continue
         plain = [x for x in xs if not x['CasterPlayerConditionID'] and not x['CasterUnitConditionID']]
+        pick = DEFAULT_LOOK.get(cls, {}).get(r[2])
+        if pick:
+            plain = [x for x in xs if x['SpellVisualID'] == pick]
+            assert plain, (r[2], pick)
         if not plain:
             conditional.append(f"{r[2]}: Retail {rsid}, {len(xs)} visuals, all by condition")
             continue
@@ -161,7 +189,7 @@ def main(page, cls, src, out, pickle_path, listfile_path):
                     en = effect_name(a.get('SpellVisualEffectNameID'), fl(a.get('Scale')) if a.get('Scale') else 1.0)
                     if not en:
                         continue
-                    at = where(a.get('AttachmentID', 19), en, col, hands)
+                    at = where(a.get('AttachmentID', 19), en, col, hands, a.get('SpellVisualEffectNameID'))
                     if (en, at) in placed:
                         continue
                     placed.add((en, at))
