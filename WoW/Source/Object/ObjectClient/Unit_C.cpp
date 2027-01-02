@@ -12949,6 +12949,26 @@ void CGUnit_C::SetStorage(uint32_t* storage, uint32_t* saved) {
 
 // VERIFY: 3ba2c3ae manual
 // OFFSET: 0x00729220
+// Not in the original: FlashWOW. Dying cleared every effect on the unit (ClearEffectList(0)), the killing blow's impact
+// with it: Starfire's star, still falling, stopped in mid-air or never showed (2027-01-01, Logs\Effects.log). A one-shot
+// spell effect (flag 0x20, EffectOnceHandler: it destroys itself when its sequence ends) now plays out on the corpse, as
+// in Retail; auras and loops go at death as before.
+static void ClearEffectsOnDeath(CGUnit_C* unit) {
+    SpellRec spell;
+    CEffect* effect = unit->m_effectList;
+
+    while (effect) {
+        CEffect* next = effect->m_next;
+        const bool playsOut = (effect->m_flags & 0x20) && effect->m_spellId && effect->m_model;
+
+        if (!playsOut && (!g_spellDB.GetRecord(effect->m_spellId, &spell) || !(spell.m_attributesExC & 0x100000))) {
+            effect->MoveToDestroyList();
+        }
+
+        effect = next;
+    }
+}
+
 void CGUnit_C::OnDeath() {
     if (this->m_obj->m_type & TYPE_PLAYER) {
         static_cast<CGPlayer_C*>(this)->OnDeath();
@@ -12993,7 +13013,7 @@ void CGUnit_C::OnDeath() {
         this->m_pendingMissiles->DeleteSelf();
     }
 
-    this->ClearEffectList(0);
+    ClearEffectsOnDeath(this);    // FlashWOW: was ClearEffectList(0), which cut the killing blow's impact off mid-air
     SI2::StopSound(&this->m_npcInteractSound, 1, -1.0f, 1);
     SI2::StopSound(&this->m_reactionSound, 1, -1.0f, 1);
     this->ClearTrackingTarget(false, true);
