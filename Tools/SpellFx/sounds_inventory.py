@@ -15,7 +15,7 @@ from collections import defaultdict
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from dbc import Dbc, SPELL_VISUAL
-from class_retail_fx import MATCH, SOUND_MATCH
+from class_retail_fx import MATCH, SOUND_MATCH, OURS
 from class_fx_pass import DEFAULT_LOOK
 
 EVENTS = {1: 'Precast', 2: 'Precast end', 3: 'Cast', 4: 'Travel', 5: 'Travel end', 6: 'Impact', 7: 'Aura', 8: 'Aura end',
@@ -34,7 +34,6 @@ UNIT_SOUND = {38: 'battle shout', 36: 'charge', 34: 'melee wind-up'}
 SFXDONE = {
     'Warrior|Bladestorm': 'Retail sounds, Jan 1',
     'Warrior|Hamstring': 'Retail sounds, Jan 1',
-    'Warrior|Heroic Strike': 'Retail sounds, Jan 1',
     'Warrior|Heroic Throw': 'Retail sounds, Jan 1',
     'Warrior|Overpower': 'Retail sounds, Jan 1',
     'Warrior|Rend': 'Retail sounds, Jan 1',
@@ -56,6 +55,10 @@ SFXDONE = {
     'Warrior|Shockwave': 'Retail sounds, Jan 1',
     'Warrior|Intercept': 'Retail sounds, Jan 1',
     'Warrior|Thunder Clap': 'Retail timing and voice, Jan 1',
+    'Warrior|Heroic Strike': 'Retail 1269383 sounds, Jan 2',
+    'Warrior|Shattering Throw': 'Retail sounds, Jan 2',
+    'Warrior|Commanding Shout': 'Retail 225998 sounds, Jan 2',
+    'Druid|Savage Roar': 'Retail sounds, Jan 2',
     'Druid|Cyclone': 'Retail sounds, Jan 2',
     'Druid|Entangling Roots': 'Retail sounds, Jan 2',
     'Druid|Force of Nature': 'Retail sounds, Jan 2',
@@ -271,7 +274,7 @@ def main():
     ours, retail = Ours(ours_dir), Retail(retail_dir)
     SFX = []
     for r in D:
-        mine = ours.spell(int(r[3])) if str(r[3]).isdigit() else []
+        mine = ours.spell(OURS.get(r[0], {}).get(r[2]) or int(r[3])) if str(r[3]).isdigit() else []
         # A row listed under a spell with no visual of its own (Bloodthirst's heal, 23880): the Retail-matched ID when
         # our Spell.dbc has it under the same name (Bloodthirst, 23881).
         if not mine and str(r[9]).isdigit() and r[9] and ours.name(int(r[9])) and \

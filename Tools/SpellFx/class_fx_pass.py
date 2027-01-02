@@ -36,7 +36,7 @@ import os, pickle, re, json, struct, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from warrior_sounds import Dbc
-from class_retail_fx import MATCH
+from class_retail_fx import MATCH, OURS, ONLY
 
 FIRST = {'visual': 991179, 'kit': 991210, 'effect': 991177, 'attach': 991819}
 SKIP = {'Druid': {
@@ -71,7 +71,7 @@ PHASE = {(1, True): 1, (1, False): 1, (3, True): 2, (3, False): 2, (6, False): 3
          (7, True): 4, (7, False): 4, (8, True): 5, (8, False): 5, (11, True): 6, (11, False): 6}
 KIT_MODEL_SLOTS = range(3, 15)
 SPELL_NAME, SPELL_FAMILY, SPELL_VISUAL = 136, 208, 131
-FAMILY = {'Druid': 7}
+FAMILY = {'Druid': 7, 'Warrior': 4}
 
 
 def fl(v):
@@ -189,7 +189,8 @@ def main(page, cls, src, out, pickle_path, listfile_path, retail_dir=None):
     log, conditional, done = [], [], []
     match = MATCH.get(cls, {})
     for r in D:
-        if r[0] != cls or r[13] == 'passive' or r[2] in SKIP.get(cls, ()):
+        if r[0] != cls or r[13] == 'passive' or r[2] in SKIP.get(cls, ()) or \
+                (cls in ONLY and r[2] not in ONLY[cls]):
             continue
         rsid = match.get(r[2]) or (int(r[9]) if str(r[9]).isdigit() else 0)
         xs = R['visuals'].get(rsid, [])
@@ -207,7 +208,7 @@ def main(page, cls, src, out, pickle_path, listfile_path, retail_dir=None):
         if not rvis or not R['events'].get(rvis):
             log.append(f'{r[2]}: Retail {rsid} has no look without a condition, ours stays')
             continue
-        sid = int(r[3])
+        sid = OURS.get(cls, {}).get(r[2]) or int(r[3])
         old_vid = spells.byid[sid][SPELL_VISUAL]
         if old_vid <= 0 or old_vid not in vis.byid:
             log.append(f'{r[2]}: our spell {sid} has no visual, skipped')

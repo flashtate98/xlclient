@@ -30,7 +30,7 @@ import json, os, re, struct, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from warrior_sounds import Dbc
-from class_retail_fx import MATCH, SOUND_MATCH
+from class_retail_fx import MATCH, SOUND_MATCH, OURS, ONLY
 from class_fx_pass import DEFAULT_LOOK, PHASE, FAMILY, SPELL_NAME, SPELL_FAMILY, SPELL_VISUAL
 import sounds_inventory as si
 
@@ -164,7 +164,8 @@ def main(page, cls, src, out, retail_dir, *exported):
 
     match, looks = MATCH.get(cls, {}), DEFAULT_LOOK.get(cls, {})
     for r, sfx in zip(D, SFX):
-        if r[0] != cls or r[13] == 'passive' or sfx[2] not in ('partial', 'differs'):
+        if r[0] != cls or r[13] == 'passive' or sfx[2] not in ('partial', 'differs') or \
+                (cls in ONLY and r[2] not in ONLY[cls]):
             continue
         rsid = SOUND_MATCH.get(cls, {}).get(r[2]) or match.get(r[2]) or (int(r[9]) if str(r[9]).isdigit() else 0)
         xs = R.d['visuals'].get(rsid, [])
@@ -173,7 +174,7 @@ def main(page, cls, src, out, retail_dir, *exported):
         if not plain:
             continue
         rvis = sorted(plain, key=lambda x: (-x.get('Priority', 0), x['SpellVisualID']))[0]['SpellVisualID']
-        sid = int(r[3])
+        sid = OURS.get(cls, {}).get(r[2]) or int(r[3])
         old_vid = spells.byid[sid][SPELL_VISUAL]
         if old_vid not in vis.byid:
             continue

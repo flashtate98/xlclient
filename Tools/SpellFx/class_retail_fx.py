@@ -21,8 +21,18 @@ MATCH = {
         'Cure Poison': 88423, 'Abolish Poison': 88423,
         'Lacerate': 77758,          # removed: Thrash (Bear), Retail's bear bleed
         'Mangle (Cat)': 5221,       # removed from cats: Shred, its main claw attack
+        'Savage Roar': 62071,       # the buff: 52610 (the finisher) has no look in Retail or here
+    },
+    # Found Jan 2, 2027 by comparing each spell with Retail's other spells of its name in its class family: the modern
+    # versions (Retail's new Heroic Strike, Commanding Shout's revamp) and the throw that carries the look.
+    'Warrior': {
+        'Heroic Strike': 1269383, 'Shattering Throw': 64382, 'Commanding Shout': 225998,
     },
 }
+# Our spell that carries the look, where the inventory's has none (a finisher and its buff, a throw and its effect)
+OURS = {'Druid': {'Savage Roar': 62071}, 'Warrior': {'Shattering Throw': 64382}}
+# A pass limited to these spells of a class (the rest already ported)
+ONLY = {'Warrior': {'Heroic Strike', 'Shattering Throw', 'Commanding Shout'}}
 # Sounds only (class_sound_pass, sounds_inventory): the Retail spell to hear where it differs from the one whose look
 # we took (Jan 2, 2027). Our Starfire looks like 21668's (tested), but the Starfire players cast now is 194153: a lunar
 # precast loop with swells 1 s and 2 s into the cast.
