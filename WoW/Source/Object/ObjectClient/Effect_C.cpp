@@ -28,6 +28,8 @@
 #include "Engine/Source/Tempest/CMath.h"
 #include "Engine/Source/Tempest/CAaBox.h"
 #include "WoW/Source/Object/ObjectClient/Movement_C.h"
+#include "Engine/Source/BlizzardCore/Source/System/Log/Log.h"  // FlashWOW: Logs\Effects.log
+#include <atomic>
 #include "WoW/Source/WorldClient/Map.h"
 #include "WoW/Source/DB/Rec/CreatureModelDataRec.h"
 #include "WoW/Source/DB/Rec/SpellVisualKitModelAttachRec.h"
@@ -1118,6 +1120,36 @@ C44Matrix* CEffect::TransformPosition(C44Matrix* matrix, CGObject_C* object) {
     return matrix;
 }
 
+// Not in the original: FlashWOW diagnostic (2027-01-01). A spell's impact on a creature it kills (Starfire's on a one-shot
+// wolf or harpy) floats far above the body. For an effect attached to a dead or dying unit, its first frames go to
+// Logs\Effects.log: where the attachment puts it against where the unit stands, the animation playing and whether that
+// animation's data (a Retail model's .anim file) is loaded yet.
+static void LogEffectOnDyingUnit(const CEffect* effect, CGObject_C* object, CM2Model* parent) {
+    if (!(object->m_obj->m_type & TYPE_UNIT) || !static_cast<CGUnit_C*>(object)->IsDeadOrAttachmentDying()) {
+        return;
+    }
+
+    static std::atomic<int> s_lines{0};
+    static std::unordered_map<const CEffect*, int> s_frames;
+
+    if (s_lines.load() >= 400 || s_frames[effect]++ >= 4) {
+        return;
+    }
+
+    s_lines++;
+    CGUnit_C* unit = static_cast<CGUnit_C*>(object);
+    const C3Vector at = effect->m_position;
+    const C3Vector stands = object->GetPosition();
+    const uint32_t anim = unit->GetCurrentTorsoAnimId();
+    Blizzard::Log::Printf(1, "Logs/Effects.log",
+        "spell %u frame %d: %s at attachment %d on %s: attachment (%.2f %.2f %.2f), unit (%.2f %.2f %.2f), up %.2f; "
+        "animation %u %s\n",
+        effect->m_spellId, s_frames[effect], effect->m_effectNameRec ? effect->m_effectNameRec->m_fileName : "?",
+        effect->m_attachmentId, parent && parent->m_shared ? parent->m_shared->m_fileName : "?",
+        at.x, at.y, at.z, stands.x, stands.y, stands.z, at.z - stands.z, anim,
+        parent && parent->HasSequence(anim) ? (parent->IsSequenceLoaded(anim) ? "(loaded)" : "(NOT loaded yet)") : "(not in the model)");
+}
+
 // VERIFY: 03a1abb4 manual
 // OFFSET: 0x006F8C50
 int32_t CEffect::UpdateAttachment() {
@@ -1235,6 +1267,7 @@ int32_t CEffect::UpdateAttachment() {
         this->m_position = parent->GetAttachmentPosition(this->m_attachmentId);
     }
 
+    LogEffectOnDyingUnit(this, object, parent);    // FlashWOW diagnostic
     this->m_transportGuid = WOWGUID();
 
     if (this->m_flags & 0x2000000) {
