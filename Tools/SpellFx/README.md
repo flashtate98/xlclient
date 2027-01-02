@@ -26,3 +26,7 @@ Run with the five DBCs from patch-z in one folder: `python3 warrior_trace.py pat
   models on a class's spells, read natively (Druid, Jan 1, 2027). Each spell gets its own visual and kits (its ranks
   repointed, NPC spells untouched); each Retail model one SpellVisualKitModelAttach row at Retail's attachment. Writes
   Spell, SpellVisual, SpellVisualKit, SpellVisualKitModelAttach and SpellVisualEffectName.
+- `class_sound_pass.py <page.html> <class> <DBFilesClient dir> <out dir> <retail dir> <exported lists>...`: Retail's
+  spell sounds on a class's kits (Druid, Jan 2, 2027), phase by phase as the effects pass maps them: SoundEntries rows
+  (the user's own reused where they hold a kit's files, their folders kept), kit slots, delays and chances as
+  SpellVisualKitSounds rows, voices 34/36/38, the missile's sound.

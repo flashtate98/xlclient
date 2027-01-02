@@ -3,7 +3,8 @@
 
 Usage: python3 class_fx_pass.py <inventory page.html> <class> <DBFilesClient dir in> <out dir> <retail_fx.pickle> <listfile.pkl>
                                  [<retail dir: wdc5.py, Positioner, PositionerState, PositionerStateEntry .db2, dbd/>]
-  Reads Spell, SpellVisual, SpellVisualKit, SpellVisualKitModelAttach, SpellVisualEffectName (.dbc) and writes them.
+  Reads Spell, SpellVisual, SpellVisualKit, SpellVisualKitModelAttach, SpellVisualEffectName and SpellVisualKitSounds
+  (.dbc) and writes them. A copied kit takes its extra sound rows with it (the Druid exertions went silent without).
 
 For each ability on the inventory page (Retail's match, or class_retail_fx.MATCH for the renamed and removed):
 - Retail's visual: the one no caster condition picks, or DEFAULT_LOOK's for spells whose every Retail look waits on a
@@ -106,8 +107,13 @@ def main(page, cls, src, out, pickle_path, listfile_path, retail_dir=None):
     t = lambda n: Dbc(os.path.join(src, n + '.dbc'))
     spells, vis, kits, attach, names = (t('Spell'), t('SpellVisual'), t('SpellVisualKit'), t('SpellVisualKitModelAttach'),
                                         t('SpellVisualEffectName'))
+    extras = t('SpellVisualKitSounds')
+    extras_of = {}
+    for e in extras.rows:
+        extras_of.setdefault(e[2], []).append(e)
     assert vis.fc == 32 and kits.fc == 38 and attach.fc == 10 and names.fc == 7
     ids = dict(FIRST)
+    ids['extra'] = max(extras.byid) + 1
 
     def next_id(kind, table):
         while ids[kind] in table.byid:
@@ -248,6 +254,8 @@ def main(page, cls, src, out, pickle_path, listfile_path, retail_dir=None):
             for j in KIT_MODEL_SLOTS:
                 kit[j] = 0
             kits.add(kit)
+            for e in extras_of.get(base[0], []) if base else []:
+                extras.add([next_id('extra', extras), e[1], kit[0]] + e[3:])
             for row in rows:
                 attach.add([next_id('attach', attach), kit[0]] + row)
             v[col] = kit[0]
@@ -285,7 +293,7 @@ def main(page, cls, src, out, pickle_path, listfile_path, retail_dir=None):
 
     os.makedirs(out, exist_ok=True)
     for n, d in (('Spell', spells), ('SpellVisual', vis), ('SpellVisualKit', kits),
-                 ('SpellVisualKitModelAttach', attach), ('SpellVisualEffectName', names)):
+                 ('SpellVisualKitModelAttach', attach), ('SpellVisualEffectName', names), ('SpellVisualKitSounds', extras)):
         d.write(os.path.join(out, n + '.dbc'))
     return log, conditional, done, len(made_names)
 
