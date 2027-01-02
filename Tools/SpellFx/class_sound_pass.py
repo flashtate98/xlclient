@@ -31,7 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from warrior_sounds import Dbc
 from class_retail_fx import MATCH, SOUND_MATCH, OURS, ONLY
-from class_fx_pass import DEFAULT_LOOK, PHASE, FAMILY, SPELL_NAME, SPELL_FAMILY, SPELL_VISUAL
+from class_fx_pass import DEFAULT_LOOK, PHASE, FAMILY, SPELL_NAME, SPELL_FAMILY, SPELL_VISUAL, PHASES_FROM, phase_kits
 import sounds_inventory as si
 
 # Tuned in game, by spell and Retail's delay (Jan 2, 2027, by the user): our delay, and the row's name. Starfire's first
@@ -202,6 +202,19 @@ def main(page, cls, src, out, retail_dir, *exported):
 
         phases, kits_in = {}, {}
         events = sorted(R.d['events'].get(rvis, []), key=lambda e: (e['StartEvent'], e['TargetType']))
+        # phases the effects pass takes from elsewhere (class_fx_pass.PHASES_FROM) sound from there too; a kit's own
+        # event (its delay and target) is kept
+        for col, other in PHASES_FROM.get(cls, {}).get(r[2], {}).items():
+            swap = set(phase_kits(R.d, other, col))
+            src = other[1] if isinstance(other, tuple) else None
+            if src is None:
+                oxs = R.d['visuals'].get(other, [])
+                oplain = [x for x in oxs if not x['CasterPlayerConditionID'] and not x['CasterUnitConditionID']] or oxs
+                src = oplain[0]['SpellVisualID'] if oplain else 0
+            swapped = [e for e in R.d['events'].get(src, []) if e['SpellVisualKitID'] in swap]
+            if not any(x['EffectType'] in (5, 10) for e in swapped for x in R.d['effects'].get(e['SpellVisualKitID'], [])):
+                continue    # no sound there (Starfire's old cast): the look's own spell keeps the phase's sound
+            events = [e for e in events if PHASE.get((e['StartEvent'], e['TargetType'] == 1)) != col] + swapped
         for ev in events:
             col = PHASE.get((ev['StartEvent'], ev['TargetType'] == 1))
             if col:

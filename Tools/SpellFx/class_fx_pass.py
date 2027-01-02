@@ -65,9 +65,22 @@ ANIM = {'Druid': {
     # The modern Starfire (AnimKitSegment: kits 17855 and 10569): ChannelCastOmniUp held, as Tranquility, then SpellCastOmni
     ('Starfire', 1): (-1, 1448), ('Starfire', 2): (-1, 54),
 }}
-# Phases taken from another Retail spell's look (our column -> Retail spell): the modern Starfire (194153) has a precast
-# and a cast animation only; its cast models and impact beam stay those of 21668, tested in game (Jan 2, 2027).
-PHASES_FROM = {'Druid': {'Starfire': {2: 21668, 3: 21668}}}
+# Phases taken from another Retail spell's look, or straight from a Retail visual (our column -> spell, or ('visual', id)):
+# the modern Starfire (194153) has a precast and a cast animation only. Its impact is visual 78356, which no spell lists
+# (Retail plays it from the damage): kit 276867 and SoundKit 364014 follow Starfire's own (276860/276863, 364012/364013),
+# with cfx_druid_lunarstrike_impactworld, found by the user in the video. The cast models stay 21668's, tested in game.
+PHASES_FROM = {'Druid': {'Starfire': {2: 21668, 3: ('visual', 78356)}}}
+
+
+def phase_kits(R, source, col):
+    """Retail kits that land on our column, from a spell's condition-free look or from a visual itself."""
+    if isinstance(source, tuple):
+        vis = source[1]
+    else:
+        xs = R['visuals'].get(source, [])
+        plain = [x for x in xs if not x['CasterPlayerConditionID'] and not x['CasterUnitConditionID']] or xs
+        vis = plain[0]['SpellVisualID'] if plain else 0
+    return [ev['SpellVisualKitID'] for ev in R['events'].get(vis, []) if PHASE.get((ev['StartEvent'], ev['TargetType'] == 1)) == col]
 # Spells whose effect comes from a triggered spell of the same name with a visual of its own (Typhoon's daze and
 # knockback): those ranks get a copy of that visual with the listed phases of the new one.
 ALSO = {'Druid': {'Typhoon': {20202: (4,)}}}
@@ -232,11 +245,7 @@ def main(page, cls, src, out, pickle_path, listfile_path, retail_dir=None):
             if col and ev['SpellVisualKitID'] not in phases.get(col, []):
                 phases.setdefault(col, []).append(ev['SpellVisualKitID'])
         for col, other in PHASES_FROM.get(cls, {}).get(r[2], {}).items():
-            oxs = R['visuals'].get(other, [])
-            oplain = [x for x in oxs if not x['CasterPlayerConditionID'] and not x['CasterUnitConditionID']] or oxs
-            ovis = oplain[0]['SpellVisualID'] if oplain else 0
-            phases[col] = [ev['SpellVisualKitID'] for ev in R['events'].get(ovis, [])
-                           if PHASE.get((ev['StartEvent'], ev['TargetType'] == 1)) == col]
+            phases[col] = phase_kits(R, other, col)
             if not phases[col]:
                 del phases[col]
         if 14 in phases:
