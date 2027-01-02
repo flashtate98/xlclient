@@ -22,6 +22,7 @@ MATCH = {
         'Lacerate': 77758,          # removed: Thrash (Bear), Retail's bear bleed
         'Mangle (Cat)': 5221,       # removed from cats: Shred, its main claw attack
         'Savage Roar': 62071,       # the buff: 52610 (the finisher) has no look in Retail or here
+        'Starfire': 194153,         # the Starfire players cast now (its precast; PHASES_FROM keeps the tested rest)
     },
     # Found Jan 2, 2027 by comparing each spell with Retail's other spells of its name in its class family: the modern
     # versions (Retail's new Heroic Strike, Commanding Shout's revamp) and the throw that carries the look.

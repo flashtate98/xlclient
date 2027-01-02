@@ -61,8 +61,13 @@ DEFAULT_LOOK = {'Druid': {
 ANIM = {'Druid': {
     ('Abolish Poison', 2): (-1, 1110), ('Cure Poison', 2): (-1, 1110), ('Remove Curse', 2): (-1, 1110),
     ('Mangle', 2): (-1, 179), ('Mangle (Bear)', 2): (-1, 179), ('Mangle (Cat)', 2): (-1, 850),
-    ('Nourish', 1): (942, 944),     # DruSpellPrecastBoth into its channel, as Healing Touch and Starfire
+    ('Nourish', 1): (942, 944),     # DruSpellPrecastBoth into its channel, as Healing Touch
+    # The modern Starfire (AnimKitSegment: kits 17855 and 10569): ChannelCastOmniUp held, as Tranquility, then SpellCastOmni
+    ('Starfire', 1): (-1, 1448), ('Starfire', 2): (-1, 54),
 }}
+# Phases taken from another Retail spell's look (our column -> Retail spell): the modern Starfire (194153) has a precast
+# and a cast animation only; its cast models and impact beam stay those of 21668, tested in game (Jan 2, 2027).
+PHASES_FROM = {'Druid': {'Starfire': {2: 21668, 3: 21668}}}
 # Spells whose effect comes from a triggered spell of the same name with a visual of its own (Typhoon's daze and
 # knockback): those ranks get a copy of that visual with the listed phases of the new one.
 ALSO = {'Druid': {'Typhoon': {20202: (4,)}}}
@@ -226,6 +231,14 @@ def main(page, cls, src, out, pickle_path, listfile_path, retail_dir=None):
             col = PHASE.get((ev['StartEvent'], ev['TargetType'] == 1))
             if col and ev['SpellVisualKitID'] not in phases.get(col, []):
                 phases.setdefault(col, []).append(ev['SpellVisualKitID'])
+        for col, other in PHASES_FROM.get(cls, {}).get(r[2], {}).items():
+            oxs = R['visuals'].get(other, [])
+            oplain = [x for x in oxs if not x['CasterPlayerConditionID'] and not x['CasterUnitConditionID']] or oxs
+            ovis = oplain[0]['SpellVisualID'] if oplain else 0
+            phases[col] = [ev['SpellVisualKitID'] for ev in R['events'].get(ovis, [])
+                           if PHASE.get((ev['StartEvent'], ev['TargetType'] == 1)) == col]
+            if not phases[col]:
+                del phases[col]
         if 14 in phases:
             phases[14] = [k for k in phases[14] if k not in phases.get(3, [])]
             if not phases[14]:
