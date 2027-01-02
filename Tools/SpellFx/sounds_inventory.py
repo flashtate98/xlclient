@@ -15,6 +15,8 @@ from collections import defaultdict
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from dbc import Dbc, SPELL_VISUAL
+from class_retail_fx import MATCH
+from class_fx_pass import DEFAULT_LOOK
 
 EVENTS = {1: 'Precast', 2: 'Precast end', 3: 'Cast', 4: 'Travel', 5: 'Travel end', 6: 'Impact', 7: 'Aura', 8: 'Aura end',
           9: 'Area', 10: 'Area end', 11: 'Channel', 12: 'Channel end', 13: 'One shot'}
@@ -170,13 +172,15 @@ class Retail:
                     notes.append(f'+{lo} ms' if lo == hi else f'+{lo}-{hi} ms')
         return text + (f" [{', '.join(notes)}]" if notes else '')
 
-    def spell(self, sid):
+    def spell(self, sid, pick=None):
         self.kit_files, self.voices = [], set()
         d = self.d
         xs = d['visuals'].get(sid, [])
         if not xs:
             return []
         plain = [x for x in xs if not x['CasterPlayerConditionID'] and not x['CasterUnitConditionID']] or xs
+        if pick:    # the look the effects pass chose (class_fx_pass.DEFAULT_LOOK)
+            plain = [x for x in xs if x['SpellVisualID'] == pick] or plain
         vis = sorted(plain, key=lambda r: (-r.get('Priority', 0), r['SpellVisualID']))[0]['SpellVisualID']
         v = d['SpellVisual'].get(vis, {})
         merged = {}
@@ -231,7 +235,9 @@ def main():
         if not mine and str(r[9]).isdigit() and r[9] and ours.name(int(r[9])) and \
                 ours.name(int(r[9])) == ours.name(int(r[3]) if str(r[3]).isdigit() else 0):
             mine = ours.spell(int(r[9]))
-        theirs = retail.spell(int(r[9])) if str(r[9]).isdigit() and r[9] else []
+        # Retail's match, or the effects pass's for spells Retail renamed or removed (class_retail_fx.MATCH)
+        rsid = MATCH.get(r[0], {}).get(r[2]) or (int(r[9]) if str(r[9]).isdigit() and r[9] else 0)
+        theirs = retail.spell(rsid, DEFAULT_LOOK.get(r[0], {}).get(r[2])) if rsid else []
         SFX.append([mine, theirs, status(ours, retail, bool(theirs))])
     blob = 'const SFX=' + json.dumps(SFX, separators=(',', ':')) + ';\nconst SFXDONE=' + json.dumps(SFXDONE, separators=(',', ':')) + ';\n'
     if 'const SFX=' in h:
