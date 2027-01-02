@@ -34,6 +34,9 @@ from class_retail_fx import MATCH, SOUND_MATCH, OURS, ONLY
 from class_fx_pass import DEFAULT_LOOK, PHASE, FAMILY, SPELL_NAME, SPELL_FAMILY, SPELL_VISUAL
 import sounds_inventory as si
 
+# Delays heard in game, by spell: Retail's delay -> ours (Jan 2, 2027). Starfire's first swell opens the precast, with the
+# druid precast's flourish, rather than a second in.
+DELAY = {'Druid': {'Starfire': {1000: 0}}}
 FIRST_SOUND = 999833
 VOLUME_SCALE = 1.25
 VOICE = {34: 3, 36: 2, 38: 1}
@@ -215,6 +218,7 @@ def main(page, cls, src, out, retail_dir, *exported):
                     adv = R.advanced.get(R.kits.get(e['Effect'], {}).get('SoundKitAdvancedID') or -1, {})
                     chance = fl(adv.get('ChanceToPlay')) if adv.get('ChanceToPlay') else 1.0
                     delay = (ev.get('StartMinOffsetMs') or 0) + (adv.get('DelayMin') or 0)
+                    delay = DELAY.get(cls, {}).get(r[2], {}).get(delay, delay)
                     for row_id, loop in sound_rows(e['Effect']):
                         phases.setdefault(col, {'sounds': [], 'voices': []})['sounds'].append(
                             (row_id, delay, round(chance * 100) if 0 < chance < 1 else 0, loop))
