@@ -54,11 +54,12 @@ DEFAULT_LOOK = {'Druid': {
 }}
 # Found in the Druid test (Jan 1, 2027): animations on the new kits, by spell and our phase column (start, loop).
 # CastCurse (1290) is in no player model, so the client alternates its right and left hands; the cleanses' glow is on
-# the right hand, so CastCurseRight. The retail cat and bear models have no DruidCatClaw (174) or DruidBearBash (179):
-# the Mangles take Shred's CombatUnarmed01 (Retail's Mangle is AnimKit 13186, to decode in the animation pass).
+# the right hand, so CastCurseRight. The retail cat and bear models have no DruidCatClaw (174), and the old kits
+# they had Mangle (Bear) and (Cat) asking for the cat's claw. Retail's AnimKits (AnimKitSegment): the bear's Mangle
+# (13186) plays DruidBearBash, in the retail bear model; Mangle (Cat) takes Shred's (14049), CombatUnarmed01.
 ANIM = {'Druid': {
     ('Abolish Poison', 2): (-1, 1110), ('Cure Poison', 2): (-1, 1110), ('Remove Curse', 2): (-1, 1110),
-    ('Mangle', 2): (-1, 850), ('Mangle (Bear)', 2): (-1, 850), ('Mangle (Cat)', 2): (-1, 850),
+    ('Mangle', 2): (-1, 179), ('Mangle (Bear)', 2): (-1, 179), ('Mangle (Cat)', 2): (-1, 850),
     ('Nourish', 1): (942, 944),     # DruSpellPrecastBoth into its channel, as Healing Touch and Starfire
 }}
 # Spells whose effect comes from a triggered spell of the same name with a visual of its own (Typhoon's daze and
