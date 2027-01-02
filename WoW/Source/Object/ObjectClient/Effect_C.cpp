@@ -30,6 +30,9 @@
 #include "WoW/Source/Object/ObjectClient/Movement_C.h"
 #include "Engine/Source/BlizzardCore/Source/System/Log/Log.h"  // FlashWOW: Logs\Effects.log
 #include <atomic>
+
+class CGObject_C;
+static void LogEffectCreated(const CEffect* effect, CGObject_C* object, const C3Vector* position);    // FlashWOW diagnostic
 #include "WoW/Source/WorldClient/Map.h"
 #include "WoW/Source/DB/Rec/CreatureModelDataRec.h"
 #include "WoW/Source/DB/Rec/SpellVisualKitModelAttachRec.h"
@@ -476,6 +479,7 @@ void CEffect::AddEffect(int32_t attachType, int32_t spellId, const SpellVisualKi
         this->m_flags = flags | 0x10000;
     }
 
+    LogEffectCreated(this, static_cast<CGObject_C*>(ClntObjMgrObjectPtr(*source, TYPE_OBJECT, __FILE__, __LINE__)), position);    // FlashWOW diagnostic
     this->m_model = World::s_m2Scene->CreateModel(effectName->m_fileName, 0);
 
     if (this->m_model) {
@@ -1121,33 +1125,55 @@ C44Matrix* CEffect::TransformPosition(C44Matrix* matrix, CGObject_C* object) {
 }
 
 // Not in the original: FlashWOW diagnostic (2027-01-01). A spell's impact on a creature it kills (Starfire's on a one-shot
-// wolf or harpy) floats far above the body. For an effect attached to a dead or dying unit, its first frames go to
-// Logs\Effects.log: where the attachment puts it against where the unit stands, the animation playing and whether that
-// animation's data (a Retail model's .anim file) is loaded yet.
-static void LogEffectOnDyingUnit(const CEffect* effect, CGObject_C* object, CM2Model* parent) {
-    if (!(object->m_obj->m_type & TYPE_UNIT) || !static_cast<CGUnit_C*>(object)->IsDeadOrAttachmentDying()) {
+// wolf or harpy) floats far above the body. Every spell effect (and any effect on a dead or dying unit) goes to
+// Logs\Effects.log when it is created (its attachment, a position it was given, the unit's state) and on its first
+// frames: where it is against where the unit stands, and the animation playing.
+static std::atomic<int> s_effectLogLines{0};
+static std::unordered_map<const CEffect*, int> s_effectLogFrames;
+
+static bool EffectLogWanted(const CEffect* effect, CGObject_C* object) {
+    const bool dying = object && (object->m_obj->m_type & TYPE_UNIT) && static_cast<CGUnit_C*>(object)->IsDeadOrAttachmentDying();
+    return (effect->m_spellId || dying) && s_effectLogLines.load() < 1500;
+}
+
+static void LogEffectCreated(const CEffect* effect, CGObject_C* object, const C3Vector* position) {
+    if (!EffectLogWanted(effect, object)) {
         return;
     }
 
-    static std::atomic<int> s_lines{0};
-    static std::unordered_map<const CEffect*, int> s_frames;
+    s_effectLogLines++;
+    const bool unit = object && (object->m_obj->m_type & TYPE_UNIT);
+    const C3Vector stands = object ? object->GetPosition() : C3Vector{ 0.0f, 0.0f, 0.0f };
+    char given[96] = "no position";
 
-    if (s_lines.load() >= 400 || s_frames[effect]++ >= 4) {
+    if (position) {
+        SStrPrintf(given, sizeof(given), "given position (%.2f %.2f %.2f)", position->x, position->y, position->z);
+    }
+
+    Blizzard::Log::Printf(1, "Logs/Effects.log",
+        "spell %u created: %s, kit %d, attachment %d, %s; on unit (%.2f %.2f %.2f)%s\n",
+        effect->m_spellId, effect->m_effectNameRec ? effect->m_effectNameRec->m_fileName : "?",
+        effect->m_kitRec ? effect->m_kitRec->m_id : 0, effect->m_attachmentId, given, stands.x, stands.y, stands.z,
+        unit && static_cast<CGUnit_C*>(object)->IsDeadOrAttachmentDying() ? ", dead or dying" : "");
+}
+
+static void LogEffectFrame(const CEffect* effect, CGObject_C* object, CM2Model* parent, const char* how) {
+    if (!EffectLogWanted(effect, object) || s_effectLogFrames[effect]++ >= 3) {
         return;
     }
 
-    s_lines++;
-    CGUnit_C* unit = static_cast<CGUnit_C*>(object);
+    s_effectLogLines++;
+    const bool unit = (object->m_obj->m_type & TYPE_UNIT) != 0;
     const C3Vector at = effect->m_position;
     const C3Vector stands = object->GetPosition();
-    const uint32_t anim = unit->GetCurrentTorsoAnimId();
+    const uint32_t anim = unit ? static_cast<CGUnit_C*>(object)->GetCurrentTorsoAnimId() : 0;
     Blizzard::Log::Printf(1, "Logs/Effects.log",
-        "spell %u frame %d: %s at attachment %d on %s: attachment (%.2f %.2f %.2f), unit (%.2f %.2f %.2f), up %.2f; "
-        "animation %u %s\n",
-        effect->m_spellId, s_frames[effect], effect->m_effectNameRec ? effect->m_effectNameRec->m_fileName : "?",
+        "spell %u frame %d (%s): %s at attachment %d on %s: effect (%.2f %.2f %.2f), unit (%.2f %.2f %.2f), up %.2f; "
+        "animation %u%s\n",
+        effect->m_spellId, s_effectLogFrames[effect], how, effect->m_effectNameRec ? effect->m_effectNameRec->m_fileName : "?",
         effect->m_attachmentId, parent && parent->m_shared ? parent->m_shared->m_fileName : "?",
         at.x, at.y, at.z, stands.x, stands.y, stands.z, at.z - stands.z, anim,
-        parent && parent->HasSequence(anim) ? (parent->IsSequenceLoaded(anim) ? "(loaded)" : "(NOT loaded yet)") : "(not in the model)");
+        unit && static_cast<CGUnit_C*>(object)->IsDeadOrAttachmentDying() ? ", dead or dying" : "");
 }
 
 // VERIFY: 03a1abb4 manual
@@ -1156,6 +1182,10 @@ int32_t CEffect::UpdateAttachment() {
     if (this->m_attachmentId == -1) {
         if (this->m_model && this->m_model->m_attachParent) {
             this->m_model->DetachFromParent();
+        }
+
+        if (CGObject_C* placed = ClntObjMgrObjectPtr(this->m_targetGuid ? this->m_targetGuid : this->m_sourceGuid, TYPE_OBJECT, __FILE__, __LINE__)) {
+            LogEffectFrame(this, placed, placed->m_worldModel, "in the world");    // FlashWOW diagnostic
         }
 
         return 1;
@@ -1267,7 +1297,7 @@ int32_t CEffect::UpdateAttachment() {
         this->m_position = parent->GetAttachmentPosition(this->m_attachmentId);
     }
 
-    LogEffectOnDyingUnit(this, object, parent);    // FlashWOW diagnostic
+    LogEffectFrame(this, object, parent, (this->m_flags & 0x10000) ? "attached, offset by the given position" : "attached");    // FlashWOW diagnostic
     this->m_transportGuid = WOWGUID();
 
     if (this->m_flags & 0x2000000) {
