@@ -5979,6 +5979,8 @@ static float AnimSpeedScale(const CGUnit_C* unit, uint32_t anim) {
         case 401:   // FlyDruidCatRake
         case 402:   // FlyDruidCatRavage
             return 1.5f;
+        case 118:   // SpecialUnarmed: a cat's Pounce plays it as slowly as the old Rake, so at Rip's pace (1.5x); other
+            return unit && unit->GetShapeshiftForm() == 1 ? 1.5f : 1.0f;    // forms and unarmed specials as they are
         case 1736:  // WABlowHorn (Horn of Winter): 3.7 s at its own speed
             return 2.0f;
         case 654:   // Slam (Shockwave): the slam landed after the effect

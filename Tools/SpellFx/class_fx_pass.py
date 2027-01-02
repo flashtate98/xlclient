@@ -52,6 +52,18 @@ DEFAULT_LOOK = {'Druid': {
     'Rejuvenation': 189317,         # with or without Soul of the Forest: the same visual
     'Shred': 52241, 'Mangle (Cat)': 52241, 'Swipe (Cat)': 189307,   # 0 combo points
 }}
+# Found in the Druid test (Jan 1, 2027): animations on the new kits, by spell and our phase column (start, loop).
+# CastCurse (1290) is in no player model, so the client alternates its right and left hands; the cleanses' glow is on
+# the right hand, so CastCurseRight. The retail cat and bear models have no DruidCatClaw (174) or DruidBearBash (179):
+# the Mangles take Shred's CombatUnarmed01 (Retail's Mangle is AnimKit 13186, to decode in the animation pass).
+ANIM = {'Druid': {
+    ('Abolish Poison', 2): (-1, 1110), ('Cure Poison', 2): (-1, 1110), ('Remove Curse', 2): (-1, 1110),
+    ('Mangle', 2): (-1, 850), ('Mangle (Bear)', 2): (-1, 850), ('Mangle (Cat)', 2): (-1, 850),
+    ('Nourish', 1): (942, 944),     # DruSpellPrecastBoth into its channel, as Healing Touch and Starfire
+}}
+# Spells whose effect comes from a triggered spell of the same name with a visual of its own (Typhoon's daze and
+# knockback): those ranks get a copy of that visual with the listed phases of the new one.
+ALSO = {'Druid': {'Typhoon': {20202: (4,)}}}
 # Retail event -> our SpellVisual column, by target: caster (1) or not
 PHASE = {(1, True): 1, (1, False): 1, (3, True): 2, (3, False): 2, (6, False): 3, (6, True): 14,
          (7, True): 4, (7, False): 4, (8, True): 5, (8, False): 5, (11, True): 6, (11, False): 6}
@@ -150,7 +162,8 @@ def main(page, cls, src, out, pickle_path, listfile_path, retail_dir=None):
             return exact
         n = stem(text(names, names.byid[en][2]))
         if 'world' in n or 'area' in n:
-            return -1
+            return 19 if col == 3 else -1   # an impact kit plays on the unit hit: at the destination point a unit
+                                            # target's model floated, or was missing (Starfire)
         if 'hand' in n:
             hands[0] += 1
             return 22 if hands[0] % 2 else 21
@@ -247,9 +260,24 @@ def main(page, cls, src, out, pickle_path, listfile_path, retail_dir=None):
         if not touched:
             log.append(f'{r[2]}: Retail {rsid} shows no model we lack, ours stays')
             continue
+        for (name, c), anims in ANIM.get(cls, {}).items():
+            if name == r[2] and v[c] in kits.byid and v[c] >= FIRST['kit']:
+                kits.byid[v[c]][1], kits.byid[v[c]][2] = anims
+                touched.append(f'anim {c}:{anims}')
         vis.add(v)
         for s in ranks:
             s[SPELL_VISUAL] = new_vid
+        for other, cols in ALSO.get(cls, {}).get(r[2], {}).items():
+            o = list(vis.byid[other])
+            o[0] = next_id('visual', vis)
+            for c in cols:
+                o[c] = v[c]
+            vis.add(o)
+            moved = [s for s in spells.rows if text(spells, s[SPELL_NAME]) == r[2] and s[SPELL_FAMILY] == FAMILY[cls]
+                     and s[SPELL_VISUAL] == other]
+            for s in moved:
+                s[SPELL_VISUAL] = o[0]
+            touched.append(f'also visual {other} -> {o[0]} on {len(moved)} ranks')
         done.append(r[2])
         log.append(f"{r[2]}: Retail {rsid} visual {rvis}; our visual {old_vid} -> {new_vid} on {len(ranks)} ranks; "
                    f"phases {' '.join(touched) or 'none'}")
