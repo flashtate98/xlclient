@@ -30,7 +30,7 @@ import json, os, re, struct, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from warrior_sounds import Dbc
-from class_retail_fx import MATCH
+from class_retail_fx import MATCH, SOUND_MATCH
 from class_fx_pass import DEFAULT_LOOK, PHASE, FAMILY, SPELL_NAME, SPELL_FAMILY, SPELL_VISUAL
 import sounds_inventory as si
 
@@ -166,7 +166,7 @@ def main(page, cls, src, out, retail_dir, *exported):
     for r, sfx in zip(D, SFX):
         if r[0] != cls or r[13] == 'passive' or sfx[2] not in ('partial', 'differs'):
             continue
-        rsid = match.get(r[2]) or (int(r[9]) if str(r[9]).isdigit() else 0)
+        rsid = SOUND_MATCH.get(cls, {}).get(r[2]) or match.get(r[2]) or (int(r[9]) if str(r[9]).isdigit() else 0)
         xs = R.d['visuals'].get(rsid, [])
         plain = [x for x in xs if x['SpellVisualID'] == looks[r[2]]] if r[2] in looks else \
             [x for x in xs if not x['CasterPlayerConditionID'] and not x['CasterUnitConditionID']] or xs

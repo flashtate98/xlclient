@@ -23,6 +23,10 @@ MATCH = {
         'Mangle (Cat)': 5221,       # removed from cats: Shred, its main claw attack
     },
 }
+# Sounds only (class_sound_pass, sounds_inventory): the Retail spell to hear where it differs from the one whose look
+# we took (Jan 2, 2027). Our Starfire looks like 21668's (tested), but the Starfire players cast now is 194153: a lunar
+# precast loop with swells 1 s and 2 s into the cast.
+SOUND_MATCH = {'Druid': {'Starfire': 194153}}
 # Removed spells whose NPC namesakes may still carry the classic look: searched by name, best candidates shown
 NPC_LOOKS = {'Druid': ['Faerie Fire', 'Faerie Fire (Feral)', 'Insect Swarm']}
 

@@ -15,7 +15,7 @@ from collections import defaultdict
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from dbc import Dbc, SPELL_VISUAL
-from class_retail_fx import MATCH
+from class_retail_fx import MATCH, SOUND_MATCH
 from class_fx_pass import DEFAULT_LOOK
 
 EVENTS = {1: 'Precast', 2: 'Precast end', 3: 'Cast', 4: 'Travel', 5: 'Travel end', 6: 'Impact', 7: 'Aura', 8: 'Aura end',
@@ -278,7 +278,8 @@ def main():
                 ours.name(int(r[9])) == ours.name(int(r[3]) if str(r[3]).isdigit() else 0):
             mine = ours.spell(int(r[9]))
         # Retail's match, or the effects pass's for spells Retail renamed or removed (class_retail_fx.MATCH)
-        rsid = MATCH.get(r[0], {}).get(r[2]) or (int(r[9]) if str(r[9]).isdigit() and r[9] else 0)
+        rsid = SOUND_MATCH.get(r[0], {}).get(r[2]) or MATCH.get(r[0], {}).get(r[2]) or \
+            (int(r[9]) if str(r[9]).isdigit() and r[9] else 0)
         theirs = retail.spell(rsid, DEFAULT_LOOK.get(r[0], {}).get(r[2])) if rsid else []
         SFX.append([mine, theirs, status(ours, retail, bool(theirs))])
     blob = 'const SFX=' + json.dumps(SFX, separators=(',', ':')) + ';\nconst SFXDONE=' + json.dumps(SFXDONE, separators=(',', ':')) + ';\n'
