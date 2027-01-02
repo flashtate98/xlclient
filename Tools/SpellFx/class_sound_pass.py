@@ -34,9 +34,10 @@ from class_retail_fx import MATCH, SOUND_MATCH, OURS, ONLY
 from class_fx_pass import DEFAULT_LOOK, PHASE, FAMILY, SPELL_NAME, SPELL_FAMILY, SPELL_VISUAL
 import sounds_inventory as si
 
-# Delays heard in game, by spell: Retail's delay -> ours (Jan 2, 2027). Starfire's first swell opens the precast, with the
-# druid precast's flourish, rather than a second in.
-DELAY = {'Druid': {'Starfire': {1000: 0}}}
+# Tuned in game, by spell and Retail's delay (Jan 2, 2027, by the user): our delay, and the row's name. Starfire's first
+# swell opens the precast with the druid precast's flourish, 300 ms in rather than a second.
+DELAY = {'Druid': {'Starfire': {1000: 300}}}
+EXTRA_NAME = {'Druid': {('Starfire', 1000): 'Starfire: Retail Precast start sound'}}
 FIRST_SOUND = 999833
 VOLUME_SCALE = 1.25
 VOICE = {34: 3, 36: 2, 38: 1}
@@ -217,11 +218,11 @@ def main(page, cls, src, out, retail_dir, *exported):
                 if e['EffectType'] == 5:
                     adv = R.advanced.get(R.kits.get(e['Effect'], {}).get('SoundKitAdvancedID') or -1, {})
                     chance = fl(adv.get('ChanceToPlay')) if adv.get('ChanceToPlay') else 1.0
-                    delay = (ev.get('StartMinOffsetMs') or 0) + (adv.get('DelayMin') or 0)
-                    delay = DELAY.get(cls, {}).get(r[2], {}).get(delay, delay)
+                    retail_delay = (ev.get('StartMinOffsetMs') or 0) + (adv.get('DelayMin') or 0)
+                    delay = DELAY.get(cls, {}).get(r[2], {}).get(retail_delay, retail_delay)
                     for row_id, loop in sound_rows(e['Effect']):
                         phases.setdefault(col, {'sounds': [], 'voices': []})['sounds'].append(
-                            (row_id, delay, round(chance * 100) if 0 < chance < 1 else 0, loop))
+                            (row_id, delay, round(chance * 100) if 0 < chance < 1 else 0, loop, retail_delay))
                 elif e['EffectType'] == 10:
                     if e['Effect'] in VOICE:
                         phases.setdefault(col, {'sounds': [], 'voices': []})['voices'].append(VOICE[e['Effect']])
@@ -239,7 +240,7 @@ def main(page, cls, src, out, retail_dir, *exported):
                 kit[KIT_SOUND] = first[0] if first else 0
                 for s in sounds:
                     if s is not first:
-                        add_extra(f'{r[2]}: Retail sound', kit[0], s[0], s[1], 0, s[2])
+                        add_extra(EXTRA_NAME.get(cls, {}).get((r[2], s[4]), f'{r[2]}: Retail sound'), kit[0], s[0], s[1], 0, s[2])
             for voice in voices:
                 if voice not in have_voice:
                     add_extra(f'Voice {voice}: {r[2]}', kit[0], 0, 0, voice, 0)
